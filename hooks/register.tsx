@@ -58,6 +58,8 @@ const here = {
   isWatching: false,
   needs: new Set<string>(),
 }
+/** The context block the manager's rules ride in. */
+const CONTEXT_BLOCK = 'dispatchManager'
 /** The $.store key: the person closed the pane while nothing was assigned; it opens by itself no more. */
 const DISMISSED = 'unassigned-pane-closed'
 
@@ -284,6 +286,8 @@ function managerRules(folder: string): string {
     'If an executor is gone (after a restart), start a new one on the same folder: progress.md and the brief are enough to continue.',
     '',
     "The person's own rules are in this folder's CLAUDE.md: put them into every brief's constraints.",
+    '',
+    'If you are an executor (dispatch:executor) and see this, it is not for you: follow your own instructions.',
   ].join('\n')
 }
 
@@ -364,6 +368,8 @@ async function assign($: EngineInterface, folder: string): Promise<string[] | un
   here.note = ''
   await settle($, false)
   $.ui.invalidate('ui.render')
+  // Assigned here and now: the rules join the conversation from its next start (a /clear or compaction).
+  $.ui.invalidate('prompt.context')
 
   return written
 }
@@ -468,13 +474,13 @@ export const register: Register = on => {
     return { text: show !== null ? `The pane shows ${here.board.chosen ?? show[1] ?? ''}.` : listText(here.board) }
   })
 
-  // The manager's rules ride on the main conversation's prompt only (an agent's own prompt has no intro).
-  on('prompt.compose', async ($, e, next) => {
-    const composed = await next(e)
-    if (!here.isManager || here.folder === undefined) return composed
-    if (!composed.sections.some(one => one.id === 'intro' || one.id === 'lean_body')) return composed
+  // The manager's rules ride on the conversation's first message, as a context block of their own.
+  // (Not prompt.compose: another plugin there may send the event on past this one.)
+  on('prompt.context', async ($, e, next) => {
+    const given = await next(e)
+    if (!here.isManager || here.folder === undefined) return given
 
-    return { sections: [...composed.sections, { id: 'dispatch:manager', text: managerRules(here.folder), scope: 'session' as const }] }
+    return { ...given, blocks: [...given.blocks.filter(one => one.name !== CONTEXT_BLOCK), { name: CONTEXT_BLOCK, text: managerRules(here.folder) }] }
   })
 
   // Closed by the person while nothing is assigned: it opens by itself no more (/dispatch opens it).

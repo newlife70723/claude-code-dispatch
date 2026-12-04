@@ -49,7 +49,7 @@ Put your own rules (what never to commit, how secrets are shared, ...) in the fo
 
 Only a session started in the manager folder is changed; every other session is left as it was.
 
-- The manager's way of working is added to the system prompt: one brief and one executor per task, relay questions, keep `tasks.md` current, report only what matters.
+- The manager's way of working is added to the conversation (a context block at its start): one brief and one executor per task, relay questions, keep `tasks.md` current, report only what matters.
 - The agent type `dispatch:executor` is defined. It reads the task's brief, progress and references, works in the repo the brief names until the task is done, keeps `progress.md` current, and stops with `STATUS: DONE`, `NEEDS_INPUT` or `BLOCKED` when it needs you.
 - The **DISPATCH** pane (beside the conversation in a wide terminal) lists the tasks and shows the Now / Next / Questions of one: the one you picked, else the first that waits for you. It reads the files every 5 seconds, and a toast says when a task starts waiting for you.
 

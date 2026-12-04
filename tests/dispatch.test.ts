@@ -25,7 +25,7 @@ const PROGRESS = ['# Progress: CA-graphmail', '', '## Now', 'Waiting for the tim
 
 type Files = Map<string, string>
 
-const COMPOSE = { model: 'claude-opus-5-5', promptModel: 'claude-opus-5-5', surfaces: ['terminal' as const], tools: [], outputStyle: null, traits: [] }
+const CONTEXT = { blocks: [{ name: 'currentDate', text: 'Today is 2026-12-04.' }] }
 
 /** The engine beneath the mod: a file system in memory, a home folder, a session root. */
 function engine(on: Parameters<TestBody>[1], files: Files, root: string, agents: string[] = [], store = new Map<string, unknown>(), opened: string[] = []): void {
@@ -53,7 +53,7 @@ function engine(on: Parameters<TestBody>[1], files: Files, root: string, agents:
   on('ui.toast', () => ({ value: undefined }))
   on('ui.invalidate', () => ({ value: undefined }))
   on('clock.every', () => ({ value: undefined }))
-  on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'You are Claude.', scope: 'shared' as const }] }))
+  on('prompt.context', (_, e) => ({ blocks: e.blocks }))
   on('store.get', (_, e) => ({ value: store.get(e.key) }))
   on('store.set', (_, e) => {
     store.set(e.key, e.value)
@@ -84,10 +84,9 @@ test('a session started in the manager folder gets the rules and the executor; a
   engine(on, files, 'c:\\mgr', agents)
 
   await $.session.start({ cwd: 'c:\\mgr', surface: 'terminal', isInteractive: true })
-  const composed = await $.prompt.compose(COMPOSE)
-  const rules = composed.sections.find(one => one.id === 'dispatch:manager')
-  expect(rules?.scope).toBe('session')
-  expect(rules?.text).toContain('dispatch:executor')
+  const context = await $.prompt.context(CONTEXT)
+  expect(context.blocks.map(one => one.name)).toEqual(['currentDate', 'dispatchManager'])
+  expect(context.blocks[1]?.text).toContain('dispatch:executor')
   expect(agents).toEqual(['executor'])
 })
 
@@ -97,8 +96,8 @@ test('outside the manager folder nothing is added', async ($, on) => {
   engine(on, files, 'C:\\Work', agents)
 
   await $.session.start({ cwd: 'C:\\Work', surface: 'terminal', isInteractive: true })
-  const composed = await $.prompt.compose(COMPOSE)
-  expect(composed.sections.map(one => one.id)).toEqual(['intro'])
+  const context = await $.prompt.context(CONTEXT)
+  expect(context.blocks.map(one => one.name)).toEqual(['currentDate'])
   expect(agents).toEqual([])
   const ran = await $.command.run({ command: 'dispatch', args: '', ...RUN })
   expect(JSON.stringify(ran)).toContain('Start Claude there')
