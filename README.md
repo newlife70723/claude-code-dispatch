@@ -12,12 +12,25 @@ This is an unofficial mod, not made or supported by Anthropic.
 
 ## Set up
 
-In the folder you want as the manager (or anywhere, naming it):
+Once installed, the **DISPATCH** pane opens beside the conversation (in a wide terminal) and says **Not assigned**:
 
 ```
-/dispatch setup                 the folder this session started in
-/dispatch setup D:\work\manager  that folder
+┌ DISPATCH ──────────────────────────────────┐
+│ ○ Not assigned                             │
+│                                            │
+│ Pick the folder that will be your manager. │
+│ A Claude started there hands tasks to      │
+│ executors.                                 │
+│                                            │
+│ [ Use this folder ]                        │
+│   C:\Users\you\some-project                │
+│ [ Choose a folder… ]                       │
+└────────────────────────────────────────────┘
 ```
+
+**Use this folder** takes the folder this session started in; **Choose a folder…** opens the system's folder window. Close the pane instead and it no longer opens by itself; `/dispatch` opens it again. Once a folder is assigned, the pane shows only in sessions started there.
+
+From the prompt: `/dispatch setup` shows the choice again (to move the manager), and `/dispatch setup D:\work\manager` assigns that folder at once.
 
 The folder is kept in `~/.claude/dispatch.json`, and these are laid out there (a file already there is kept):
 
@@ -58,7 +71,8 @@ Only a session started in the manager folder is changed; every other session is 
 | Command | What it does |
 |---|---|
 | `/dispatch` | Lists the tasks; in the manager session, opens the pane |
-| `/dispatch setup [folder]` | Chooses the manager folder and lays out its files |
+| `/dispatch setup` | Shows the choice of manager folder in the pane |
+| `/dispatch setup <folder>` | Assigns that folder and lays out its files |
 | `/dispatch show <id>` | The task the pane details |
 
 ## Works well with

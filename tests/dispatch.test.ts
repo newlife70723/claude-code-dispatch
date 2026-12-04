@@ -28,7 +28,7 @@ type Files = Map<string, string>
 const COMPOSE = { model: 'claude-opus-5-5', promptModel: 'claude-opus-5-5', surfaces: ['terminal' as const], tools: [], outputStyle: null, traits: [] }
 
 /** The engine beneath the mod: a file system in memory, a home folder, a session root. */
-function engine(on: Parameters<TestBody>[1], files: Files, root: string, agents: string[] = []): void {
+function engine(on: Parameters<TestBody>[1], files: Files, root: string, agents: string[] = [], store = new Map<string, unknown>(), opened: string[] = []): void {
   on('command.register', () => ({ value: { command: 'dispatch' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.root', () => ({ value: root }))
@@ -45,20 +45,30 @@ function engine(on: Parameters<TestBody>[1], files: Files, root: string, agents:
 
     return { value: { agent: `dispatch:${e.name}` } }
   })
-  on('ui.open', () => ({ value: { isPlaced: true as const } }))
+  on('ui.open', (_, e) => {
+    opened.push(e.id)
+
+    return { value: { isPlaced: true as const } }
+  })
   on('ui.toast', () => ({ value: undefined }))
   on('ui.invalidate', () => ({ value: undefined }))
   on('clock.every', () => ({ value: undefined }))
   on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'You are Claude.', scope: 'shared' as const }] }))
+  on('store.get', (_, e) => ({ value: store.get(e.key) }))
+  on('store.set', (_, e) => {
+    store.set(e.key, e.value)
+
+    return { value: undefined }
+  })
 }
 
-test('setup keeps the folder, lays out the task files, and keeps a file already there', async ($, on) => {
+test('setup <folder> keeps the folder, lays out the task files, and keeps a file already there', async ($, on) => {
   const files: Files = new Map([['C:\\Mgr\\tasks.md', 'mine']])
   const agents: string[] = []
   engine(on, files, 'C:\\Mgr', agents)
 
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
-  const ran = await $.command.run({ command: 'dispatch', args: 'setup', ...RUN })
+  const ran = await $.command.run({ command: 'dispatch', args: 'setup C:\\Mgr', ...RUN })
 
   expect(JSON.parse(files.get('C:\\Home\\.claude\\dispatch.json') ?? '{}')).toEqual({ folder: 'C:\\Mgr' })
   expect(files.get('C:\\Mgr\\tasks.md')).toBe('mine')
@@ -129,4 +139,54 @@ test('/dispatch show picks the task the pane details', async ($, on) => {
   expect((await pane.find({ type: 'Text', text: /^Now/ }))?.text).toBe('Now : Writing the pull script')
   expect(await pane.find({ type: 'Text', text: /^Q1/ })).toBeUndefined()
   await pane.unmount()
+})
+
+const CONFIG = 'C:\\Home\\.claude\\dispatch.json'
+
+test('installed and not assigned: the pane opens by itself with the choice, and "Use this folder" assigns', async ($, on) => {
+  const files: Files = new Map()
+  const opened: string[] = []
+  engine(on, files, 'C:\\Proj', [], new Map(), opened)
+
+  await $.session.start({ cwd: 'C:\\Proj', surface: 'terminal', isInteractive: true })
+  for (let turn = 0; turn < 50; turn++) await Promise.resolve()
+  expect(opened).toEqual(['dispatch'])
+  const pane = await $.ui.mount(PANE)
+  expect((await pane.find({ type: 'Text', text: /Not assigned/ }))?.text).toBe('○ Not assigned')
+  await pane.press({ key: 'use-here' })
+  for (let turn = 0; turn < 200 && !files.has(CONFIG); turn++) await Promise.resolve()
+  expect(JSON.parse(files.get(CONFIG) ?? '{}')).toEqual({ folder: 'C:\\Proj' })
+  expect(files.has('C:\\Proj\\tasks.md')).toBe(true)
+  await pane.unmount()
+})
+
+test('"Choose a folder…" assigns the folder picked in the folder window', async ($, on) => {
+  const files: Files = new Map()
+  engine(on, files, 'C:\\Proj')
+  on('process.run', () => ({ value: { exitCode: 0, stdout: 'D:\\Mgr\r\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+
+  await $.session.start({ cwd: 'C:\\Proj', surface: 'terminal', isInteractive: true })
+  const pane = await $.ui.mount(PANE)
+  await pane.press({ key: 'browse' })
+  for (let turn = 0; turn < 400 && !files.has(CONFIG); turn++) await Promise.resolve()
+  expect(JSON.parse(files.get(CONFIG) ?? '{}')).toEqual({ folder: 'D:\\Mgr' })
+  await pane.unmount()
+  // Assigned elsewhere: this session's pane says where to start the manager.
+  const again = await $.ui.mount(PANE)
+  expect((await again.find({ type: 'Text', text: /Assigned/ }))?.text).toBe('● Assigned: D:\\Mgr')
+  await again.unmount()
+})
+
+test('once the person has closed it while not assigned, the pane opens by itself no more', async ($, on) => {
+  // Kept from an earlier session: the person closed the unassigned pane.
+  const store = new Map<string, unknown>([['unassigned-pane-closed', true]])
+  const opened: string[] = []
+  engine(on, new Map(), 'C:\\Proj', [], store, opened)
+
+  await $.session.start({ cwd: 'C:\\Proj', surface: 'terminal', isInteractive: true })
+  for (let turn = 0; turn < 50; turn++) await Promise.resolve()
+  expect(opened).toEqual([])
+  // /dispatch still opens it.
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  expect(opened).toEqual(['dispatch'])
 })

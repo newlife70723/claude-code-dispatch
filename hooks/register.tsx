@@ -2,8 +2,11 @@
 // started there hands each task to an executor (an agent type this mod
 // defines), relays the executors' questions, and keeps a task list; the person
 // talks to the manager alone. The mod:
-// - /dispatch setup [folder] keeps the manager folder in ~/.claude/dispatch.json
-//   and lays out tasks.md and the task templates there (never over a file);
+// - until a manager folder is assigned, the DISPATCH pane opens by itself (until
+//   the person closes it once) and offers "Use this folder" / "Choose a folder…";
+//   /dispatch setup shows that choice again, /dispatch setup <folder> assigns at once;
+// - the folder is kept in ~/.claude/dispatch.json, and tasks.md and the task
+//   templates are laid out there (never over a file);
 // - in a session started in that folder: adds the manager's rules to the
 //   system prompt, defines dispatch:executor, and draws the DISPATCH pane:
 //   the task list, and the Now / Next / Questions of the task chosen;
@@ -24,7 +27,23 @@ type Progress = { now: string; next: string[]; questions: string[] }
 type Board = { tasks: Task[]; chosen?: string; detail?: Progress }
 
 // The module's own state: rebuilt on reload from the files.
-const here = { folder: undefined as string | undefined, isManager: false, board: { tasks: [] } as Board, chosen: undefined as string | undefined, isWatching: false, needs: new Set<string>() }
+const here = {
+  folder: undefined as string | undefined,
+  /** Where this session started: what "Use this folder" assigns. */
+  root: '',
+  isManager: false,
+  /** The pane shows the choice (not yet assigned, or /dispatch setup). */
+  isChoosing: false,
+  isPicking: false,
+  /** What the pane says under the choice: the folder window failed, and so on. */
+  note: '',
+  board: { tasks: [] } as Board,
+  chosen: undefined as string | undefined,
+  isWatching: false,
+  needs: new Set<string>(),
+}
+/** The $.store key: the person closed the pane while nothing was assigned; it opens by itself no more. */
+const DISMISSED = 'unassigned-pane-closed'
 
 const sepOf = (path: string): string => (path.includes('\\') ? '\\' : '/')
 const keyOf = (path: string): string => path.replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase()
@@ -270,11 +289,71 @@ function executorPrompt(folder: string): string {
   ].join('\n')
 }
 
+/**
+ * Opens the system's own folder window, starting at `from`, and answers the
+ * folder chosen: '' where the person closed it, undefined where none could be
+ * opened (no Windows, no macOS). It waits for the person, up to ten minutes.
+ */
+async function pickFolder($: EngineInterface, from: string): Promise<string | undefined> {
+  const isWindows = from.includes('\\') || /^[a-zA-Z]:/.test(from)
+  const argv = isWindows
+    ? [
+        'powershell.exe',
+        '-NoProfile',
+        '-STA',
+        '-Command',
+        [
+          'Add-Type -AssemblyName System.Windows.Forms',
+          '$f = New-Object System.Windows.Forms.FolderBrowserDialog',
+          "$f.Description = 'Which folder should be your dispatch manager?'",
+          '$f.ShowNewFolderButton = $true',
+          `$f.SelectedPath = '${from.replace(/'/g, "''")}'`,
+          // An owner kept on top, so the window opens over the terminal.
+          '$o = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false }',
+          "if ($f.ShowDialog($o) -eq 'OK') { Write-Output $f.SelectedPath }",
+        ].join('; '),
+      ]
+    : ['osascript', '-e', 'POSIX path of (choose folder with prompt "Which folder should be your dispatch manager?")']
+  const ran = await $.process.run(argv, { timeoutMs: 600_000 }).catch(() => undefined)
+  if (ran === undefined) return undefined
+  // osascript ends with an error where the person cancels: that is a close, not a failure.
+  if (ran.exitCode !== 0) return isWindows ? undefined : ''
+
+  return ran.stdout.trim().replace(/[\\/]+$/, '')
+}
+
+/** Keeps `folder` as the manager, lays out its files, and settles this session. Answers what was written. */
+async function assign($: EngineInterface, folder: string): Promise<string[] | undefined> {
+  const file = await configFile($)
+  if (file === undefined) return undefined
+  await $.fs.write(file, `${JSON.stringify({ folder }, null, 2)}\n`)
+  const written = await layOut($, folder)
+  here.isChoosing = false
+  here.note = ''
+  await settle($, false)
+  $.ui.invalidate('ui.render')
+
+  return written
+}
+
+async function openPane($: EngineInterface): Promise<void> {
+  await $.ui.open({ id: PANE, title: TITLE, columns: WIDTH }).catch(() => undefined)
+}
+
 /** Reads the kept folder; in the manager session, defines the executor and opens the pane. */
 async function settle($: EngineInterface, isOpening: boolean): Promise<void> {
   here.folder = await folderOf($)
-  here.isManager = here.folder !== undefined && keyOf(await rootOf($)) === keyOf(here.folder)
-  if (!here.isManager || here.folder === undefined) return
+  here.root = await rootOf($)
+  here.isManager = here.folder !== undefined && keyOf(here.root) === keyOf(here.folder)
+  if (here.folder === undefined) {
+    // Not assigned yet: the pane shows the choice, by itself until the person closes it once.
+    here.isChoosing = true
+    const isClosed = (await $.store.get(DISMISSED).catch(() => undefined)) === true
+    if (isOpening && !isClosed) void openPane($)
+
+    return
+  }
+  if (!here.isManager) return
   await $.agent
     .register({
       name: 'executor',
@@ -292,7 +371,7 @@ async function settle($: EngineInterface, isOpening: boolean): Promise<void> {
       // no clock: the pane reads the files when /dispatch is run
     }
   }
-  if (isOpening) void $.ui.open({ id: PANE, title: TITLE, columns: WIDTH }).catch(() => undefined)
+  if (isOpening) void openPane($)
 }
 
 function listText(board: Board): string {
@@ -315,13 +394,20 @@ export const register: Register = on => {
   on('command.run', { command: 'dispatch' }, async ($, e) => {
     const args = e.args.trim()
     const setup = /^setup\b\s*(.*)$/i.exec(args)
+    if (setup !== null && (setup[1] ?? '').trim() === '') {
+      // No folder named: the pane shows the choice.
+      here.root = await rootOf($)
+      here.isChoosing = true
+      $.ui.invalidate('ui.render')
+      await openPane($)
+
+      return { text: 'Choose the manager folder in the DISPATCH pane.' }
+    }
     if (setup !== null) {
-      const folder = (setup[1] ?? '').trim().replace(/^"(.*)"$/, '$1') || (await rootOf($))
-      const file = await configFile($)
-      if (file === undefined) return { text: 'dispatch: no home folder (USERPROFILE / HOME) to keep the setting in.' }
-      await $.fs.write(file, `${JSON.stringify({ folder }, null, 2)}\n`)
-      const written = await layOut($, folder)
-      await settle($, true)
+      const folder = (setup[1] ?? '').trim().replace(/^"(.*)"$/, '$1')
+      const written = await assign($, folder)
+      if (written === undefined) return { text: 'dispatch: no home folder (USERPROFILE / HOME) to keep the setting in.' }
+      if (here.isManager) await openPane($)
 
       return {
         text: [
@@ -332,7 +418,11 @@ export const register: Register = on => {
       }
     }
     if (here.folder === undefined) await settle($, false)
-    if (here.folder === undefined) return { text: 'dispatch is not set up: run /dispatch setup [folder] (no folder: this one).' }
+    if (here.folder === undefined) {
+      await openPane($)
+
+      return { text: 'No manager folder yet: choose one in the DISPATCH pane.' }
+    }
     const show = /^show\s+(.+)$/i.exec(args)
     if (show !== null) here.chosen = (show[1] ?? '').trim()
     here.board = await readBoard($, here.folder, here.chosen)
@@ -352,8 +442,15 @@ export const register: Register = on => {
     return { sections: [...composed.sections, { id: 'dispatch:manager', text: managerRules(here.folder), scope: 'session' as const }] }
   })
 
+  // Closed by the person while nothing is assigned: it opens by itself no more (/dispatch opens it).
+  on('ui.close', async ($, e, next) => {
+    if (e.id === PANE && e.origin.kind === 'person' && here.folder === undefined) await $.store.set(DISMISSED, true).catch(() => undefined)
+
+    return next(e)
+  })
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text } = $.ui.resolve(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
     const room = Math.max(20, (e.props as { bodyColumns?: number }).bodyColumns ?? WIDTH)
     const { tasks, chosen, detail } = here.board
     const idRoom = Math.max(8, room - 14)
@@ -368,7 +465,53 @@ export const register: Register = on => {
               ? { glyph: '○', isDim: true }
               : { glyph: '●', color: 'green' }
 
-    if (here.folder === undefined) return <Text dimColor>dispatch is not set up: /dispatch setup</Text>
+    if (here.isChoosing || here.folder === undefined) {
+      const useHere = (): void => {
+        if (here.isPicking || here.root === '') return
+        void assign($, here.root).catch(() => undefined)
+      }
+      const browse = (): void => {
+        if (here.isPicking) return
+        here.isPicking = true
+        here.note = ''
+        $.ui.invalidate('ui.render')
+        void (async () => {
+          const folder = await pickFolder($, here.folder ?? here.root).catch(() => undefined)
+          here.isPicking = false
+          if (folder === undefined) here.note = 'No folder window here: run /dispatch setup <folder>.'
+          if (folder !== undefined && folder !== '') await assign($, folder).catch(() => undefined)
+          $.ui.invalidate('ui.render')
+        })()
+      }
+
+      return (
+        <Box flexDirection="column">
+          <Text dimColor>{here.folder === undefined ? '○ Not assigned' : `○ Now: ${fit(here.folder, room - 7)}`}</Text>
+          <Box flexDirection="column" marginTop={1}>
+            <Text>Pick the folder that will be your manager.</Text>
+            <Text>A Claude started there hands tasks to executors.</Text>
+          </Box>
+          <Box flexDirection="column" marginTop={1}>
+            <Button key="use-here" variant="primary" onPress={useHere}>
+              Use this folder
+            </Button>
+            <Text dimColor>{`  ${fit(here.root, room - 2)}`}</Text>
+            <Button key="browse" onPress={browse}>
+              {here.isPicking ? 'Choosing… (folder window)' : 'Choose a folder…'}
+            </Button>
+          </Box>
+          {here.note !== '' && <Text color="yellow">{fit(here.note, room * 2)}</Text>}
+        </Box>
+      )
+    }
+    if (!here.isManager) {
+      return (
+        <Box flexDirection="column">
+          <Text color="green">{`● Assigned: ${fit(here.folder, room - 12)}`}</Text>
+          <Text>Start Claude there to work as the manager.</Text>
+        </Box>
+      )
+    }
 
     return (
       <Box flexDirection="column">
