@@ -385,6 +385,8 @@ async function settle($: EngineInterface, isOpening: boolean): Promise<void> {
 
     return
   }
+  // A folder is assigned now (it may not have been at the last look): the pane shows the work, not the choice.
+  here.isChoosing = false
   // Any session can show the work; only the manager's defines the executor and opens the pane by itself.
   await refresh($)
   if (!here.isWatching) {
