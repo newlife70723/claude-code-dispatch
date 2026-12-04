@@ -114,7 +114,7 @@ const TASKS_MD = [
   '| Id | Status | Where | Waiting on | Updated |',
   '|---|---|---|---|---|',
   '',
-  'Status: `running`, `needs you`, `blocked`, `done`, `own session`.',
+  'Status: `running`, `needs you`, `blocked`, `done`.',
   "Each task's details are in `tasks/<id>/` (`brief.md`, `progress.md`).",
   '',
 ].join('\n')
@@ -231,20 +231,19 @@ export function progressOf(text: string): Progress {
 const needsPerson = (task: Task): boolean => /needs|wait|input/i.test(task.status)
 const isDone = (task: Task): boolean => /^done/i.test(task.status)
 
-type Look = { kind: 'needs' | 'blocked' | 'running' | 'own' | 'done'; glyph: string; word: string; color: string }
+type Look = { kind: 'needs' | 'blocked' | 'running' | 'done'; glyph: string; word: string; color: string }
 
 /** How a task's row is drawn: its mark, its word and its color. */
 function lookOf(task: Task): Look {
   if (needsPerson(task)) return { kind: 'needs', glyph: '!', word: 'needs you', color: AMBER }
   if (/block|fail/i.test(task.status)) return { kind: 'blocked', glyph: '✗', word: 'blocked', color: RED }
   if (isDone(task)) return { kind: 'done', glyph: '✓', word: 'done', color: MUTED }
-  if (/own/i.test(task.status)) return { kind: 'own', glyph: '○', word: 'own chat', color: MUTED }
 
   return { kind: 'running', glyph: '●', word: task.status === '' ? 'running' : task.status, color: GREEN }
 }
 
 /** The list's order: what needs the person first, what is done last. */
-const RANK = { needs: 0, blocked: 1, running: 2, own: 3, done: 4 } as const
+const RANK = { needs: 0, blocked: 1, running: 2, done: 3 } as const
 const rankOf = (task: Task): number => RANK[lookOf(task).kind]
 
 /** The task the detail shows: the one chosen, else the first that needs the person, else the first open one. */
@@ -287,7 +286,7 @@ function managerRules(folder: string): string {
     `This session was started in the manager folder ${folder}. The person talks to you, the manager; executors do the work.`,
     '',
     '## What the manager does',
-    `- Keeps ${join(folder, 'tasks.md')} up to date: one row per task (| Id | Status | Where | Waiting on | Updated |). Status is one of running, needs you, blocked, done, own session.`,
+    `- Keeps ${join(folder, 'tasks.md')} up to date: one row per task (| Id | Status | Where | Waiting on | Updated |). Status is one of running, needs you, blocked, done. Only tasks this manager started and runs through its executors belong here: never list work decided or done elsewhere.`,
     '- Starts, resumes and stops executors; relays their questions to the person and the answers back.',
     '- Reports to the person when a task is done, when an executor needs them, or when something failed; nothing else unless asked.',
     "- Does not do task work itself. Small lookups to answer the person (a task's files, git status, git log) are fine.",
@@ -610,7 +609,7 @@ export const register: Register = on => {
               return (
                 <Button key={`task-${one.id}`} plain onPress={pick}>
                   <Text color={isChosen ? CALM : TRACK}>{isChosen ? '▌' : '│'}</Text>
-                  <Text backgroundColor={isChosen ? KEY_FILL : undefined} color={look.kind === 'done' || look.kind === 'own' ? MUTED : undefined} weight={isChosen ? 'bold' : undefined}>
+                  <Text backgroundColor={isChosen ? KEY_FILL : undefined} color={look.kind === 'done' ? MUTED : undefined} weight={isChosen ? 'bold' : undefined}>
                     {` ${fit(one.id, idCells).padEnd(idCells)} `}
                   </Text>
                   <Text backgroundColor={look.color} color={INK} weight="bold">
