@@ -30,6 +30,10 @@ const LABEL_CELLS = 6
 /** The ink on a colored chip, and the fill under the chosen task's row. */
 const INK = '#1b1f27'
 const KEY_FILL = '#2b3345'
+/** The keys' labels, padded as the dashboard's tabs are. */
+const USE_THIS = '  USE THIS FOLDER  '
+const CHOOSE = '  CHOOSE A FOLDER…  '
+const CHOOSING = '  CHOOSING…  '
 const MAX_TASKS = 30
 
 /** One row of tasks.md: | Id | Status | Where | Waiting on | Updated |. */
@@ -488,6 +492,25 @@ export const register: Register = on => {
         {` ${text} `}
       </Text>
     )
+    /**
+     * A key, as the dashboard draws its HAND-OFF tab: a dim round frame, the
+     * label bold in its tint on a fill of its own. The whole label is the press.
+     */
+    const keyButton = (key: string, name: string, label: string, tint: string, press: () => void) => (
+      <Box flexDirection="column">
+        <Text dimColor>{`╭${'─'.repeat(label.length)}╮`}</Text>
+        <Box flexDirection="row">
+          <Text dimColor>│</Text>
+          <Button key={key} plain label={name} onPress={press}>
+            <Text color={tint} backgroundColor={KEY_FILL} weight="bold">
+              {label}
+            </Text>
+          </Button>
+          <Text dimColor>│</Text>
+        </Box>
+        <Text dimColor>{`╰${'─'.repeat(label.length)}╯`}</Text>
+      </Box>
+    )
     /** A label chip and its text, the text wrapping under itself. */
     const line = (label: string, text: string, color: string, ink?: string) => (
       <Box flexDirection="row" marginTop={1}>
@@ -545,18 +568,14 @@ export const register: Register = on => {
               <Text color={MUTED}>{'  you ──▶ manager ──▶ executors'}</Text>
             </Box>
           </Box>
-          <Box borderStyle="round" borderColor={TRACK} flexDirection="column" paddingX={1}>
-            <Button key="use-here" variant="primary" onPress={useHere}>
-              Use this folder
-            </Button>
+          <Box flexDirection="column" marginTop={1}>
+            {keyButton('use-here', 'Use this folder', USE_THIS, CALM, useHere)}
             <Text color={MUTED} wrap="truncate-middle">
               {`  ${here.root}`}
             </Text>
-            <Box marginTop={1}>
-              <Button key="browse" onPress={browse}>
-                {here.isPicking ? 'Choosing…' : 'Choose a folder…'}
-              </Button>
-            </Box>
+          </Box>
+          <Box flexDirection="column" marginTop={1}>
+            {keyButton('browse', 'Choose a folder', here.isPicking ? CHOOSING : CHOOSE, here.isPicking ? MUTED : GREEN, browse)}
             {here.isPicking && <Text color={MUTED}>{'  pick one in the folder window'}</Text>}
           </Box>
           {here.note !== '' && (
