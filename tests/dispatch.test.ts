@@ -131,6 +131,27 @@ test('the pane lists the tasks and details the one that needs the person', async
   await pane.unmount()
 })
 
+test('a session started elsewhere shows the manager folder and, under it, the work', async ($, on) => {
+  const files: Files = new Map([
+    ['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })],
+    ['C:\\Mgr\\tasks.md', TASKS],
+    ['C:\\Mgr\\tasks\\CA-graphmail\\progress.md', PROGRESS],
+  ])
+  const opened: string[] = []
+  engine(on, files, 'C:\\Work', [], new Map(), opened)
+
+  await $.session.start({ cwd: 'C:\\Work', surface: 'terminal', isInteractive: true })
+  for (let turn = 0; turn < 50; turn++) await Promise.resolve()
+  // Not the manager: the pane waits for /dispatch.
+  expect(opened).toEqual([])
+  const pane = await $.ui.mount(PANE)
+  expect(await pane.find({ type: 'Text', text: /Manager assigned/ })).toBeDefined()
+  const rows = await pane.findAll({ type: 'Button' })
+  expect(rows.map(row => row.key)).toEqual(['task-CA-graphmail', 'task-IUW-2011-secrets', 'task-hand-off-repos'])
+  expect(await pane.find({ type: 'Text', text: '1. Rotate now or on Friday?' })).toBeDefined()
+  await pane.unmount()
+})
+
 test('a click on a task shows it in the detail', async ($, on) => {
   const files: Files = new Map([
     ['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })],
@@ -180,7 +201,7 @@ test('installed and not assigned: the pane opens by itself with the choice, and 
   expect(opened).toEqual(['dispatch'])
   const pane = await $.ui.mount(PANE)
   expect(await pane.find({ type: 'Text', text: /Not assigned/ })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: '  C:\\Proj' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: '  this folder: C:\\Proj' })).toBeDefined()
   await pane.press({ key: 'use-here' })
   for (let turn = 0; turn < 200 && !files.has(CONFIG); turn++) await Promise.resolve()
   expect(JSON.parse(files.get(CONFIG) ?? '{}')).toEqual({ folder: 'C:\\Proj' })

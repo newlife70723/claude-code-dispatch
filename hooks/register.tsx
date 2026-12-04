@@ -31,9 +31,9 @@ const LABEL_CELLS = 6
 const INK = '#1b1f27'
 const KEY_FILL = '#2b3345'
 /** The keys' labels, padded as the dashboard's tabs are. */
-const USE_THIS = '  USE THIS FOLDER  '
-const CHOOSE = '  CHOOSE A FOLDER…  '
-const CHOOSING = '  CHOOSING…  '
+const USE_THIS = ' USE THIS FOLDER '
+const CHOOSE = ' CHOOSE FOLDER… '
+const CHOOSING = ' CHOOSING… '
 const MAX_TASKS = 30
 
 /** One row of tasks.md: | Id | Status | Where | Waiting on | Updated |. */
@@ -385,15 +385,7 @@ async function settle($: EngineInterface, isOpening: boolean): Promise<void> {
 
     return
   }
-  if (!here.isManager) return
-  await $.agent
-    .register({
-      name: 'executor',
-      description: `Works one task from the dispatch manager folder (${join(here.folder, 'tasks', '<id>')}) to the end and reports DONE, NEEDS_INPUT or BLOCKED. Give it the task folder's full path.`,
-      prompt: executorPrompt(here.folder),
-      model: 'inherit',
-    })
-    .catch(() => undefined)
+  // Any session can show the work; only the manager's defines the executor and opens the pane by itself.
   await refresh($)
   if (!here.isWatching) {
     here.isWatching = true
@@ -403,6 +395,15 @@ async function settle($: EngineInterface, isOpening: boolean): Promise<void> {
       // no clock: the pane reads the files when /dispatch is run
     }
   }
+  if (!here.isManager) return
+  await $.agent
+    .register({
+      name: 'executor',
+      description: `Works one task from the dispatch manager folder (${join(here.folder, 'tasks', '<id>')}) to the end and reports DONE, NEEDS_INPUT or BLOCKED. Give it the task folder's full path.`,
+      prompt: executorPrompt(here.folder),
+      model: 'inherit',
+    })
+    .catch(() => undefined)
   if (isOpening) void openPane($)
 }
 
@@ -525,6 +526,103 @@ export const register: Register = on => {
       </Box>
     )
 
+    /** The work: tiles, the strip, the tasks, the one chosen. */
+    const workView = () => {
+      const { chosen, detail } = here.board
+      const tasks = [...here.board.tasks].sort((a, b) => rankOf(a) - rankOf(b))
+      const count = (kind: Look['kind']): number => tasks.filter(one => lookOf(one).kind === kind).length
+      const tiles = [
+        { n: count('needs'), word: 'need you', color: AMBER },
+        { n: count('running') + count('blocked'), word: 'working', color: GREEN },
+        { n: count('done'), word: 'done', color: MUTED },
+      ]
+      const tileCells = Math.floor((room - 2) / 3)
+      // One cell of the strip per share of the tasks, in their order.
+      const stripCells = room
+      const strip = tasks.length === 0 ? [] : tasks.map(one => ({ color: lookOf(one).color, cells: 0 }))
+      strip.forEach((piece, at) => {
+        piece.cells = Math.floor(((at + 1) * stripCells) / tasks.length) - Math.floor((at * stripCells) / tasks.length)
+      })
+      const badgeCells = 13
+      const idCells = Math.max(8, room - badgeCells - 3)
+      const task = tasks.find(one => one.id === chosen)
+      const chosenLook = task === undefined ? undefined : lookOf(task)
+
+      return (
+        <Box flexDirection="column">
+          <Box flexDirection="row" columnGap={1}>
+            {tiles.map(tile => (
+              <Box key={`tile-${tile.word}`} borderStyle="round" borderColor={tile.n > 0 ? tile.color : TRACK} width={tileCells} flexDirection="column" alignItems="center">
+                <Text color={tile.n > 0 ? tile.color : MUTED} weight="bold">
+                  {String(tile.n)}
+                </Text>
+                <Text color={MUTED}>{tile.word}</Text>
+              </Box>
+            ))}
+          </Box>
+          {strip.length > 0 && (
+            <Text>
+              {strip.map(piece => (
+                <Text color={piece.color}>{'▀'.repeat(piece.cells)}</Text>
+              ))}
+            </Text>
+          )}
+          {tasks.length === 0 && (
+            <Box marginTop={1}>
+              <Text color={MUTED} wrap="wrap">
+                No tasks yet. Tell the manager what you need.
+              </Text>
+            </Box>
+          )}
+          <Box flexDirection="column" marginTop={1}>
+            {tasks.map(one => {
+              const look = lookOf(one)
+              const isChosen = one.id === chosen
+              const pick = (): void => {
+                here.chosen = one.id
+                void refresh($).catch(() => undefined)
+              }
+
+              return (
+                <Button key={`task-${one.id}`} plain onPress={pick}>
+                  <Text color={isChosen ? CALM : TRACK}>{isChosen ? '▌' : '│'}</Text>
+                  <Text backgroundColor={isChosen ? KEY_FILL : undefined} color={look.kind === 'done' || look.kind === 'own' ? MUTED : undefined} weight={isChosen ? 'bold' : undefined}>
+                    {` ${fit(one.id, idCells).padEnd(idCells)} `}
+                  </Text>
+                  <Text backgroundColor={look.color} color={INK} weight="bold">
+                    {` ${look.glyph} ${fit(look.word, badgeCells - 4).padEnd(badgeCells - 4)}`}
+                  </Text>
+                </Button>
+              )
+            })}
+          </Box>
+          {task !== undefined && chosenLook !== undefined && (
+            <Box borderStyle="round" borderColor={chosenLook.color} flexDirection="column" paddingX={1} marginTop={1}>
+              <Box flexDirection="row" justifyContent="space-between">
+                <Text weight="bold">{fit(task.id, room - 16)}</Text>
+                {chip(chosenLook.word, chosenLook.color)}
+              </Box>
+              {task.where !== '' && task.where !== '-' && (
+                <Text color={MUTED} wrap="truncate-middle">
+                  {task.where}
+                </Text>
+              )}
+              {task.updated !== '' && <Text color={MUTED}>{`updated ${task.updated}`}</Text>}
+              {detail === undefined && (
+                <Box marginTop={1}>
+                  <Text color={MUTED}>No progress.md yet.</Text>
+                </Box>
+              )}
+              {detail !== undefined && detail.now !== '' && line('NOW', detail.now, CALM)}
+              {detail !== undefined && detail.next[0] !== undefined && line('NEXT', detail.next[0], TRACK, MUTED)}
+              {detail?.questions.map((question, at) => line(at === 0 ? 'ASK' : '', `${at + 1}. ${question}`, AMBER, AMBER))}
+            </Box>
+          )}
+          {tasks.length > 1 && <Text color={MUTED}>Click a task to open it.</Text>}
+        </Box>
+      )
+    }
+
     // ---- not assigned yet, or choosing again --------------------------------
     if (here.isChoosing || here.folder === undefined) {
       const isNew = here.folder === undefined
@@ -568,16 +666,13 @@ export const register: Register = on => {
               <Text color={MUTED}>{'  you ──▶ manager ──▶ executors'}</Text>
             </Box>
           </Box>
-          <Box flexDirection="column" marginTop={1}>
+          <Box flexDirection="row" columnGap={1} marginTop={1}>
             {keyButton('use-here', 'Use this folder', USE_THIS, CALM, useHere)}
-            <Text color={MUTED} wrap="truncate-middle">
-              {`  ${here.root}`}
-            </Text>
-          </Box>
-          <Box flexDirection="column" marginTop={1}>
             {keyButton('browse', 'Choose a folder', here.isPicking ? CHOOSING : CHOOSE, here.isPicking ? MUTED : GREEN, browse)}
-            {here.isPicking && <Text color={MUTED}>{'  pick one in the folder window'}</Text>}
           </Box>
+          <Text color={MUTED} wrap="truncate-middle">
+            {here.isPicking ? '  pick one in the folder window' : `  this folder: ${here.root}`}
+          </Text>
           {here.note !== '' && (
             <Text color={AMBER} wrap="wrap">
               {here.note}
@@ -586,6 +681,7 @@ export const register: Register = on => {
           <Text color={MUTED} wrap="wrap">
             {isNew ? 'Not now? Close this pane; /dispatch brings it back.' : 'Close this pane to keep the folder as it is.'}
           </Text>
+          {!isNew && <Box marginTop={1}>{workView()}</Box>}
         </Box>
       )
     }
@@ -593,118 +689,28 @@ export const register: Register = on => {
     // ---- assigned, but this session is not the manager ---------------------
     if (!here.isManager) {
       return (
-        <Box borderStyle="round" borderColor={GREEN} flexDirection="column" paddingX={1}>
-          <Box flexDirection="row" justifyContent="space-between">
-            {chip('Manager assigned', GREEN)}
-            <Text color={GREEN}>◉</Text>
+        <Box flexDirection="column">
+          <Box borderStyle="round" borderColor={GREEN} flexDirection="column" paddingX={1}>
+            <Box flexDirection="row" justifyContent="space-between">
+              {chip('Manager assigned', GREEN)}
+              <Text color={GREEN}>◉</Text>
+            </Box>
+            <Box marginTop={1}>
+              <Text weight="bold" wrap="truncate-middle">
+                {here.folder}
+              </Text>
+            </Box>
+            <Box marginTop={1}>
+              <Text color={MUTED} wrap="wrap">
+                Start Claude in that folder to talk to the manager. /dispatch setup moves it.
+              </Text>
+            </Box>
           </Box>
-          <Box marginTop={1}>
-            <Text weight="bold" wrap="truncate-middle">
-              {here.folder}
-            </Text>
-          </Box>
-          <Box marginTop={1}>
-            <Text color={MUTED} wrap="wrap">
-              Start Claude in that folder to work as the manager. /dispatch setup moves it.
-            </Text>
-          </Box>
+          <Box marginTop={1}>{workView()}</Box>
         </Box>
       )
     }
 
-    // ---- the manager: tiles, the strip, the tasks, the one chosen ------------
-    const { chosen, detail } = here.board
-    const tasks = [...here.board.tasks].sort((a, b) => rankOf(a) - rankOf(b))
-    const count = (kind: Look['kind']): number => tasks.filter(one => lookOf(one).kind === kind).length
-    const tiles = [
-      { n: count('needs'), word: 'need you', color: AMBER },
-      { n: count('running') + count('blocked'), word: 'working', color: GREEN },
-      { n: count('done'), word: 'done', color: MUTED },
-    ]
-    const tileCells = Math.floor((room - 2) / 3)
-    // One cell of the strip per share of the tasks, in their order.
-    const stripCells = room
-    const strip = tasks.length === 0 ? [] : tasks.map(one => ({ color: lookOf(one).color, cells: 0 }))
-    strip.forEach((piece, at) => {
-      piece.cells = Math.floor(((at + 1) * stripCells) / tasks.length) - Math.floor((at * stripCells) / tasks.length)
-    })
-    const badgeCells = 13
-    const idCells = Math.max(8, room - badgeCells - 3)
-    const task = tasks.find(one => one.id === chosen)
-    const chosenLook = task === undefined ? undefined : lookOf(task)
-
-    return (
-      <Box flexDirection="column">
-        <Box flexDirection="row" columnGap={1}>
-          {tiles.map(tile => (
-            <Box key={`tile-${tile.word}`} borderStyle="round" borderColor={tile.n > 0 ? tile.color : TRACK} width={tileCells} flexDirection="column" alignItems="center">
-              <Text color={tile.n > 0 ? tile.color : MUTED} weight="bold">
-                {String(tile.n)}
-              </Text>
-              <Text color={MUTED}>{tile.word}</Text>
-            </Box>
-          ))}
-        </Box>
-        {strip.length > 0 && (
-          <Text>
-            {strip.map(piece => (
-              <Text color={piece.color}>{'▀'.repeat(piece.cells)}</Text>
-            ))}
-          </Text>
-        )}
-        {tasks.length === 0 && (
-          <Box marginTop={1}>
-            <Text color={MUTED} wrap="wrap">
-              No tasks yet. Tell the manager what you need.
-            </Text>
-          </Box>
-        )}
-        <Box flexDirection="column" marginTop={1}>
-          {tasks.map(one => {
-            const look = lookOf(one)
-            const isChosen = one.id === chosen
-            const pick = (): void => {
-              here.chosen = one.id
-              void refresh($).catch(() => undefined)
-            }
-
-            return (
-              <Button key={`task-${one.id}`} plain onPress={pick}>
-                <Text color={isChosen ? CALM : TRACK}>{isChosen ? '▌' : '│'}</Text>
-                <Text backgroundColor={isChosen ? KEY_FILL : undefined} color={look.kind === 'done' || look.kind === 'own' ? MUTED : undefined} weight={isChosen ? 'bold' : undefined}>
-                  {` ${fit(one.id, idCells).padEnd(idCells)} `}
-                </Text>
-                <Text backgroundColor={look.color} color={INK} weight="bold">
-                  {` ${look.glyph} ${fit(look.word, badgeCells - 4).padEnd(badgeCells - 4)}`}
-                </Text>
-              </Button>
-            )
-          })}
-        </Box>
-        {task !== undefined && chosenLook !== undefined && (
-          <Box borderStyle="round" borderColor={chosenLook.color} flexDirection="column" paddingX={1} marginTop={1}>
-            <Box flexDirection="row" justifyContent="space-between">
-              <Text weight="bold">{fit(task.id, room - 16)}</Text>
-              {chip(chosenLook.word, chosenLook.color)}
-            </Box>
-            {task.where !== '' && task.where !== '-' && (
-              <Text color={MUTED} wrap="truncate-middle">
-                {task.where}
-              </Text>
-            )}
-            {task.updated !== '' && <Text color={MUTED}>{`updated ${task.updated}`}</Text>}
-            {detail === undefined && (
-              <Box marginTop={1}>
-                <Text color={MUTED}>No progress.md yet.</Text>
-              </Box>
-            )}
-            {detail !== undefined && detail.now !== '' && line('NOW', detail.now, CALM)}
-            {detail !== undefined && detail.next[0] !== undefined && line('NEXT', detail.next[0], TRACK, MUTED)}
-            {detail?.questions.map((question, at) => line(at === 0 ? 'ASK' : '', `${at + 1}. ${question}`, AMBER, AMBER))}
-          </Box>
-        )}
-        {tasks.length > 1 && <Text color={MUTED}>Click a task to open it.</Text>}
-      </Box>
-    )
+    return workView()
   })
 }
