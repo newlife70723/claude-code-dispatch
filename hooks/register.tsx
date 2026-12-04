@@ -670,17 +670,33 @@ export const register: Register = on => {
             {keyButton('use-here', 'Use this folder', USE_THIS, CALM, useHere)}
             {keyButton('browse', 'Choose a folder', here.isPicking ? CHOOSING : CHOOSE, here.isPicking ? MUTED : GREEN, browse)}
           </Box>
-          <Text color={MUTED} wrap="truncate-middle">
-            {here.isPicking ? '  pick one in the folder window' : `  this folder: ${here.root}`}
-          </Text>
-          {here.note !== '' && (
-            <Text color={AMBER} wrap="wrap">
-              {here.note}
-            </Text>
-          )}
-          <Text color={MUTED} wrap="wrap">
-            {isNew ? 'Not now? Close this pane; /dispatch brings it back.' : 'Close this pane to keep the folder as it is.'}
-          </Text>
+          {/* Under the keys, every line starts where the keys' labels do: one cell in. */}
+          <Box flexDirection="column" paddingLeft={1}>
+            {here.isPicking ? (
+              <Text color={MUTED}>Pick one in the folder window.</Text>
+            ) : (
+              <Box flexDirection="row">
+                <Box flexShrink={0}>
+                  <Text color={MUTED}>{'This folder  '}</Text>
+                </Box>
+                <Box flexGrow={1} flexShrink={1}>
+                  <Text wrap="wrap">{here.root || '(unknown)'}</Text>
+                </Box>
+              </Box>
+            )}
+            {here.note !== '' && (
+              <Box marginTop={1}>
+                <Text color={AMBER} wrap="wrap">
+                  {here.note}
+                </Text>
+              </Box>
+            )}
+            <Box marginTop={1}>
+              <Text color={MUTED} wrap="wrap">
+                {isNew ? 'Not now? Close this pane; /dispatch brings it back.' : 'Close this pane to keep the folder as it is.'}
+              </Text>
+            </Box>
+          </Box>
           {!isNew && <Box marginTop={1}>{workView()}</Box>}
         </Box>
       )

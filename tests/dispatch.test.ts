@@ -201,7 +201,7 @@ test('installed and not assigned: the pane opens by itself with the choice, and 
   expect(opened).toEqual(['dispatch'])
   const pane = await $.ui.mount(PANE)
   expect(await pane.find({ type: 'Text', text: /Not assigned/ })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: '  this folder: C:\\Proj' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'C:\\Proj' })).toBeDefined()
   await pane.press({ key: 'use-here' })
   for (let turn = 0; turn < 200 && !files.has(CONFIG); turn++) await Promise.resolve()
   expect(JSON.parse(files.get(CONFIG) ?? '{}')).toEqual({ folder: 'C:\\Proj' })
