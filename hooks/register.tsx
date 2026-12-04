@@ -1,0 +1,399 @@
+// dispatch: one folder is the "manager" of a person's work. A Claude session
+// started there hands each task to an executor (an agent type this mod
+// defines), relays the executors' questions, and keeps a task list; the person
+// talks to the manager alone. The mod:
+// - /dispatch setup [folder] keeps the manager folder in ~/.claude/dispatch.json
+//   and lays out tasks.md and the task templates there (never over a file);
+// - in a session started in that folder: adds the manager's rules to the
+//   system prompt, defines dispatch:executor, and draws the DISPATCH pane:
+//   the task list, and the Now / Next / Questions of the task chosen;
+// - anywhere else it adds nothing.
+import type { EngineInterface, Register } from 'claude-code'
+
+const PANE = 'dispatch'
+const TITLE = 'DISPATCH'
+const WIDTH = 44
+/** How often the open pane reads the task files again. */
+const READ_EVERY_MS = 5_000
+const MAX_TASKS = 30
+
+/** One row of tasks.md: | Id | Status | Where | Waiting on | Updated |. */
+type Task = { id: string; status: string; where: string; waiting: string; updated: string }
+/** What a task's progress.md says now. */
+type Progress = { now: string; next: string[]; questions: string[] }
+type Board = { tasks: Task[]; chosen?: string; detail?: Progress }
+
+// The module's own state: rebuilt on reload from the files.
+const here = { folder: undefined as string | undefined, isManager: false, board: { tasks: [] } as Board, chosen: undefined as string | undefined, isWatching: false, needs: new Set<string>() }
+
+const sepOf = (path: string): string => (path.includes('\\') ? '\\' : '/')
+const keyOf = (path: string): string => path.replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase()
+const join = (folder: string, ...parts: string[]): string => [folder.replace(/[\\/]+$/, ''), ...parts].join(sepOf(folder))
+const fit = (text: string, room: number): string => (text.length > room ? `${text.slice(0, Math.max(0, room - 1))}…` : text)
+
+async function configFile($: EngineInterface): Promise<string | undefined> {
+  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+
+  return home === undefined ? undefined : join(home, '.claude', 'dispatch.json')
+}
+
+async function readText($: EngineInterface, path: string): Promise<string | undefined> {
+  try {
+    const read = await $.fs.read(path)
+
+    return typeof read === 'string' ? read : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function folderOf($: EngineInterface): Promise<string | undefined> {
+  const file = await configFile($)
+  const text = file === undefined ? undefined : await readText($, file)
+  if (text === undefined) return undefined
+  try {
+    const kept = JSON.parse(text) as { folder?: unknown }
+
+    return typeof kept.folder === 'string' && kept.folder !== '' ? kept.folder : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function rootOf($: EngineInterface): Promise<string> {
+  return $.session.root().catch(() => $.session.cwd())
+}
+
+// ---- the files --------------------------------------------------------------
+
+const TASKS_MD = [
+  '# Tasks',
+  '',
+  '| Id | Status | Where | Waiting on | Updated |',
+  '|---|---|---|---|---|',
+  '',
+  'Status: `running`, `needs you`, `blocked`, `done`, `own session`.',
+  "Each task's details are in `tasks/<id>/` (`brief.md`, `progress.md`).",
+  '',
+].join('\n')
+
+const BRIEF_MD = [
+  '# <id>: <one-line goal>',
+  '',
+  '- Ticket: <link or none>',
+  '- Repo / worktree: <full path>',
+  '- Branch: <name>',
+  '- Allowed: <e.g. commit locally: yes / push: no>',
+  '',
+  '## Goal',
+  '<what must be true when the task is done>',
+  '',
+  '## References',
+  '- <files, docs, hand-off notes to read first>',
+  '',
+  '## Constraints',
+  "- <the person's decisions and rules for this task>",
+  '',
+  '## Done when',
+  '- <checkable result: tests pass, page shows X, ...>',
+  '',
+].join('\n')
+
+const PROGRESS_MD = [
+  '# Progress: <id>',
+  '',
+  '## Now',
+  '<what is being done>',
+  '',
+  '## Done',
+  '- <date time> <step and result>',
+  '',
+  '## Next',
+  '- <next steps>',
+  '',
+  '## Questions',
+  '- (none)',
+  '',
+].join('\n')
+
+/** Lays out the manager folder; a file already there is kept. Answers what was written. */
+async function layOut($: EngineInterface, folder: string): Promise<string[]> {
+  const files: [string, string][] = [
+    [join(folder, 'tasks.md'), TASKS_MD],
+    [join(folder, 'tasks', '_template', 'brief.md'), BRIEF_MD],
+    [join(folder, 'tasks', '_template', 'progress.md'), PROGRESS_MD],
+  ]
+  const written: string[] = []
+  for (const [path, text] of files) {
+    if (await $.fs.exists(path).catch(() => false)) continue
+    await $.fs.write(path, text)
+    written.push(path)
+  }
+
+  return written
+}
+
+/** The rows of tasks.md's table, the template's header and rule left out. */
+export function tasksOf(text: string): Task[] {
+  const tasks: Task[] = []
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim().startsWith('|')) continue
+    const cells = line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim())
+    const [id = '', status = '', where = '', waiting = '', updated = ''] = cells
+    if (id === '' || /^-+$/.test(id.replace(/:/g, '')) || id.toLowerCase() === 'id') continue
+    tasks.push({ id, status, where, waiting, updated })
+  }
+
+  return tasks.slice(0, MAX_TASKS)
+}
+
+/** The Now, Next and Questions sections of a progress.md. */
+export function progressOf(text: string): Progress {
+  const sections = new Map<string, string[]>()
+  let now: string[] | undefined
+  for (const line of text.split(/\r?\n/)) {
+    const head = /^##\s+(.+?)\s*$/.exec(line)
+    if (head !== null) {
+      now = []
+      sections.set((head[1] ?? '').toLowerCase(), now)
+      continue
+    }
+    if (now !== undefined && line.trim() !== '') now.push(line.trim().replace(/^[-*]\s+/, ''))
+  }
+  const of = (name: string): string[] => [...sections.entries()].find(([key]) => key.startsWith(name))?.[1] ?? []
+  const questions = of('questions').filter(line => !/^\(?none\)?$/i.test(line))
+
+  return { now: of('now').join(' '), next: of('next'), questions }
+}
+
+const needsPerson = (task: Task): boolean => /needs|wait|input/i.test(task.status)
+const isDone = (task: Task): boolean => /^done/i.test(task.status)
+
+/** The task the detail shows: the one chosen, else the first that needs the person, else the first open one. */
+function chosenOf(tasks: readonly Task[], chosen: string | undefined): Task | undefined {
+  return (
+    tasks.find(task => chosen !== undefined && task.id.toLowerCase() === chosen.toLowerCase()) ??
+    tasks.find(needsPerson) ??
+    tasks.find(task => !isDone(task)) ??
+    tasks[0]
+  )
+}
+
+async function readBoard($: EngineInterface, folder: string, chosen: string | undefined): Promise<Board> {
+  const tasks = tasksOf((await readText($, join(folder, 'tasks.md'))) ?? '')
+  const task = chosenOf(tasks, chosen)
+  const text = task === undefined ? undefined : await readText($, join(folder, 'tasks', task.id, 'progress.md'))
+
+  return { tasks, chosen: task?.id, detail: text === undefined ? undefined : progressOf(text) }
+}
+
+/** Reads the files again; redraws, and says so where a task newly waits for the person. */
+async function refresh($: EngineInterface): Promise<void> {
+  if (here.folder === undefined) return
+  const board = await readBoard($, here.folder, here.chosen)
+  const needs = new Set(board.tasks.filter(needsPerson).map(task => task.id))
+  const fresh = [...needs].filter(id => !here.needs.has(id))
+  if (fresh.length > 0 && here.board.tasks.length > 0) $.ui.toast(`dispatch: ${fresh.join(', ')} needs you`)
+  here.needs = needs
+  if (JSON.stringify(board) !== JSON.stringify(here.board)) {
+    here.board = board
+    $.ui.invalidate('ui.render')
+  }
+}
+
+// ---- the manager ------------------------------------------------------------
+
+function managerRules(folder: string): string {
+  return [
+    '# Dispatch: this session is the manager',
+    `This session was started in the manager folder ${folder}. The person talks to you, the manager; executors do the work.`,
+    '',
+    '## What the manager does',
+    `- Keeps ${join(folder, 'tasks.md')} up to date: one row per task (| Id | Status | Where | Waiting on | Updated |). Status is one of running, needs you, blocked, done, own session.`,
+    '- Starts, resumes and stops executors; relays their questions to the person and the answers back.',
+    '- Reports to the person when a task is done, when an executor needs them, or when something failed; nothing else unless asked.',
+    "- Does not do task work itself. Small lookups to answer the person (a task's files, git status, git log) are fine.",
+    '',
+    '## At the start of a conversation',
+    "Read tasks.md and each open task's progress.md. Tell the person in a few lines what is open and what waits for them.",
+    '',
+    '## A new task',
+    '1. Choose a short id (the ticket key if there is one).',
+    `2. Create ${join(folder, 'tasks', '<id>', 'brief.md')} from ${join(folder, 'tasks', '_template', 'brief.md')}: goal, repo and worktree (full path), branch, references, constraints, what is allowed (commit, push), done when. Show it to the person before starting if anything in it is a guess.`,
+    `3. Create progress.md beside it from the template, and add the task's row to tasks.md (status running).`,
+    '4. Start an executor: the Agent tool with subagent_type "dispatch:executor", name "<id>", in the background. Its prompt is the task folder\'s full path plus anything the person just said.',
+    'An urgent task works the same way: a new folder, a new executor. The running executors keep going.',
+    '',
+    '## When an executor reports',
+    'It returns STATUS: DONE, NEEDS_INPUT or BLOCKED.',
+    '- NEEDS_INPUT: ask the person its questions, short and numbered. Send the answer to the same executor with SendMessage (to: "<id>"). Set the row to needs you while waiting, back to running after.',
+    '- BLOCKED: tell the person what blocks it and what is needed.',
+    "- DONE: check progress.md, tell the person the result in a few lines, set the row to done.",
+    'Update the row (status, waiting on, updated) every time.',
+    'If an executor is gone (after a restart), start a new one on the same folder: progress.md and the brief are enough to continue.',
+    '',
+    "The person's own rules are in this folder's CLAUDE.md: put them into every brief's constraints.",
+  ].join('\n')
+}
+
+function executorPrompt(folder: string): string {
+  return [
+    `You are an executor. The manager gives you a task folder, ${join(folder, 'tasks', '<id>')}. You cannot talk to the person; the manager relays.`,
+    '',
+    '## Start (and every time you are resumed)',
+    '1. Read brief.md and progress.md in the task folder.',
+    "2. Read the references the brief names, and the newest note in the task's hand-off folder if there is one.",
+    '3. Work in the repo or worktree the brief names, not in the manager folder.',
+    '',
+    '## While working',
+    "- Keep going until the task is done; don't stop to report small steps.",
+    '- After each meaningful step, update progress.md (Now / Done / Next / Questions). It is the record that lets a new executor continue if you are gone.',
+    '- Follow the brief\'s constraints and its "Allowed" line exactly (commit, push).',
+    '',
+    '## Stop and report when',
+    '- the task is done (check "Done when" first);',
+    '- you need a decision from the person, or something only they can do (logins, deploy jobs, secrets, talking to people);',
+    '- the next step is hard to undo or outward-facing (deploy, delete, push without permission, sending messages);',
+    '- you are stuck after a fair try.',
+    'Never guess a decision the person should make.',
+    '',
+    '## Your report (your final message)',
+    'STATUS: DONE | NEEDS_INPUT | BLOCKED',
+    'Summary: 2-5 lines: what you did, what works, what is tested.',
+    'Questions: only for NEEDS_INPUT or BLOCKED, numbered, each answerable in a line.',
+    'Write the same questions under "## Questions" in progress.md before you return.',
+    '',
+    '## Rules',
+    '- Never print secret values (keys, tokens, passwords) in output, files or reports; refer to them by name.',
+    "- Don't test credentials you find.",
+    '- Report faithfully: failed tests with their output; skipped steps are said.',
+  ].join('\n')
+}
+
+/** Reads the kept folder; in the manager session, defines the executor and opens the pane. */
+async function settle($: EngineInterface, isOpening: boolean): Promise<void> {
+  here.folder = await folderOf($)
+  here.isManager = here.folder !== undefined && keyOf(await rootOf($)) === keyOf(here.folder)
+  if (!here.isManager || here.folder === undefined) return
+  await $.agent
+    .register({
+      name: 'executor',
+      description: `Works one task from the dispatch manager folder (${join(here.folder, 'tasks', '<id>')}) to the end and reports DONE, NEEDS_INPUT or BLOCKED. Give it the task folder's full path.`,
+      prompt: executorPrompt(here.folder),
+      model: 'inherit',
+    })
+    .catch(() => undefined)
+  await refresh($)
+  if (!here.isWatching) {
+    here.isWatching = true
+    try {
+      $.clock.every(READ_EVERY_MS, () => void refresh($).catch(() => undefined))
+    } catch {
+      // no clock: the pane reads the files when /dispatch is run
+    }
+  }
+  if (isOpening) void $.ui.open({ id: PANE, title: TITLE, columns: WIDTH }).catch(() => undefined)
+}
+
+function listText(board: Board): string {
+  if (board.tasks.length === 0) return 'No tasks yet.'
+
+  return board.tasks.map(task => `- ${task.id}: ${task.status}${task.waiting !== '' && task.waiting !== '-' ? ` (waiting on ${task.waiting})` : ''}`).join('\n')
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    const started = await next(e)
+    await $.command
+      .register({ name: 'dispatch', description: 'The manager folder: its tasks; setup [folder] chooses it, show <id> picks the task the pane details' })
+      .catch(() => undefined)
+    await settle($, true).catch(() => undefined)
+
+    return started
+  })
+
+  on('command.run', { command: 'dispatch' }, async ($, e) => {
+    const args = e.args.trim()
+    const setup = /^setup\b\s*(.*)$/i.exec(args)
+    if (setup !== null) {
+      const folder = (setup[1] ?? '').trim().replace(/^"(.*)"$/, '$1') || (await rootOf($))
+      const file = await configFile($)
+      if (file === undefined) return { text: 'dispatch: no home folder (USERPROFILE / HOME) to keep the setting in.' }
+      await $.fs.write(file, `${JSON.stringify({ folder }, null, 2)}\n`)
+      const written = await layOut($, folder)
+      await settle($, true)
+
+      return {
+        text: [
+          `Manager folder: ${folder}`,
+          written.length > 0 ? `Created:\n${written.map(path => `- ${path}`).join('\n')}` : 'Its files were already there; nothing was overwritten.',
+          here.isManager ? 'This session is the manager.' : `Start Claude in ${folder} to work as the manager.`,
+        ].join('\n'),
+      }
+    }
+    if (here.folder === undefined) await settle($, false)
+    if (here.folder === undefined) return { text: 'dispatch is not set up: run /dispatch setup [folder] (no folder: this one).' }
+    const show = /^show\s+(.+)$/i.exec(args)
+    if (show !== null) here.chosen = (show[1] ?? '').trim()
+    here.board = await readBoard($, here.folder, here.chosen)
+    $.ui.invalidate('ui.render')
+    if (!here.isManager) return { text: `Manager folder: ${here.folder}\n${listText(here.board)}\nStart Claude there to work as the manager.` }
+    await $.ui.open({ id: PANE, title: TITLE, columns: WIDTH }).catch(() => undefined)
+
+    return { text: show !== null ? `The pane shows ${here.board.chosen ?? show[1] ?? ''}.` : listText(here.board) }
+  })
+
+  // The manager's rules ride on the main conversation's prompt only (an agent's own prompt has no intro).
+  on('prompt.compose', async ($, e, next) => {
+    const composed = await next(e)
+    if (!here.isManager || here.folder === undefined) return composed
+    if (!composed.sections.some(one => one.id === 'intro' || one.id === 'lean_body')) return composed
+
+    return { sections: [...composed.sections, { id: 'dispatch:manager', text: managerRules(here.folder), scope: 'session' as const }] }
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text } = $.ui.resolve(e)
+    const room = Math.max(20, (e.props as { bodyColumns?: number }).bodyColumns ?? WIDTH)
+    const { tasks, chosen, detail } = here.board
+    const idRoom = Math.max(8, room - 14)
+    const mark = (task: Task): { glyph: string; color?: string; isDim?: boolean } =>
+      needsPerson(task)
+        ? { glyph: '!', color: 'yellow' }
+        : /block|fail/i.test(task.status)
+          ? { glyph: '✗', color: 'red' }
+          : isDone(task)
+            ? { glyph: '✓', isDim: true }
+            : /own/i.test(task.status)
+              ? { glyph: '○', isDim: true }
+              : { glyph: '●', color: 'green' }
+
+    if (here.folder === undefined) return <Text dimColor>dispatch is not set up: /dispatch setup</Text>
+
+    return (
+      <Box flexDirection="column">
+        {tasks.length === 0 && <Text dimColor>No tasks yet.</Text>}
+        {tasks.map(task => {
+          const { glyph, color, isDim } = mark(task)
+
+          return (
+            <Text color={color} dimColor={isDim} weight={task.id === chosen ? 'bold' : undefined}>
+              {`${glyph} ${fit(task.id, idRoom).padEnd(idRoom)} ${fit(task.status, 11)}`}
+            </Text>
+          )
+        })}
+        {chosen !== undefined && (
+          <Box flexDirection="column" marginTop={1}>
+            <Text weight="bold">{fit(chosen, room)}</Text>
+            {detail === undefined && <Text dimColor>no progress.md yet</Text>}
+            {detail !== undefined && detail.now !== '' && <Text>{fit(`Now : ${detail.now}`, room * 2)}</Text>}
+            {detail !== undefined && detail.next[0] !== undefined && <Text>{fit(`Next: ${detail.next[0]}`, room * 2)}</Text>}
+            {detail?.questions.map((question, at) => (
+              <Text color="yellow">{fit(`Q${at + 1}  : ${question}`, room * 2)}</Text>
+            ))}
+          </Box>
+        )}
+      </Box>
+    )
+  })
+}
