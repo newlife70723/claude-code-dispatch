@@ -129,7 +129,7 @@ test('the pane lists the tasks and details the one that needs the person', async
 
   // Each task is a row to click: what needs the person first, what is done last.
   const rows = await pane.findAll({ type: 'Button' })
-  expect(rows.map(row => row.key)).toEqual(['task-CA-graphmail', 'task-IUW-2011-secrets', 'task-hand-off-repos'])
+  expect(rows.map(row => row.key).filter(key => key?.startsWith('task-'))).toEqual(['task-CA-graphmail', 'task-IUW-2011-secrets', 'task-hand-off-repos'])
   expect(await pane.find({ type: 'Text', text: /needs you/ })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: /✓ done/ })).toBeDefined()
   // The counts above the list.
@@ -254,4 +254,27 @@ test('once the person has closed it while not assigned, the pane opens by itself
   // /dispatch still opens it.
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
   expect(opened).toEqual(['dispatch'])
+})
+
+test('in the manager, NEW TASK starts the request in the prompt, and FOLDER shows the choice', async ($, on) => {
+  const fills: string[] = []
+  const files: Files = new Map([['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })]])
+  engine(on, files, 'C:\\Mgr')
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+
+    return { isFilled: true }
+  })
+
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  const pane = await $.ui.mount(PANE)
+  expect(await pane.find({ type: 'Text', text: /Press NEW TASK/ })).toBeDefined()
+  await pane.press({ key: 'new-task' })
+  for (let turn = 0; turn < 50; turn++) await Promise.resolve()
+  expect(fills).toEqual(['New task: '])
+  await pane.press({ key: 'setup' })
+  await pane.unmount()
+  const again = await $.ui.mount(PANE)
+  expect(await again.find({ type: 'Text', text: /Move the manager/ })).toBeDefined()
+  await again.unmount()
 })

@@ -34,6 +34,10 @@ const KEY_FILL = '#2b3345'
 const USE_THIS = ' USE THIS FOLDER '
 const CHOOSE = ' CHOOSE FOLDER… '
 const CHOOSING = ' CHOOSING… '
+const NEW_TASK = ' + NEW TASK '
+const SETUP = ' ≡ FOLDER '
+/** What NEW TASK puts in the prompt: the person writes the rest and sends it. */
+const NEW_TASK_TEXT = 'New task: '
 const MAX_TASKS = 30
 
 /** One row of tasks.md: | Id | Status | Where | Waiting on | Updated |. */
@@ -593,7 +597,7 @@ export const register: Register = on => {
           {tasks.length === 0 && (
             <Box marginTop={1}>
               <Text color={MUTED} wrap="wrap">
-                No tasks yet. Tell the manager what you need.
+                No tasks yet. Press NEW TASK, or tell the manager below what you need.
               </Text>
             </Box>
           )}
@@ -770,6 +774,23 @@ export const register: Register = on => {
       )
     }
 
-    return workView()
+    // The manager's own keys: a new task (the prompt is filled for the person to finish), and the setup.
+    const newTask = (): void => {
+      void $.prompt.fill({ text: NEW_TASK_TEXT }).catch(() => undefined)
+    }
+    const setup = (): void => {
+      here.isChoosing = true
+      $.ui.invalidate('ui.render')
+    }
+
+    return (
+      <Box flexDirection="column">
+        <Box flexDirection="row" columnGap={1}>
+          {keyButton('new-task', 'New task', NEW_TASK, GREEN, newTask)}
+          {keyButton('setup', 'Manager folder', SETUP, CALM, setup)}
+        </Box>
+        <Box marginTop={1}>{workView()}</Box>
+      </Box>
+    )
   })
 }
