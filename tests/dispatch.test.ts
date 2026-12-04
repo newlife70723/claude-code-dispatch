@@ -25,7 +25,6 @@ const PROGRESS = ['# Progress: CA-graphmail', '', '## Now', 'Waiting for the tim
 
 type Files = Map<string, string>
 
-const CONTEXT = { blocks: [{ name: 'currentDate', text: 'Today is 2026-12-04.' }] }
 
 /** The engine beneath the mod: a file system in memory, a home folder, a session root. */
 function engine(on: Parameters<TestBody>[1], files: Files, root: string, agents: string[] = [], store = new Map<string, unknown>(), opened: string[] = []): void {
@@ -53,7 +52,6 @@ function engine(on: Parameters<TestBody>[1], files: Files, root: string, agents:
   on('ui.toast', () => ({ value: undefined }))
   on('ui.invalidate', () => ({ value: undefined }))
   on('clock.every', () => ({ value: undefined }))
-  on('prompt.context', (_, e) => ({ blocks: e.blocks }))
   on('store.get', (_, e) => ({ value: store.get(e.key) }))
   on('store.set', (_, e) => {
     store.set(e.key, e.value)
@@ -78,26 +76,41 @@ test('setup <folder> keeps the folder, lays out the task files, and keeps a file
   expect(agents).toEqual(['executor'])
 })
 
-test('a session started in the manager folder gets the rules and the executor; another gets neither', async ($, on) => {
-  const files: Files = new Map([['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:/Mgr/' })]])
+test('the manager folder keeps the rules in a file its CLAUDE.md imports; the person\'s CLAUDE.md keeps what it says', async ($, on) => {
+  const files: Files = new Map([
+    ['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:/Mgr/' })],
+    ['C:\\Mgr\\CLAUDE.md', '# My rules\n- never push'],
+  ])
   const agents: string[] = []
   engine(on, files, 'c:\\mgr', agents)
 
   await $.session.start({ cwd: 'c:\\mgr', surface: 'terminal', isInteractive: true })
-  const context = await $.prompt.context(CONTEXT)
-  expect(context.blocks.map(one => one.name)).toEqual(['currentDate', 'dispatchManager'])
-  expect(context.blocks[1]?.text).toContain('dispatch:executor')
+  expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('dispatch:executor')
+  const claude = files.get('C:\\Mgr\\CLAUDE.md') ?? ''
+  expect(claude.startsWith('# My rules\n- never push\n')).toBe(true)
+  expect(claude).toContain('\n@.dispatch/manager.md\n')
   expect(agents).toEqual(['executor'])
+
+  // A second session adds the import no second time.
+  await $.session.start({ cwd: 'c:\\mgr', surface: 'terminal', isInteractive: true })
+  expect((files.get('C:\\Mgr\\CLAUDE.md') ?? '').split('@.dispatch/manager.md').length).toBe(2)
 })
 
-test('outside the manager folder nothing is added', async ($, on) => {
+test('a manager folder with no CLAUDE.md gets one that imports the rules', async ($, on) => {
+  const files: Files = new Map([['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })]])
+  engine(on, files, 'C:\\Mgr')
+
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  expect(files.get('C:\\Mgr\\CLAUDE.md')).toContain('@.dispatch/manager.md')
+  expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('# Dispatch: this session is the manager')
+})
+
+test('outside the manager folder no executor is defined', async ($, on) => {
   const files: Files = new Map([['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })]])
   const agents: string[] = []
   engine(on, files, 'C:\\Work', agents)
 
   await $.session.start({ cwd: 'C:\\Work', surface: 'terminal', isInteractive: true })
-  const context = await $.prompt.context(CONTEXT)
-  expect(context.blocks.map(one => one.name)).toEqual(['currentDate'])
   expect(agents).toEqual([])
   const ran = await $.command.run({ command: 'dispatch', args: '', ...RUN })
   expect(JSON.stringify(ran)).toContain('Start Claude there')

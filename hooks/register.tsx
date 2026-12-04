@@ -58,8 +58,13 @@ const here = {
   isWatching: false,
   needs: new Set<string>(),
 }
-/** The context block the manager's rules ride in. */
-const CONTEXT_BLOCK = 'dispatchManager'
+/**
+ * Where the manager's rules are kept, inside the manager folder, and the line
+ * of its CLAUDE.md that imports them. Claude Code reads CLAUDE.md itself as a
+ * session starts there, so no other plugin's prompt hook can drop the rules.
+ */
+const RULES_FILE = ['.dispatch', 'manager.md'] as const
+const IMPORT_LINE = '@.dispatch/manager.md'
 /** The $.store key: the person closed the pane while nothing was assigned; it opens by itself no more. */
 const DISMISSED = 'unassigned-pane-closed'
 
@@ -168,6 +173,26 @@ async function layOut($: EngineInterface, folder: string): Promise<string[]> {
   }
 
   return written
+}
+
+/**
+ * Writes the manager's rules to .dispatch/manager.md (where they changed) and
+ * makes sure the folder's CLAUDE.md imports them: a CLAUDE.md of the person's
+ * keeps all it says, the import line added once at its end.
+ */
+async function keepRules($: EngineInterface, folder: string): Promise<void> {
+  const rulesPath = join(folder, ...RULES_FILE)
+  const rules = `${managerRules(folder)}\n`
+  if ((await readText($, rulesPath)) !== rules) await $.fs.write(rulesPath, rules)
+  const claudePath = join(folder, 'CLAUDE.md')
+  const claude = await readText($, claudePath)
+  if (claude === undefined) {
+    await $.fs.write(claudePath, `# Manager\n\nThe dispatch mod's rules for this folder (kept up to date by the mod):\n\n${IMPORT_LINE}\n\nYour own rules go below.\n`)
+    return
+  }
+  if (claude.split(/\r?\n/).some(line => line.trim() === IMPORT_LINE)) return
+  const ending = claude.endsWith('\n') ? '' : '\n'
+  await $.fs.write(claudePath, `${claude}${ending}\n## Dispatch\nThe dispatch mod's rules for this folder (kept up to date by the mod):\n\n${IMPORT_LINE}\n`)
 }
 
 /** The rows of tasks.md's table, the template's header and rule left out. */
@@ -368,8 +393,6 @@ async function assign($: EngineInterface, folder: string): Promise<string[] | un
   here.note = ''
   await settle($, false)
   $.ui.invalidate('ui.render')
-  // Assigned here and now: the rules join the conversation from its next start (a /clear or compaction).
-  $.ui.invalidate('prompt.context')
 
   return written
 }
@@ -393,6 +416,8 @@ async function settle($: EngineInterface, isOpening: boolean): Promise<void> {
   }
   // A folder is assigned now (it may not have been at the last look): the pane shows the work, not the choice.
   here.isChoosing = false
+  // The rules file follows this version of the mod; CLAUDE.md imports it.
+  await keepRules($, here.folder).catch(() => undefined)
   // Any session can show the work; only the manager's defines the executor and opens the pane by itself.
   await refresh($)
   if (!here.isWatching) {
@@ -472,15 +497,6 @@ export const register: Register = on => {
     await $.ui.open({ id: PANE, title: TITLE, columns: WIDTH }).catch(() => undefined)
 
     return { text: show !== null ? `The pane shows ${here.board.chosen ?? show[1] ?? ''}.` : listText(here.board) }
-  })
-
-  // The manager's rules ride on the conversation's first message, as a context block of their own.
-  // (Not prompt.compose: another plugin there may send the event on past this one.)
-  on('prompt.context', async ($, e, next) => {
-    const given = await next(e)
-    if (!here.isManager || here.folder === undefined) return given
-
-    return { ...given, blocks: [...given.blocks.filter(one => one.name !== CONTEXT_BLOCK), { name: CONTEXT_BLOCK, text: managerRules(here.folder) }] }
   })
 
   // Closed by the person while nothing is assigned: it opens by itself no more (/dispatch opens it).
