@@ -118,15 +118,15 @@ test('the pane lists the tasks and details the one that needs the person', async
   // Each task is a row to click: what needs the person first, what is done last.
   const rows = await pane.findAll({ type: 'Button' })
   expect(rows.map(row => row.key)).toEqual(['task-CA-graphmail', 'task-IUW-2011-secrets', 'task-hand-off-repos'])
-  expect(await pane.find({ type: 'Text', text: /^ needs you/ })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: /^✓ $/ })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /needs you/ })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /✓ done/ })).toBeDefined()
   // The counts above the list.
-  expect(await pane.find({ type: 'Text', text: / need you$/ })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'need you' })).toBeDefined()
   // The detail of the task that needs the person.
-  expect(await pane.find({ type: 'Text', text: 'NOW' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /^ NOW $/ })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: 'Waiting for the time to rotate.' })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: 'Rotate the ClientSecret' })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: 'ASK' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /^ ASK $/ })).toBeDefined()
   expect(await pane.find({ type: 'Text', text: '1. Rotate now or on Friday?' })).toBeDefined()
   await pane.unmount()
 })
@@ -147,7 +147,7 @@ test('a click on a task shows it in the detail', async ($, on) => {
   await pane.unmount()
   const again = await $.ui.mount(PANE)
   expect(await again.find({ type: 'Text', text: 'Writing the pull script' })).toBeDefined()
-  expect(await again.find({ type: 'Text', text: 'ASK' })).toBeUndefined()
+  expect(await again.find({ type: 'Text', text: /^ ASK $/ })).toBeUndefined()
   await again.unmount()
 })
 
@@ -164,7 +164,7 @@ test('/dispatch show picks the task the pane details', async ($, on) => {
   const pane = await $.ui.mount(PANE)
 
   expect(await pane.find({ type: 'Text', text: 'Writing the pull script' })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: 'ASK' })).toBeUndefined()
+  expect(await pane.find({ type: 'Text', text: /^ ASK $/ })).toBeUndefined()
   await pane.unmount()
 })
 
@@ -179,8 +179,8 @@ test('installed and not assigned: the pane opens by itself with the choice, and 
   for (let turn = 0; turn < 50; turn++) await Promise.resolve()
   expect(opened).toEqual(['dispatch'])
   const pane = await $.ui.mount(PANE)
-  expect(await pane.find({ type: 'Text', text: 'Not assigned' })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: 'C:\\Proj' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /Not assigned/ })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: '  C:\\Proj' })).toBeDefined()
   await pane.press({ key: 'use-here' })
   for (let turn = 0; turn < 200 && !files.has(CONFIG); turn++) await Promise.resolve()
   expect(JSON.parse(files.get(CONFIG) ?? '{}')).toEqual({ folder: 'C:\\Proj' })
@@ -201,7 +201,7 @@ test('"Choose a folder…" assigns the folder picked in the folder window', asyn
   await pane.unmount()
   // Assigned elsewhere: this session's pane says where to start the manager.
   const again = await $.ui.mount(PANE)
-  expect(await again.find({ type: 'Text', text: 'Manager assigned' })).toBeDefined()
+  expect(await again.find({ type: 'Text', text: /Manager assigned/ })).toBeDefined()
   expect(await again.find({ type: 'Text', text: 'D:\\Mgr' })).toBeDefined()
   await again.unmount()
 })
