@@ -115,13 +115,40 @@ test('the pane lists the tasks and details the one that needs the person', async
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   const pane = await $.ui.mount(PANE)
 
-  expect((await pane.find({ type: 'Text', text: /IUW-2011-secrets/ }))?.text).toContain('● IUW-2011-secrets')
-  expect((await pane.find({ type: 'Text', text: /^! CA-graphmail/ }))?.text).toContain('needs you')
-  expect((await pane.find({ type: 'Text', text: /hand-off-repos/ }))?.text).toContain('✓')
-  expect((await pane.find({ type: 'Text', text: /^Now/ }))?.text).toBe('Now : Waiting for the time to rotate.')
-  expect((await pane.find({ type: 'Text', text: /^Next/ }))?.text).toBe('Next: Rotate the ClientSecret')
-  expect((await pane.find({ type: 'Text', text: /^Q1/ }))?.text).toBe('Q1  : Rotate now or on Friday?')
+  // Each task is a row to click: what needs the person first, what is done last.
+  const rows = await pane.findAll({ type: 'Button' })
+  expect(rows.map(row => row.key)).toEqual(['task-CA-graphmail', 'task-IUW-2011-secrets', 'task-hand-off-repos'])
+  expect(await pane.find({ type: 'Text', text: /^ needs you/ })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: /^✓ $/ })).toBeDefined()
+  // The counts above the list.
+  expect(await pane.find({ type: 'Text', text: / need you$/ })).toBeDefined()
+  // The detail of the task that needs the person.
+  expect(await pane.find({ type: 'Text', text: 'NOW' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'Waiting for the time to rotate.' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'Rotate the ClientSecret' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'ASK' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: '1. Rotate now or on Friday?' })).toBeDefined()
   await pane.unmount()
+})
+
+test('a click on a task shows it in the detail', async ($, on) => {
+  const files: Files = new Map([
+    ['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })],
+    ['C:\\Mgr\\tasks.md', TASKS],
+    ['C:\\Mgr\\tasks\\CA-graphmail\\progress.md', PROGRESS],
+    ['C:\\Mgr\\tasks\\IUW-2011-secrets\\progress.md', '## Now\nWriting the pull script'],
+  ])
+  engine(on, files, 'C:\\Mgr')
+
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  const pane = await $.ui.mount(PANE)
+  await pane.press({ key: 'task-IUW-2011-secrets' })
+  for (let turn = 0; turn < 50; turn++) await Promise.resolve()
+  await pane.unmount()
+  const again = await $.ui.mount(PANE)
+  expect(await again.find({ type: 'Text', text: 'Writing the pull script' })).toBeDefined()
+  expect(await again.find({ type: 'Text', text: 'ASK' })).toBeUndefined()
+  await again.unmount()
 })
 
 test('/dispatch show picks the task the pane details', async ($, on) => {
@@ -136,8 +163,8 @@ test('/dispatch show picks the task the pane details', async ($, on) => {
   await $.command.run({ command: 'dispatch', args: 'show iuw-2011-secrets', ...RUN })
   const pane = await $.ui.mount(PANE)
 
-  expect((await pane.find({ type: 'Text', text: /^Now/ }))?.text).toBe('Now : Writing the pull script')
-  expect(await pane.find({ type: 'Text', text: /^Q1/ })).toBeUndefined()
+  expect(await pane.find({ type: 'Text', text: 'Writing the pull script' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'ASK' })).toBeUndefined()
   await pane.unmount()
 })
 
@@ -152,7 +179,8 @@ test('installed and not assigned: the pane opens by itself with the choice, and 
   for (let turn = 0; turn < 50; turn++) await Promise.resolve()
   expect(opened).toEqual(['dispatch'])
   const pane = await $.ui.mount(PANE)
-  expect((await pane.find({ type: 'Text', text: /Not assigned/ }))?.text).toBe('○ Not assigned')
+  expect(await pane.find({ type: 'Text', text: 'Not assigned' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'C:\\Proj' })).toBeDefined()
   await pane.press({ key: 'use-here' })
   for (let turn = 0; turn < 200 && !files.has(CONFIG); turn++) await Promise.resolve()
   expect(JSON.parse(files.get(CONFIG) ?? '{}')).toEqual({ folder: 'C:\\Proj' })
@@ -173,7 +201,8 @@ test('"Choose a folder…" assigns the folder picked in the folder window', asyn
   await pane.unmount()
   // Assigned elsewhere: this session's pane says where to start the manager.
   const again = await $.ui.mount(PANE)
-  expect((await again.find({ type: 'Text', text: /Assigned/ }))?.text).toBe('● Assigned: D:\\Mgr')
+  expect(await again.find({ type: 'Text', text: 'Manager assigned' })).toBeDefined()
+  expect(await again.find({ type: 'Text', text: 'D:\\Mgr' })).toBeDefined()
   await again.unmount()
 })
 
