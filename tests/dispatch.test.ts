@@ -146,6 +146,9 @@ test('a session started elsewhere shows the manager folder and, under it, the wo
   expect(opened).toEqual([])
   const pane = await $.ui.mount(PANE)
   expect(await pane.find({ type: 'Text', text: /Manager assigned/ })).toBeDefined()
+  // The work is an area of its own, saying what waits for the person.
+  expect(await pane.find({ type: 'Text', text: ' TASKS ' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: '1 waiting for you' })).toBeDefined()
   const rows = await pane.findAll({ type: 'Button' })
   expect(rows.map(row => row.key)).toEqual(['task-CA-graphmail', 'task-IUW-2011-secrets', 'task-hand-off-repos'])
   expect(await pane.find({ type: 'Text', text: '1. Rotate now or on Friday?' })).toBeDefined()

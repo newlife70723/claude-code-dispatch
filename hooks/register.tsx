@@ -527,7 +527,7 @@ export const register: Register = on => {
     )
 
     /** The work: tiles, the strip, the tasks, the one chosen. */
-    const workView = () => {
+    const workView = (width = room) => {
       const { chosen, detail } = here.board
       const tasks = [...here.board.tasks].sort((a, b) => rankOf(a) - rankOf(b))
       const count = (kind: Look['kind']): number => tasks.filter(one => lookOf(one).kind === kind).length
@@ -536,15 +536,15 @@ export const register: Register = on => {
         { n: count('running') + count('blocked'), word: 'working', color: GREEN },
         { n: count('done'), word: 'done', color: MUTED },
       ]
-      const tileCells = Math.floor((room - 2) / 3)
+      const tileCells = Math.floor((width - 2) / 3)
       // One cell of the strip per share of the tasks, in their order.
-      const stripCells = room
+      const stripCells = width
       const strip = tasks.length === 0 ? [] : tasks.map(one => ({ color: lookOf(one).color, cells: 0 }))
       strip.forEach((piece, at) => {
         piece.cells = Math.floor(((at + 1) * stripCells) / tasks.length) - Math.floor((at * stripCells) / tasks.length)
       })
       const badgeCells = 13
-      const idCells = Math.max(8, room - badgeCells - 3)
+      const idCells = Math.max(8, width - badgeCells - 3)
       const task = tasks.find(one => one.id === chosen)
       const chosenLook = task === undefined ? undefined : lookOf(task)
 
@@ -599,7 +599,7 @@ export const register: Register = on => {
           {task !== undefined && chosenLook !== undefined && (
             <Box borderStyle="round" borderColor={chosenLook.color} flexDirection="column" paddingX={1} marginTop={1}>
               <Box flexDirection="row" justifyContent="space-between">
-                <Text weight="bold">{fit(task.id, room - 16)}</Text>
+                <Text weight="bold">{fit(task.id, width - 16)}</Text>
                 {chip(chosenLook.word, chosenLook.color)}
               </Box>
               {task.where !== '' && task.where !== '-' && (
@@ -619,6 +619,26 @@ export const register: Register = on => {
             </Box>
           )}
           {tasks.length > 1 && <Text color={MUTED}>Click a task to open it.</Text>}
+        </Box>
+      )
+    }
+    /**
+     * The work under something else (the choice, "Manager assigned"): a frame
+     * of its own with a TASKS chip, so it reads as its own area.
+     */
+    const taskArea = () => {
+      const open = here.board.tasks.filter(one => !isDone(one)).length
+      const waiting = here.board.tasks.filter(needsPerson).length
+
+      return (
+        <Box borderStyle="double" borderColor={CALM} flexDirection="column" paddingX={1} marginTop={1}>
+          <Box flexDirection="row" justifyContent="space-between">
+            {chip('TASKS', CALM)}
+            <Text color={waiting > 0 ? AMBER : MUTED} weight={waiting > 0 ? 'bold' : undefined}>
+              {waiting > 0 ? `${waiting} waiting for you` : `${open} open`}
+            </Text>
+          </Box>
+          <Box marginTop={1}>{workView(room - 4)}</Box>
         </Box>
       )
     }
@@ -697,7 +717,7 @@ export const register: Register = on => {
               </Text>
             </Box>
           </Box>
-          {!isNew && <Box marginTop={1}>{workView()}</Box>}
+          {!isNew && taskArea()}
         </Box>
       )
     }
@@ -722,7 +742,7 @@ export const register: Register = on => {
               </Text>
             </Box>
           </Box>
-          <Box marginTop={1}>{workView()}</Box>
+          {taskArea()}
         </Box>
       )
     }
