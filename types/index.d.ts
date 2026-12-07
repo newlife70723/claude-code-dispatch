@@ -1,0 +1,34 @@
+/**
+ * How one task is marked in the manager's conversation: the colour of its
+ * edge (fixed for the task, from its id), and its status light now.
+ */
+export type TaskMark = {
+  /** The task's id as tasks.md writes it. */
+  id: string
+  /** The edge's colour: the same for the task every time. */
+  colour: string
+  /** The status light's colour: amber needs you, green running, red blocked, grey done. */
+  light: string
+  /** The status word: `needs you`, `running`, `blocked` or `done`. */
+  status: string
+}
+
+/**
+ * What dispatch gives for the manager's conversation, read by a mod that
+ * draws the transcript (app-look). Kept only in the manager session; never
+ * written elsewhere, so it reads as undefined there.
+ */
+export type TaskMarks = {
+  /** Each task's mark, by its id in lower case. */
+  tasks: Record<string, TaskMark>
+  /** Each executor's agent id (on its brief's "- Executor:" line, or a live one by name) to its task's id in lower case. */
+  agents: Record<string, string>
+}
+
+declare module 'claude-code' {
+  interface PluginState {
+    dispatch: {
+      marks: TaskMarks
+    }
+  }
+}

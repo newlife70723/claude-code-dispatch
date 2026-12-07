@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
+import type { TaskMarks } from '../types'
 
 const RUN = { origin: { kind: 'composer' as const }, presentation: { isFullscreen: true, columns: 160 } }
 const PANE = {
@@ -27,7 +28,17 @@ type Files = Map<string, string>
 
 
 /** The engine beneath the mod: a file system in memory, a home folder, a session root. */
-function engine(on: Parameters<TestBody>[1], files: Files, root: string, agents: string[] = [], store = new Map<string, unknown>(), opened: string[] = [], toasts: string[] = []): void {
+function engine(
+  on: Parameters<TestBody>[1],
+  files: Files,
+  root: string,
+  agents: string[] = [],
+  store = new Map<string, unknown>(),
+  opened: string[] = [],
+  toasts: string[] = [],
+  models: (string | undefined)[] = [],
+  prompts: string[] = [],
+): void {
   on('command.register', () => ({ value: { command: 'dispatch' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.root', () => ({ value: root }))
@@ -41,6 +52,8 @@ function engine(on: Parameters<TestBody>[1], files: Files, root: string, agents:
   })
   on('agent.register', (_, e) => {
     agents.push(e.name)
+    models.push(e.model)
+    prompts.push(e.prompt)
 
     return { value: { agent: `dispatch:${e.name}` } }
   })
@@ -56,6 +69,7 @@ function engine(on: Parameters<TestBody>[1], files: Files, root: string, agents:
   })
   on('ui.invalidate', () => ({ value: undefined }))
   on('clock.every', () => ({ value: undefined }))
+  on('clock.after', () => ({ value: undefined }))
   on('store.get', (_, e) => ({ value: store.get(e.key) }))
   on('store.set', (_, e) => {
     store.set(e.key, e.value)
@@ -578,6 +592,87 @@ test('after a restart, with no executor, the card shows the fill kept in ctx.jso
   await pane.unmount()
 })
 
+test('executors run on opus by default; /dispatch model shows it, changes it, keeps it, and the rules name it', async ($, on) => {
+  const files: Files = new Map([['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })]])
+  const store = new Map<string, unknown>()
+  const models: (string | undefined)[] = []
+  engine(on, files, 'C:\\Mgr', [], store, [], [], models)
+  const rules = () => files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
+  const run = async (args: string) => JSON.stringify(await $.command.run({ command: 'dispatch', args, ...RUN }))
+
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  // Nothing kept yet: opus, registered and named in the rules' step 4.
+  expect(models).toEqual(['opus'])
+  expect(rules()).toContain('name "<id>", in the background. Its prompt is the task folder\'s full path plus anything the person just said. Pass model "opus" (the dispatch model setting). So for every executor you start.')
+  expect(await run('model')).toContain('Executors run on opus. /dispatch model opus|sonnet|haiku|fable|inherit changes it (default opus).')
+
+  // A name it does not know changes nothing.
+  expect(await run('model gpt')).toContain('dispatch: no model \\"gpt\\".')
+  expect(store.has('model')).toBe(false)
+  expect(models).toEqual(['opus'])
+
+  // sonnet: kept, registered again, the rules rewritten, and the manager told at once.
+  const changed = (await $.command.run({ command: 'dispatch', args: 'model Sonnet', ...RUN })) as { text?: string; context?: readonly string[] }
+  expect(store.get('model')).toBe('sonnet')
+  expect(models).toEqual(['opus', 'sonnet'])
+  expect(rules()).toContain('Pass model "sonnet" (the dispatch model setting).')
+  expect(changed.text).toBe('Executors run on sonnet from now on: the ones started after this. Running executors keep the model they started on.')
+  expect(changed.context).toEqual(['The dispatch model setting is now sonnet. When you start an executor: Pass model "sonnet" (the dispatch model setting).'])
+  expect(await run('model')).toContain('Executors run on sonnet.')
+
+  // inherit: registered as inherit, and the rules say to leave the model out.
+  await run('model inherit')
+  expect(models.at(-1)).toBe('inherit')
+  expect(rules()).toContain('Leave its model out (the dispatch model setting is inherit).')
+  expect(rules()).not.toContain('Pass model')
+
+  // The next start reads the kept choice.
+  store.set('model', 'haiku')
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  expect(models.at(-1)).toBe('haiku')
+  expect(rules()).toContain('Pass model "haiku" (the dispatch model setting).')
+
+  // A kept value that is no model falls back to opus.
+  store.set('model', 'gpt')
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  expect(models.at(-1)).toBe('opus')
+})
+
+test("an executor's fill is measured against its own model's window, not the session's", async ($, on) => {
+  const files: Files = new Map([
+    ['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })],
+    ['C:\\Mgr\\tasks.md', TASKS],
+  ])
+  const agents = [
+    { id: 'a1', name: 'CA-graphmail', type: 'dispatch:executor', status: 'running' as const, description: 'CA-graphmail' },
+    { id: 'a2', name: 'IUW-2011-secrets', type: 'dispatch:executor', status: 'running' as const, description: 'IUW' },
+    { id: 'a3', name: 'hand-off-repos', type: 'dispatch:executor', status: 'running' as const, description: 'hand-off' },
+  ]
+  // The session (the main loop) runs on a 200,000 model.
+  const modelOf: Record<string, string> = { main: 'claude-sonnet-4-5', a1: 'claude-opus-5-5', a2: 'claude-sonnet-4-5', a3: 'some-new-model' }
+  engine(on, files, 'C:\\Mgr')
+  on('agent.list', () => ({ value: agents }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200_000 }, rateLimits: [] } }))
+  on('turn.step', async function* (_, e) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'end_turn' as const, usage: { input_tokens: 90_000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 10, model: e.model } }
+  })
+
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  for (const agentId of ['main', 'a1', 'a2', 'a3']) {
+    const step = $.turn.step({ turnId: 't', index: 0, model: modelOf[agentId] ?? '', messageCount: 1, ...(agentId === 'main' ? {} : { agentId }) })
+    for await (const _ of step) {
+      // no chunks
+    }
+  }
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  const pane = await $.ui.mount(PANE)
+  const shown = (await pane.findAll({ type: 'Text', text: /ctx \d+%/ })).map(one => one.text)
+  // Sorted as the pane sorts (needs you, running, done): a1 on opus 5.5 has a million (9%); a2 shares the session's model (45%); a3's model is unknown: the session's (45%).
+  expect(shown).toEqual(['   ctx 9%', '  ctx 45%', '  ctx 45%'])
+  await pane.unmount()
+})
+
 test("the manager records each executor's agent id in the brief and resumes by it before starting a new one", async ($, on) => {
   const files: Files = new Map([['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })]])
   engine(on, files, 'C:\\Mgr')
@@ -593,3 +688,521 @@ test("the manager records each executor's agent id in the brief and resumes by i
   const brief = files.get('C:\\Mgr\\tasks\\_template\\brief.md') ?? ''
   expect(brief).toMatch(/- Branch: <name>\n- Executor: /)
 })
+
+/** The manager folder for the hand-off key: CA-graphmail names a repo and records its executor; the others have no executor. */
+function handoffFiles(): Files {
+  return new Map([
+    ['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })],
+    ['C:\\Mgr\\tasks.md', TASKS],
+    ['C:\\Mgr\\tasks\\CA-graphmail\\brief.md', '# CA-graphmail\n\n- Repo / worktree: E:\\wt\\CA-be\n- Branch: main\n- Executor: adba238dda4236fd6\n'],
+    ['C:\\Mgr\\tasks\\hand-off-repos\\brief.md', '# hand-off-repos\n\n- Branch: main\n- Executor: a999\n'],
+    // CA-graphmail's repo is set up for hand-off (the hand-off mod's own file and key).
+    ['C:\\Home\\.claude\\hand-off-places.json', JSON.stringify({ 'e:\\wt\\ca-be': 'E:\\wt\\CA-be\\hand-off' })],
+  ])
+}
+
+test('hand-off found: the pane asks once; YES puts 🤝 before ✓ and ↑, pressable where the task has an executor (done tasks too), and it fills "Hand off <id>"', async ($, on) => {
+  const fills: string[] = []
+  const store = new Map<string, unknown>()
+  const files = handoffFiles()
+  engine(on, files, 'C:\\Mgr', [], store)
+  on('command.list', () => ({ value: [{ name: 'handoff', description: 'Compact by hand-off', source: 'plugin' as const }] }))
+  const agents = [{ id: 'b1', name: 'IUW-2011-secrets', type: 'dispatch:executor', status: 'pending' as const, description: 'IUW' }]
+  on('agent.list', () => ({ value: agents }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not a repo', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+
+    return { isFilled: true }
+  })
+
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  const asking = await $.ui.mount(PANE)
+  expect(await asking.find({ type: 'Text', text: ' Hand-off found ' })).toBeDefined()
+  // Not chosen yet: no 🤝 on any card.
+  expect(await asking.find({ type: 'Text', text: /^ 🤝 $/ })).toBeUndefined()
+  await asking.press({ key: 'handoff-yes' })
+  await settled()
+  await asking.unmount()
+  expect(store.get('handoff')).toBe('on')
+
+  const pane = await $.ui.mount(PANE)
+  expect(await pane.find({ type: 'Text', text: ' Hand-off found ' })).toBeUndefined()
+  // The order on CA-graphmail's line: 🤝, ✓, ↑, right after the chevron.
+  const texts = (await pane.findAll({ type: 'Text' })).map(one => one.text ?? '')
+  const from = texts.findIndex(text => text.startsWith('CA-graphmail'))
+  const line = texts.slice(from, from + 8)
+  expect(line.indexOf(' 🤝 ')).toBe(line.indexOf(' ▾ ') + 1)
+  expect(line.indexOf(' ✓ ')).toBe(line.indexOf(' 🤝 ') + 1)
+  expect(line.indexOf(' ↑ ')).toBe(line.indexOf(' ✓ ') + 1)
+  // Pressable on every task with an executor: CA-graphmail (recorded in its brief), IUW-2011-secrets (a live one), hand-off-repos (done, recorded).
+  const keys = (await pane.findAll({ type: 'Button' })).map(one => one.key ?? '').filter(key => key.startsWith('handoff-'))
+  expect(keys).toEqual(['handoff-CA-graphmail', 'handoff-IUW-2011-secrets', 'handoff-hand-off-repos'])
+  expect(texts.filter(text => text === '    ').length).toBe(0)
+  // Every card's name column is the same width, the 🤝 slot taken off it: 40 inside - 2 light - 9 ctx - 3 chevron - 6 keys - 4 hand-off.
+  const names = (await pane.findAll({ type: 'Text' })).filter(one => one.props.weight === 'bold' && /^(CA-graphmail|IUW-2011-secrets|hand-off-repos)/.test(one.text ?? ''))
+  expect(names.map(one => (one.text ?? '').length)).toEqual([16, 16, 16])
+  await pane.press({ key: 'handoff-CA-graphmail' })
+  await pane.press({ key: 'handoff-hand-off-repos' })
+  await settled()
+  expect(fills).toEqual(['Hand off CA-graphmail', 'Hand off hand-off-repos'])
+  await pane.unmount()
+
+  // IUW-2011-secrets' executor is gone and its brief records none: its slot is blank, four cells, so the cards line up.
+  agents.length = 0
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  const noExecutor = await $.ui.mount(PANE)
+  const left = (await noExecutor.findAll({ type: 'Button' })).map(one => one.key ?? '').filter(key => key.startsWith('handoff-'))
+  expect(left).toEqual(['handoff-CA-graphmail', 'handoff-hand-off-repos'])
+  expect((await noExecutor.findAll({ type: 'Text' })).filter(one => one.text === '    ').length).toBe(1)
+  await noExecutor.unmount()
+
+  // /dispatch handoff off: the key is gone, and the pane does not ask again.
+  await $.command.run({ command: 'dispatch', args: 'handoff off', ...RUN })
+  expect(store.get('handoff')).toBe('off')
+  const off = await $.ui.mount(PANE)
+  expect(await off.find({ type: 'Text', text: /^ 🤝 $/ })).toBeUndefined()
+  expect(await off.find({ type: 'Text', text: ' Hand-off found ' })).toBeUndefined()
+  await off.unmount()
+})
+
+test('NOT NOW keeps hand-off off until /dispatch handoff on; without the hand-off mod nothing is asked or shown', async ($, on) => {
+  const store = new Map<string, unknown>()
+  const commands: { name: string; description: string; source: 'plugin' }[] = [{ name: 'handoff', description: 'Compact by hand-off', source: 'plugin' }]
+  engine(on, handoffFiles(), 'C:\\Mgr', [], store)
+  on('command.list', () => ({ value: commands }))
+  on('agent.list', () => ({ value: [] }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not a repo', isStdoutTruncated: false, isStderrTruncated: false } }))
+
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  const asking = await $.ui.mount(PANE)
+  expect(await asking.find({ type: 'Text', text: ' Hand-off found ' })).toBeDefined()
+  await asking.press({ key: 'handoff-no' })
+  await settled()
+  await asking.unmount()
+  expect(store.get('handoff')).toBe('off')
+  const after = await $.ui.mount(PANE)
+  expect(await after.find({ type: 'Text', text: ' Hand-off found ' })).toBeUndefined()
+  expect(await after.find({ type: 'Text', text: /^ 🤝 $/ })).toBeUndefined()
+  await after.unmount()
+  await $.command.run({ command: 'dispatch', args: 'handoff on', ...RUN })
+  const turnedOn = await $.ui.mount(PANE)
+  expect(await turnedOn.find({ type: 'Text', text: /^ 🤝 $/ })).toBeDefined()
+  await turnedOn.unmount()
+  // The hand-off mod is removed: no key, no question, even with the answer on.
+  commands.length = 0
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  const gone = await $.ui.mount(PANE)
+  expect(await gone.find({ type: 'Text', text: /^ 🤝 $/ })).toBeUndefined()
+  expect(await gone.find({ type: 'Text', text: ' Hand-off found ' })).toBeUndefined()
+  await gone.unmount()
+})
+
+test('the manager relays "Hand off <id>" and starts the next executor from the note', async ($, on) => {
+  const files: Files = new Map([['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })]])
+  engine(on, files, 'C:\\Mgr')
+
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
+  expect(rules).toContain('The person sends "Hand off <id>" (the 🤝 key')
+  expect(rules).toContain('C:\\Mgr\\tasks\\<id>\\hand-off')
+  expect(rules).toContain('STATUS: HANDED_OFF')
+  expect(rules).toContain('continue from the hand-off note <that path>')
+  expect(rules).toContain("as the hand-off mod would for the task's repo")
+})
+
+test("🤝 on a task whose repo has no hand-off settings opens hand-off's setup for that repo; once set up, it fills \"Hand off <id>\"", async ($, on) => {
+  const files = handoffFiles()
+  files.delete('C:\\Home\\.claude\\hand-off-places.json')
+  const store = new Map<string, unknown>([['handoff', 'on']])
+  const fills: string[] = []
+  const runs: string[] = []
+  engine(on, files, 'C:\\Mgr', [], store)
+  on('command.list', () => ({ value: [{ name: 'handoff', description: 'Compact by hand-off', source: 'plugin' as const }] }))
+  on('agent.list', () => ({ value: [] }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not a repo', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('command.run', { command: 'handoff' }, (_, e) => {
+    runs.push(e.args)
+
+    return { text: 'open' }
+  })
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+
+    return { isFilled: true }
+  })
+
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  const pane = await $.ui.mount(PANE)
+  // No settings file at all: the setup opens for the task's repo, nothing is filled.
+  await pane.press({ key: 'handoff-CA-graphmail' })
+  await settled()
+  expect(runs).toEqual(['setup E:\\wt\\CA-be'])
+  expect(fills).toEqual([])
+  // Settings for another folder only: still the setup.
+  files.set('C:\\Home\\.claude\\hand-off-places.json', JSON.stringify({ 'c:\\other': 'C:\\other\\hand-off' }))
+  await pane.press({ key: 'handoff-CA-graphmail' })
+  await settled()
+  expect(runs.length).toBe(2)
+  // Saved for the repo (the hand-off mod's key: lower case): "Hand off <id>".
+  files.set('C:\\Home\\.claude\\hand-off-places.json', JSON.stringify({ 'e:\\wt\\ca-be': { folder: 'E:\\wt\\CA-be\\hand-off', exchanges: 10, commits: 5 } }))
+  await pane.press({ key: 'handoff-CA-graphmail' })
+  await settled()
+  expect(fills).toEqual(['Hand off CA-graphmail'])
+  // A task with no repo: the note goes to its task folder; nothing to set up.
+  await pane.press({ key: 'handoff-hand-off-repos' })
+  await settled()
+  expect(fills).toEqual(['Hand off CA-graphmail', 'Hand off hand-off-repos'])
+  expect(runs.length).toBe(2)
+  await pane.unmount()
+})
+
+test('a repo finds its hand-off entry ignoring case, slash direction and a trailing slash; the executor rule says the same', async ($, on) => {
+  const files = handoffFiles()
+  const store = new Map<string, unknown>([['handoff', 'on']])
+  const fills: string[] = []
+  const runs: string[] = []
+  const prompts: string[] = []
+  engine(on, files, 'C:\\Mgr', [], store, [], [], [], prompts)
+  on('command.list', () => ({ value: [{ name: 'handoff', description: 'Compact by hand-off', source: 'plugin' as const }] }))
+  on('agent.list', () => ({ value: [] }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not a repo', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('command.run', { command: 'handoff' }, (_, e) => {
+    runs.push(e.args)
+
+    return { text: 'open' }
+  })
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+
+    return { isFilled: true }
+  })
+
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  // The executor's hand-off step names the loose match (the real key is kept with backslashes).
+  expect(prompts.at(-1)).toContain(
+    'the entry whose key is that path, matched ignoring case, slash direction (\\ or /) and a trailing slash (keys are usually kept in lower case with backslashes).',
+  )
+  expect(prompts.at(-1)).not.toContain('in lower case, without a trailing slash.')
+
+  // The brief says E:\wt\CA-be; each spelling of the key below is the same folder.
+  const pane = await $.ui.mount(PANE)
+  const spellings = ['e:\\wt\\ca-be', 'E:/WT/CA-be', 'e:/wt/ca-be/', 'E:\\Wt\\CA-BE\\', 'e:\\\\wt//ca-be']
+  for (const key of spellings) {
+    files.set('C:\\Home\\.claude\\hand-off-places.json', JSON.stringify({ [key]: { folder: 'E:\\wt\\CA-be\\hand-off' } }))
+    await pane.press({ key: 'handoff-CA-graphmail' })
+    await settled()
+  }
+  expect(fills).toEqual(spellings.map(() => 'Hand off CA-graphmail'))
+  expect(runs).toEqual([])
+  // A different folder that only starts the same is not a match.
+  files.set('C:\\Home\\.claude\\hand-off-places.json', JSON.stringify({ 'e:\\wt\\ca-be-old': { folder: 'E:\\wt\\x' } }))
+  await pane.press({ key: 'handoff-CA-graphmail' })
+  await settled()
+  expect(runs).toEqual(['setup E:\\wt\\CA-be'])
+  await pane.unmount()
+})
+
+test("the open card starts with a HAND-OFF box: the repo's settings and ≡ CHANGE, or not set up yet and ≡ SET UP", async ($, on) => {
+  const files = handoffFiles()
+  const store = new Map<string, unknown>([['handoff', 'on']])
+  const runs: string[] = []
+  engine(on, files, 'C:\\Mgr', [], store)
+  on('command.list', () => ({ value: [{ name: 'handoff', description: 'Compact by hand-off', source: 'plugin' as const }] }))
+  on('agent.list', () => ({ value: [] }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not a repo', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('command.run', { command: 'handoff' }, (_, e) => {
+    runs.push(e.args)
+
+    return { text: 'open' }
+  })
+  const opened = async (id: string) => {
+    await $.command.run({ command: 'dispatch', args: `show ${id}`, ...RUN })
+    await settled()
+
+    return $.ui.mount(PANE)
+  }
+
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  // Closed cards: no key.
+  const closed = await $.ui.mount(PANE)
+  expect(await closed.find({ type: 'Button', key: 'handoff-setup-CA-graphmail' })).toBeUndefined()
+  await closed.unmount()
+  // Open, with a repo set up: the HAND-OFF box first, its settings and ≡ CHANGE; pressed, hand-off's setup for that repo.
+  const ca = await opened('CA-graphmail')
+  const texts = (await ca.findAll({ type: 'Text' })).map(one => one.text ?? '')
+  expect(texts.indexOf(' HAND-OFF ')).toBeGreaterThan(-1)
+  expect(texts.indexOf(' HAND-OFF ')).toBeLessThan(texts.indexOf('E:\\wt\\CA-be'))
+  expect(texts).toContain('notes E:\\wt\\CA-be\\hand-off')
+  expect(texts).toContain('last 10 steps · 5 commits · auto off')
+  expect(texts).toContain(' ≡ CHANGE ')
+  const box = (await ca.findAll({ type: 'Box' })).find(one => one.key === 'handoff-box-CA-graphmail')
+  expect(box?.props.borderStyle).toBe('round')
+  await ca.press({ key: 'handoff-setup-CA-graphmail' })
+  await settled()
+  expect(runs).toEqual(['setup E:\\wt\\CA-be'])
+  await ca.unmount()
+  // Not set up: said so, and ≡ SET UP opens the same setup.
+  files.set('C:\\Home\\.claude\\hand-off-places.json', '{}')
+  const notYet = await opened('CA-graphmail')
+  expect(await notYet.find({ type: 'Text', text: 'not set up yet' })).toBeDefined()
+  expect(await notYet.find({ type: 'Text', text: ' ≡ SET UP ' })).toBeDefined()
+  expect(await notYet.find({ type: 'Text', text: ' ≡ CHANGE ' })).toBeUndefined()
+  await notYet.press({ key: 'handoff-setup-CA-graphmail' })
+  await settled()
+  expect(runs).toEqual(['setup E:\\wt\\CA-be', 'setup E:\\wt\\CA-be'])
+  await notYet.unmount()
+  // Open, no repo on the brief: no key.
+  const noRepo = await opened('hand-off-repos')
+  expect(await noRepo.find({ type: 'Button', key: 'handoff-setup-hand-off-repos' })).toBeUndefined()
+  await noRepo.unmount()
+  // Hand-off off: no key.
+  await $.command.run({ command: 'dispatch', args: 'handoff off', ...RUN })
+  const off = await opened('CA-graphmail')
+  expect(await off.find({ type: 'Button', key: 'handoff-setup-CA-graphmail' })).toBeUndefined()
+  await off.unmount()
+})
+
+test('after the setup key, a change to the repo\'s hand-off settings puts "[<id>] hand-off settings changed: …" in the prompt; no change, nothing', async ($, on) => {
+  const files = handoffFiles()
+  const store = new Map<string, unknown>([['handoff', 'on']])
+  const fills: string[] = []
+  engine(on, files, 'C:\\Mgr', [], store)
+  on('command.list', () => ({ value: [{ name: 'handoff', description: 'Compact by hand-off', source: 'plugin' as const }] }))
+  on('agent.list', () => ({ value: [] }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not a repo', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('command.run', { command: 'handoff' }, () => ({ text: 'open' }))
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+
+    return { isFilled: true }
+  })
+  const places = 'C:\\Home\\.claude\\hand-off-places.json'
+
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
+  await settled()
+  const pane = await $.ui.mount(PANE)
+  await pane.press({ key: 'handoff-setup-CA-graphmail' })
+  await settled()
+  await pane.unmount()
+  // Not saved yet: the next look says nothing.
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  expect(fills).toEqual([])
+  // Saved with other values (the hand-off mod writes its file): the next look fills the prompt, once.
+  files.set(places, JSON.stringify({ 'e:\\wt\\ca-be': { folder: 'E:\\wt\\CA-be\\hand-off', exchanges: 20, commits: 3, auto: 70 } }))
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  expect(fills).toEqual(['[CA-graphmail] hand-off settings changed: notes E:\\wt\\CA-be\\hand-off · last 20 steps · 3 commits · auto at 70%'])
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  expect(fills.length).toBe(1)
+  // Without a press of the setup key, a change is not reported (hand-off's own ≡, another project).
+  files.set(places, JSON.stringify({ 'e:\\wt\\ca-be': 'E:\\wt\\CA-be\\notes' }))
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  expect(fills.length).toBe(1)
+})
+
+test("auto hand-off: an executor whose context reaches its repo's auto fill reads a note after its next tool result, once per crossing; no other agent ever does", async ($, on) => {
+  const files = handoffFiles()
+  const places = 'C:\\Home\\.claude\\hand-off-places.json'
+  files.set(places, JSON.stringify({ 'e:\\wt\\ca-be': { folder: 'E:\\wt\\CA-be\\hand-off', exchanges: 10, commits: 5, auto: 50 } }))
+  const store = new Map<string, unknown>([['handoff', 'on']])
+  let tokens = 90_000
+  engine(on, files, 'C:\\Mgr', [], store)
+  on('command.list', () => ({ value: [{ name: 'handoff', description: 'Compact by hand-off', source: 'plugin' as const }] }))
+  on('agent.list', () => ({
+    value: [
+      { id: 'a1', name: 'CA-graphmail', type: 'dispatch:executor', status: 'running' as const, description: 'CA' },
+      // An executor of a task with no repo, and an agent of another kind named as the task: neither is ever told.
+      { id: 'a2', name: 'hand-off-repos', type: 'dispatch:executor', status: 'running' as const, description: 'no repo' },
+      { id: 'a3', name: 'CA-graphmail', type: 'general-purpose', status: 'running' as const, description: 'other' },
+    ],
+  }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200_000 }, rateLimits: [] } }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not a repo', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('turn.step', async function* (_, e) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use' as const, usage: { input_tokens: tokens, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 10, model: e.model } }
+  })
+  on('tool.call', () => ({ result: {} }))
+  const step = async (agentId: string): Promise<void> => {
+    for await (const _ of $.turn.step({ turnId: 't', index: 0, model: 'm', messageCount: 1, agentId })) {
+      // no chunks
+    }
+  }
+  /** The notes a tool call of that agent (or of the main loop) carries back. */
+  const notesOf = async (agentId?: string): Promise<readonly string[]> => {
+    const done = await $.tool.call({ tool: 'Bash', command: 'ls', ...(agentId === undefined ? {} : { agentId }) })
+
+    return done.context ?? []
+  }
+  const NOTE = "[dispatch] Your context is 55% full, and this task's repo has auto hand-off at 50%. Hand off now, as your rules say: write the hand-off note the usual way and return STATUS: HANDED_OFF."
+
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  // 45%: under the fill, nothing.
+  for (const id of ['a1', 'a2', 'a3']) await step(id)
+  expect(await notesOf('a1')).toEqual([])
+  // 55%: the executor reads the note once; its next tool calls carry none.
+  tokens = 110_000
+  for (const id of ['a1', 'a2', 'a3']) await step(id)
+  expect(await notesOf('a1')).toEqual([NOTE])
+  expect(await notesOf('a1')).toEqual([])
+  expect(await notesOf('a1')).toEqual([])
+  // Never: a task with no repo, an agent that is not a dispatch executor, the main loop.
+  expect(await notesOf('a2')).toEqual([])
+  expect(await notesOf('a3')).toEqual([])
+  expect(await notesOf()).toEqual([])
+  // Under the fill again (a compaction), then over it: a new crossing, the note once more.
+  tokens = 60_000
+  await step('a1')
+  expect(await notesOf('a1')).toEqual([])
+  tokens = 110_000
+  await step('a1')
+  expect(await notesOf('a1')).toEqual([NOTE])
+  expect(await notesOf('a1')).toEqual([])
+  // Auto off in the repo's settings: nothing, even over the old fill.
+  files.set(places, JSON.stringify({ 'e:\\wt\\ca-be': { folder: 'E:\\wt\\CA-be\\hand-off', auto: 0 } }))
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  tokens = 60_000
+  await step('a1')
+  tokens = 180_000
+  await step('a1')
+  expect(await notesOf('a1')).toEqual([])
+  // No settings at all: nothing.
+  files.set(places, '{}')
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  expect(await notesOf('a1')).toEqual([])
+  // The rules: the executor follows the note; the manager goes on from an unasked HANDED_OFF.
+  const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
+  expect(rules).toContain('An executor may also return HANDED_OFF unasked')
+})
+
+test("in the manager, a task's name puts \"[<id>] \" in front of the prompt, keeping the draft; the chevron alone opens the card", async ($, on) => {
+  const files: Files = new Map([
+    ['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })],
+    ['C:\\Mgr\\tasks.md', TASKS],
+    ['C:\\Mgr\\tasks\\CA-graphmail\\progress.md', PROGRESS],
+  ])
+  const fills: string[] = []
+  let draft = ''
+  engine(on, files, 'C:\\Mgr')
+  on('prompt.read', () => ({ value: { text: draft, cursor: draft.length } }))
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+    draft = e.text
+
+    return { isFilled: true }
+  })
+
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  const pane = await $.ui.mount(PANE)
+  // Each card has two keys on its title line: the name (with its light), then the chevron.
+  const keys = (await pane.findAll({ type: 'Button' })).map(one => one.key ?? '').filter(key => /^(name|task)-/.test(key))
+  expect(keys).toEqual(['name-CA-graphmail', 'task-CA-graphmail', 'name-IUW-2011-secrets', 'task-IUW-2011-secrets', 'name-hand-off-repos', 'task-hand-off-repos'])
+  // An empty prompt: the prefix alone.
+  await pane.press({ key: 'name-CA-graphmail' })
+  await settled()
+  expect(fills).toEqual(['[CA-graphmail] '])
+  // A draft for another task: its prefix is replaced, the words kept.
+  draft = '[IUW-2011-secrets] rotate it today'
+  await pane.press({ key: 'name-hand-off-repos' })
+  await settled()
+  expect(fills[1]).toBe('[hand-off-repos] rotate it today')
+  // A draft with no prefix: the prefix goes in front.
+  draft = 'what is left?'
+  await pane.press({ key: 'name-CA-graphmail' })
+  await settled()
+  expect(fills[2]).toBe('[CA-graphmail] what is left?')
+  await pane.unmount()
+  // The name did not open the card.
+  const still = await $.ui.mount(PANE)
+  expect(await still.find({ type: 'Text', text: /^ ▴ $/ })).toBeUndefined()
+  await still.unmount()
+  // The rules: a "[<id>]" message goes to that task's executor.
+  const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
+  expect(rules).toContain('A message that starts with "[<id>]"')
+  expect(rules).toContain('is for that task. Admin work (see Admin work and task work) you answer yourself')
+  expect(rules).toContain('Task work: send the rest to its executor with SendMessage')
+})
+
+test('the manager does admin work itself and leaves task work, commit, push and hand-off to the executors', async ($, on) => {
+  const files: Files = new Map([['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })]])
+  engine(on, files, 'C:\\Mgr')
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
+  expect(rules).toContain('- Does not do task work itself, and does admin work itself (see Admin work and task work).')
+  expect(rules).not.toContain('Small lookups to answer the person (a task\'s files, git status, git log) are fine.')
+  expect(rules).toContain('## Admin work and task work')
+  expect(rules).toContain("- Task work needs the task's repo or the task's context")
+  expect(rules).toContain('The manager does admin work itself, without waking an executor.')
+  expect(rules).toContain("never to a task's executor")
+  expect(rules).toContain("write what came of it into that task's progress.md")
+  expect(rules).toContain("still need the person's yes first")
+  expect(rules).toContain("- Commit, push and hand-off are always the executor's (see below).")
+  expect(rules).toContain('- Unsure which it is: ask the person.')
+  // The section comes before the steps that use it, and the old "executors do the work" is narrowed.
+  expect(rules.indexOf('## Admin work and task work')).toBeLessThan(rules.indexOf('## A message for a task'))
+  expect(rules).toContain('executors do the task work.')
+})
+
+test('the manager gives each task a fixed edge colour and its status light in $.state; another session gives nothing', async ($, on) => {
+  const files = handoffFiles()
+  files.set('C:\\Mgr\\tasks\\CA-graphmail\\brief.md', '# CA-graphmail\n\n- Repo / worktree: E:\\wt\\CA-be\n- Executor: a3new (earlier: a2old, a1first). After a restart, resume it.\n')
+  engine(on, files, 'C:\\Mgr')
+  on('agent.list', () => ({ value: [{ id: 'b1', name: 'IUW-2011-secrets', type: 'dispatch:executor', status: 'running' as const, description: 'IUW' }] }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not a repo', isStdoutTruncated: false, isStderrTruncated: false } }))
+  const writes = stateWrites(on)
+
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  expect(writes.length).toBe(1)
+  const kept = writes.at(-1)
+  expect(kept?.tasks['ca-graphmail']).toEqual({ id: 'CA-graphmail', colour: kept?.tasks['ca-graphmail']?.colour, light: '#e0af4f', status: 'needs you' })
+  expect(kept?.tasks['iuw-2011-secrets']?.light).toBe('#4ec98a')
+  expect(kept?.tasks['hand-off-repos']?.status).toBe('done')
+  // The edge colour comes from the id alone: the same on every read, a status change or not.
+  expect(kept?.tasks['ca-graphmail']?.colour).toMatch(/^#[0-9a-f]{6}$/)
+  // Every executor id the briefs name, and a live executor by its name; the words around them are not ids.
+  expect(kept?.agents).toEqual({ a3new: 'ca-graphmail', a2old: 'ca-graphmail', a1first: 'ca-graphmail', a999: 'hand-off-repos', b1: 'iuw-2011-secrets' })
+  // The rules ask for one tag line per task part.
+  expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('every part about a task starts with its own tag line, "── [<id>] ──"')
+
+  // A status change repaints the light, not the edge.
+  const before = kept?.tasks['ca-graphmail']?.colour
+  files.set('C:\\Mgr\\tasks.md', (files.get('C:\\Mgr\\tasks.md') ?? '').replace('| CA-graphmail | needs you |', '| CA-graphmail | blocked |'))
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  const after = writes.at(-1)?.tasks['ca-graphmail']
+  expect(after?.light).toBe('#e5534b')
+  expect(after?.colour).toBe(before)
+  // Nothing changed: nothing written again.
+  const count = writes.length
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  expect(writes.length).toBe(count)
+})
+
+test('a session outside the manager folder keeps no marks', async ($, on) => {
+  engine(on, handoffFiles(), 'C:\\elsewhere')
+  on('agent.list', () => ({ value: [] }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not a repo', isStdoutTruncated: false, isStderrTruncated: false } }))
+  const writes = stateWrites(on)
+  await $.session.start({ cwd: 'C:\\elsewhere', surface: 'terminal', isInteractive: true })
+  await settled()
+  expect(writes).toEqual([])
+})
+
+/** The marks dispatch writes to $.state, in order (the engine's state store stands in here). */
+function stateWrites(on: Parameters<TestBody>[1]): TaskMarks[] {
+  const writes: TaskMarks[] = []
+  on('state.set', (_, e) => {
+    if (e.plugin === 'dispatch' && e.key === 'marks') writes.push(e.value as TaskMarks)
+
+    return { value: { isSet: true as const, version: writes.length } }
+  })
+
+  return writes
+}

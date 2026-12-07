@@ -1,5 +1,6 @@
 {
   "name": "dispatch",
   "version": "0.1.0",
-  "description": "A manager folder for your work: a Claude session started there hands each task to an executor agent, relays its questions and keeps a task list; a DISPATCH pane shows the tasks and what waits for you"
+  "description": "A manager folder for your work: a Claude session started there hands each task to an executor agent, relays its questions and keeps a task list; a DISPATCH pane shows the tasks and what waits for you",
+  "types": "./types/index.d.ts"
 }

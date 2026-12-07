@@ -12,6 +12,7 @@
 //   the task list, and the Now / Next / Questions of the task chosen;
 // - anywhere else it adds nothing.
 import type { EngineInterface, Register } from 'claude-code'
+import type { TaskMarks } from '../types'
 
 const PANE = 'dispatch'
 const TITLE = 'DISPATCH'
@@ -36,6 +37,13 @@ const CHOOSE = ' CHOOSE FOLDER… '
 const CHOOSING = ' CHOOSING… '
 const NEW_TASK = ' + NEW TASK '
 const SETUP = ' ≡ FOLDER '
+const HANDOFF_YES = ' YES '
+const HANDOFF_NO = ' NOT NOW '
+/** The HAND-OFF box's key in an open card: change the repo's settings, or set them up where there are none. */
+const HANDOFF_CHANGE = ' ≡ CHANGE '
+const HANDOFF_SET_UP = ' ≡ SET UP '
+/** The id of the hand-off mod's setup popup (its pane), as that mod opens it. */
+const HANDOFF_SETUP_PANE = 'hand-off-setup'
 /** What NEW TASK puts in the prompt: the person writes the rest and sends it. */
 const NEW_TASK_TEXT = 'New task: '
 /**
@@ -47,6 +55,27 @@ const PUSH_GLYPH = '↑'
 /** What the keys put in the prompt: the person sends it, the manager relays it to the task's executor. */
 const commitText = (id: string): string => `Commit ${id}`
 const pushText = (id: string): string => `Push ${id}`
+/**
+ * The hand-off key on a task card, first of its keys (🤝 ✓ ↑), where the hand-off mod is
+ * installed and the person said yes to it: the task's executor writes a
+ * hand-off note in its task folder and stops; the next executor goes on from
+ * it. Two cells wide (an emoji): its slot is ' 🤝 ', four cells.
+ */
+const HANDOFF_GLYPH = '🤝'
+/** What a task's name puts in front of the prompt, in the manager: the message after it is for that task. */
+const taskPrefix = (id: string): string => `[${id}] `
+/** A task prefix already in front of the draft (`[x] `), replaced where the person picks another task. */
+const PREFIX = /^\[[^\]\s]+\]\s*/
+const handoffText = (id: string): string => `Hand off ${id}`
+/** The $.store key of the person's answer to "Use hand-off from DISPATCH?": 'on' or 'off'; unset, the pane asks. */
+const HANDOFF_CHOICE = 'handoff'
+/** The $.store key of the model executors run on (`/dispatch model <name>`); unset: DEFAULT_MODEL. */
+const MODEL_CHOICE = 'model'
+/** What `/dispatch model` takes: the Agent tool's aliases, or `inherit` (the manager's own model). */
+export const EXECUTOR_MODELS = ['opus', 'sonnet', 'haiku', 'fable', 'inherit'] as const
+export type ExecutorModel = (typeof EXECUTOR_MODELS)[number]
+export const DEFAULT_MODEL: ExecutorModel = 'opus'
+const isExecutorModel = (word: unknown): word is ExecutorModel => typeof word === 'string' && (EXECUTOR_MODELS as readonly string[]).includes(word)
 const MAX_TASKS = 30
 
 /** One row of tasks.md: | Id | Status | Where | Waiting on | Updated |. */
@@ -57,8 +86,17 @@ type Progress = { now: string; next: string[]; questions: string[] }
  * `repos`: each task's repo, as its brief.md names it; a task without one has no git keys.
  * `lastCtx`: each task's executor's context fill when it last reported, as its ctx.json keeps it.
  * `executors`: each task's executor's agent id, the first on its brief.md's "- Executor:" line.
+ * `agentIds`: every agent id that line names (the first and the earlier ones), for the transcript marks.
  */
-type Board = { tasks: Task[]; chosen?: string; detail?: Progress; repos: Record<string, string>; lastCtx: Record<string, number>; executors: Record<string, string> }
+type Board = {
+  tasks: Task[]
+  chosen?: string
+  detail?: Progress
+  repos: Record<string, string>
+  lastCtx: Record<string, number>
+  executors: Record<string, string>
+  agentIds: Record<string, string[]>
+}
 
 // The module's own state: rebuilt on reload from the files.
 const here = {
@@ -71,7 +109,9 @@ const here = {
   isPicking: false,
   /** What the pane says under the choice: the folder window failed, and so on. */
   note: '',
-  board: { tasks: [], repos: {}, lastCtx: {}, executors: {} } as Board,
+  board: { tasks: [], repos: {}, lastCtx: {}, executors: {}, agentIds: {} } as Board,
+  /** The marks last kept in $.state for a transcript mod, as JSON text; '' before the first. */
+  marks: '',
   chosen: undefined as string | undefined,
   /** The task whose card is open (its chevron pressed); none at the start: every card shows its label and status only. */
   expanded: undefined as string | undefined,
@@ -83,11 +123,29 @@ const here = {
   isCheckingGit: false,
   /** Each subagent's context as its last model response measured it, in tokens, by agent id. */
   agentTokens: new Map<string, number>(),
+  /** The model each subagent's last model request named (turn.step's `model`), by agent id. */
+  agentModels: new Map<string, string>(),
+  /** The model the main loop's last request named, in the same spelling: its window is the session's. */
+  mainModel: undefined as string | undefined,
+  /** The model executors are registered with and the manager is told to pass (kept in $.store). */
+  model: DEFAULT_MODEL as ExecutorModel,
   /** Each task's executor's context fill, a whole percentage: only for a live executor whose fill is known. */
   ctx: {} as Record<string, number>,
+  /** The tasks with a live executor (pending, running, waiting or idle), by task id. */
+  live: new Set<string>(),
   /** The executors that reported (their turn ended) and have not answered since: their number is the kept one, not live. */
   reported: new Set<string>(),
   needs: new Set<string>(),
+  /** The hand-off mod is installed: its /handoff is listed. */
+  hasHandoff: false,
+  /** The person's answer to "Use hand-off from DISPATCH?" (kept in $.store); undefined: not asked yet. */
+  handoffChoice: undefined as 'on' | 'off' | undefined,
+  /** The setup key's watch on one repo's hand-off settings, while the popup may be open. */
+  setupWatch: undefined as { id: string; repo: string; before: string; until: number } | undefined,
+  /** The hand-off mod's places file as last read (only while hand-off is on), for the open card's HAND-OFF box. */
+  places: '{}',
+  /** The executors already told to hand off at this crossing of their repo's auto fill. */
+  autoSaid: new Set<string>(),
 }
 /**
  * Where the manager's rules are kept, inside the manager folder, and the line
@@ -216,7 +274,7 @@ async function layOut($: EngineInterface, folder: string): Promise<string[]> {
  */
 async function keepRules($: EngineInterface, folder: string): Promise<void> {
   const rulesPath = join(folder, ...RULES_FILE)
-  const rules = `${managerRules(folder)}\n`
+  const rules = `${managerRules(folder, here.model)}\n`
   if ((await readText($, rulesPath)) !== rules) await $.fs.write(rulesPath, rules)
   const claudePath = join(folder, 'CLAUDE.md')
   const claude = await readText($, claudePath)
@@ -276,6 +334,54 @@ function lookOf(task: Task): Look {
   return { kind: 'running', word: task.status === '' ? 'running' : task.status, color: GREEN }
 }
 
+// ---- the marks a transcript mod draws ----------------------------------------
+
+/** The edge colours a task can get: none of them a status light's. */
+const EDGE_COLOURS = ['#7aa2f7', '#bb9af7', '#2ac3de', '#f7768e', '#73daca', '#e6a0c4'] as const
+/** Where the marks are kept for a mod that draws the transcript (app-look): only this mod writes them. */
+const MARKS = { plugin: 'dispatch', key: 'marks' } as const
+const STATUS_WORD = { needs: 'needs you', blocked: 'blocked', running: 'running', done: 'done' } as const
+
+/** A task's edge colour: from its id alone, so it never changes. */
+export function edgeColourOf(id: string): string {
+  let hash = 2166136261
+  for (const char of id.toLowerCase()) hash = Math.imul(hash ^ (char.codePointAt(0) ?? 0), 16777619) >>> 0
+
+  return EDGE_COLOURS[hash % EDGE_COLOURS.length] ?? EDGE_COLOURS[0]
+}
+
+/**
+ * The marks for the manager's conversation: each task's edge colour and its
+ * status light now, and which task each executor (by agent id) works on.
+ */
+export function marksOf(board: Board, live: readonly { id: string; name?: string; type: string }[]): TaskMarks {
+  const tasks: TaskMarks['tasks'] = {}
+  const agents: TaskMarks['agents'] = {}
+  for (const task of board.tasks) {
+    const key = task.id.toLowerCase()
+    const look = lookOf(task)
+    tasks[key] = { id: task.id, colour: edgeColourOf(task.id), light: look.color, status: STATUS_WORD[look.kind] }
+    for (const agentId of board.agentIds[task.id] ?? []) agents[agentId] = key
+  }
+  for (const one of live) {
+    const key = one.name?.toLowerCase()
+    if (one.type === 'dispatch:executor' && key !== undefined && key in tasks) agents[one.id] = key
+  }
+
+  return { tasks, agents }
+}
+
+/** Keeps the marks where a transcript mod reads them, in the manager session only, and only when they changed. */
+async function publishMarks($: EngineInterface): Promise<void> {
+  if (!here.isManager) return
+  const agents = await $.agent.list().catch(() => [])
+  const marks = marksOf(here.board, agents)
+  const text = JSON.stringify(marks)
+  if (text === here.marks) return
+  const { isSet } = await $.state.set(MARKS, marks)
+  if (isSet) here.marks = text
+}
+
 /** The list's order: what needs the person first, what is done last. */
 const RANK = { needs: 0, blocked: 1, running: 2, done: 3 } as const
 const rankOf = (task: Task): number => RANK[lookOf(task).kind]
@@ -297,17 +403,20 @@ async function readBoard($: EngineInterface, folder: string, chosen: string | un
   const repos: Record<string, string> = {}
   const lastCtx: Record<string, number> = {}
   const executors: Record<string, string> = {}
+  const agentIds: Record<string, string[]> = {}
   for (const one of tasks) {
     const brief = (await readText($, join(folder, 'tasks', one.id, 'brief.md'))) ?? ''
     const repo = repoOf(brief)
     if (repo !== undefined) repos[one.id] = repo
     const executor = executorOf(brief)
     if (executor !== undefined) executors[one.id] = executor
+    const ids = executorIdsOf(brief)
+    if (ids.length > 0) agentIds[one.id] = ids
     const kept = lastCtxOf((await readText($, join(folder, 'tasks', one.id, CTX_FILE))) ?? '')
     if (kept !== undefined) lastCtx[one.id] = kept
   }
 
-  return { tasks, chosen: task?.id, detail: text === undefined ? undefined : progressOf(text), repos, lastCtx, executors }
+  return { tasks, chosen: task?.id, detail: text === undefined ? undefined : progressOf(text), repos, lastCtx, executors, agentIds }
 }
 
 /**
@@ -334,6 +443,21 @@ export function executorOf(brief: string): string | undefined {
   const first = (line?.[1] ?? '').replace(/`/g, '').trim().split(/[\s,;(]+/)[0] ?? ''
 
   return /^[A-Za-z0-9][\w.-]*$/.test(first) && !/^(none|n\/a|-)$/i.test(first) ? first : undefined
+}
+
+/**
+ * Every agent id a brief.md's "- Executor:" line names: the first, and those
+ * in its "(earlier: a, b)"; the free words around them are left out.
+ */
+export function executorIdsOf(brief: string): string[] {
+  const first = executorOf(brief)
+  const line = /^\s*[-*]?\s*Executor\s*:\s*(.*)$/im.exec(brief)?.[1] ?? ''
+  const earlier = (/\(\s*earlier\s*:\s*([^)]*)\)/i.exec(line)?.[1] ?? '')
+    .replace(/`/g, '')
+    .split(/[\s,;]+/)
+    .filter(one => /^[A-Za-z0-9][\w.-]*$/.test(one))
+
+  return [...new Set([...(first === undefined ? [] : [first]), ...earlier])]
 }
 
 /** What a repo has for the git keys: files not committed, and commits not on the remote. */
@@ -389,6 +513,199 @@ async function checkGit($: EngineInterface, force: boolean): Promise<void> {
   }
 }
 
+/** Looks whether the hand-off mod is there (as the dashboard mod does: its /handoff is listed); redraws where that changed. */
+async function findHandoff($: EngineInterface): Promise<void> {
+  const commands = await $.command.list().catch(() => [])
+  const has = commands.some(one => one.name === 'handoff' || one.name.endsWith(':handoff'))
+  if (has === here.hasHandoff) return
+  here.hasHandoff = has
+  $.ui.invalidate('ui.render')
+}
+
+/** Keeps the person's answer about hand-off, and redraws. */
+async function chooseHandoff($: EngineInterface, choice: 'on' | 'off'): Promise<void> {
+  here.handoffChoice = choice
+  $.ui.invalidate('ui.render')
+  await $.store.set(HANDOFF_CHOICE, choice).catch(() => undefined)
+}
+
+/** The 🤝 key shows: the hand-off mod is there and the person said yes to it. */
+const isHandoffOn = (): boolean => here.isManager && here.hasHandoff && here.handoffChoice === 'on'
+
+/**
+ * Whether the hand-off mod has settings for `repo`: an entry of
+ * ~/.claude/hand-off-places.json whose key is that folder (as the hand-off mod
+ * keys it: lower case, no trailing slash; matched by keyOf, so ignoring case,
+ * slash direction and a trailing slash, as the executor rule says), naming a
+ * notes folder. Read only.
+ */
+export function hasHandoffSettings(places: string, repo: string): boolean {
+  try {
+    const kept = JSON.parse(places) as Record<string, unknown>
+    const entry = Object.entries(kept).find(([key]) => keyOf(key) === keyOf(repo))?.[1]
+    if (typeof entry === 'string') return entry !== ''
+    const folder = entry !== null && typeof entry === 'object' ? (entry as { folder?: unknown }).folder : undefined
+
+    return typeof folder === 'string' && folder !== ''
+  } catch {
+    return false
+  }
+}
+
+/** The raw entry `repo` has in the places file ('' where none): what the setup key compares before and after. */
+export function placesEntryOf(places: string, repo: string): string {
+  try {
+    const kept = JSON.parse(places) as Record<string, unknown>
+    const entry = Object.entries(kept).find(([key]) => keyOf(key) === keyOf(repo))?.[1]
+
+    return entry === undefined ? '' : JSON.stringify(entry)
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * The settings in a few words, for the executor: `notes E:\repo\hand-off ·
+ * last 10 steps · 5 commits`, with the hand-off mod's defaults where the entry
+ * leaves them out. Undefined: no entry.
+ */
+export function settingsSummaryOf(places: string, repo: string): string | undefined {
+  const parts = settingsPartsOf(places, repo)
+  if (parts === undefined) return undefined
+
+  return `notes ${parts.folder} · ${parts.steps} · ${parts.commits}${parts.auto === undefined ? '' : ` · auto at ${parts.auto}%`}`
+}
+
+/**
+ * A repo's hand-off settings in words, the hand-off mod's defaults where the
+ * entry leaves them out: its notes folder, `last 10 steps`, `5 commits`, and
+ * the auto fill (undefined: off). Undefined: no entry.
+ */
+export function settingsPartsOf(places: string, repo: string): { folder: string; steps: string; commits: string; auto: number | undefined } | undefined {
+  const raw = placesEntryOf(places, repo)
+  if (raw === '') return undefined
+  const entry = JSON.parse(raw) as unknown
+  const one = (typeof entry === 'string' ? { folder: entry } : entry) as { folder?: unknown; exchanges?: unknown; commits?: unknown; auto?: unknown }
+  const exchanges = typeof one.exchanges === 'number' ? one.exchanges : 10
+  const commits = typeof one.commits === 'number' ? one.commits : 5
+
+  return {
+    folder: typeof one.folder === 'string' ? one.folder : '?',
+    steps: exchanges === 0 ? 'all steps' : exchanges < 0 ? 'no steps' : `last ${exchanges} steps`,
+    commits: commits <= 0 ? 'no commits' : `${commits} commits`,
+    auto: typeof one.auto === 'number' && one.auto > 0 ? one.auto : undefined,
+  }
+}
+
+/** The note an executor reads after a tool result once its context reached the repo's auto hand-off fill. */
+export const autoHandoffNote = (fill: number, auto: number): string =>
+  `[dispatch] Your context is ${fill}% full, and this task's repo has auto hand-off at ${auto}%. Hand off now, as your rules say: write the hand-off note the usual way and return STATUS: HANDED_OFF.`
+
+/**
+ * The auto hand-off note for the agent that just used a tool, or undefined.
+ * Only for a dispatch executor (type dispatch:executor, named as a task) whose
+ * task's repo has hand-off settings with an auto fill, while hand-off is on,
+ * and only once per crossing: said when the context (as its last model
+ * response measured it) first reaches the fill, again only after it fell
+ * below it and rose back. No settings, auto off, another agent: never.
+ */
+async function autoNoteFor($: EngineInterface, agentId: string): Promise<string | undefined> {
+  if (!isHandoffOn()) return undefined
+  const tokens = here.agentTokens.get(agentId)
+  if (tokens === undefined) return undefined
+  const agent = (await $.agent.list().catch(() => [])).find(one => one.id === agentId)
+  if (agent === undefined || agent.type !== 'dispatch:executor') return undefined
+  const task = here.board.tasks.find(one => one.id.toLowerCase() === agent.name?.toLowerCase())
+  const repo = task === undefined ? undefined : here.board.repos[task.id]
+  const auto = repo === undefined ? undefined : settingsPartsOf(here.places, repo)?.auto
+  const fill = auto === undefined ? undefined : await fillOf($, tokens, agentId)
+  if (auto === undefined || fill === undefined) return undefined
+  if (fill < auto) {
+    here.autoSaid.delete(agentId)
+
+    return undefined
+  }
+  if (here.autoSaid.has(agentId)) return undefined
+  here.autoSaid.add(agentId)
+
+  return autoHandoffNote(fill, auto)
+}
+
+/** Reads the places file again while hand-off is on, for the open card's HAND-OFF box; redraws where it changed. */
+async function checkPlaces($: EngineInterface): Promise<void> {
+  if (!isHandoffOn()) return
+  const places = (await readPlaces($).catch(() => undefined)) ?? '{}'
+  if (places === here.places) return
+  here.places = places
+  $.ui.invalidate('ui.render')
+}
+
+/** What the setup key puts in the prompt once the repo's settings changed: the manager relays it by the "[<id>]" rule. */
+const settingsChangedText = (id: string, summary: string): string => `${taskPrefix(id)}hand-off settings changed: ${summary}`
+/** How long the setup key watches for a save, at most (a setup cancelled while drawn in the band is never heard closing). */
+const SETUP_WATCH_MS = 10 * 60_000
+
+/**
+ * The setup key pressed: hand-off's popup opens for the task's repo, and the
+ * pane watches that repo's entry in the places file (as it stood before) until
+ * it changes, the popup closes, or SETUP_WATCH_MS pass.
+ */
+async function changeHandoffSettings($: EngineInterface, id: string, repo: string): Promise<void> {
+  const before = placesEntryOf((await readPlaces($)) ?? '{}', repo)
+  here.setupWatch = { id, repo, before, until: Date.now() + SETUP_WATCH_MS }
+  await openHandoffSetup($, repo)
+}
+
+/**
+ * Looks whether the watched repo's settings changed. Changed: the prompt gets
+ * "[<id>] hand-off settings changed: <summary>" for the person to send, and the
+ * watch ends. Unchanged past its time: the watch ends, nothing is said.
+ */
+async function checkSetupWatch($: EngineInterface): Promise<void> {
+  const watch = here.setupWatch
+  if (watch === undefined) return
+  const places = (await readPlaces($).catch(() => undefined)) ?? '{}'
+  if (placesEntryOf(places, watch.repo) !== watch.before) {
+    here.setupWatch = undefined
+    const summary = settingsSummaryOf(places, watch.repo) ?? 'removed'
+    await $.prompt.fill({ text: settingsChangedText(watch.id, summary) }).catch(() => undefined)
+
+    return
+  }
+  if (Date.now() > watch.until) here.setupWatch = undefined
+}
+
+/** The hand-off mod's places file, read only; undefined where there is none (or no home folder). */
+async function readPlaces($: EngineInterface): Promise<string | undefined> {
+  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+
+  return home === undefined ? undefined : readText($, join(home, '.claude', 'hand-off-places.json'))
+}
+
+/** Opens the hand-off mod's own setup for `repo` (`/handoff setup <repo>`). */
+async function openHandoffSetup($: EngineInterface, repo: string): Promise<void> {
+  await $.command.run({ command: 'handoff', args: `setup ${/\s/.test(repo) ? `"${repo}"` : repo}` })
+}
+
+/**
+ * 🤝 pressed. The task's repo has no hand-off settings yet: the hand-off mod's
+ * own setup opens for that repo (/handoff setup <repo>), and nothing is sent.
+ * Else (or no repo: the note then goes to the task folder) "Hand off <id>"
+ * waits in the prompt for the person to send.
+ */
+async function pressHandoff($: EngineInterface, id: string, repo: string | undefined): Promise<void> {
+  if (repo !== undefined) {
+    const places = await readPlaces($)
+    if (!hasHandoffSettings(places ?? '{}', repo)) {
+      await openHandoffSetup($, repo)
+      $.ui.toast(`${id}: set up hand-off for ${repo} first, then press ${HANDOFF_GLYPH} again`)
+
+      return
+    }
+  }
+  await $.prompt.fill({ text: handoffText(id) })
+}
+
 /** Reads the files again; redraws, and says so where a task newly waits for the person. */
 async function refresh($: EngineInterface): Promise<void> {
   if (here.folder === undefined) return
@@ -404,6 +721,10 @@ async function refresh($: EngineInterface): Promise<void> {
     $.ui.invalidate('ui.render')
   }
   await checkContext($).catch(() => undefined)
+  await publishMarks($).catch(() => undefined)
+  if (here.isManager) await findHandoff($).catch(() => undefined)
+  await checkSetupWatch($).catch(() => undefined)
+  await checkPlaces($).catch(() => undefined)
   await checkGit($, isChanged)
 }
 
@@ -425,9 +746,38 @@ export function lastCtxOf(text: string): number | undefined {
   }
 }
 
-/** The fill of `tokens` in the session's window, a whole percentage; undefined where the window is unknown. */
-async function fillOf($: EngineInterface, tokens: number): Promise<number | undefined> {
-  const window = (await $.session.usage().catch(() => undefined))?.context.window ?? 0
+/**
+ * A model's context window by its id, as far as this mod knows it; undefined
+ * for a model it does not know. The mod API gives the window of the session's
+ * own model alone ($.session.usage), so this table covers an executor that
+ * runs on another model. A `[1m]` id has a million; the current families
+ * (Fable, Mythos, Opus 4.6 and later, Sonnet 4.6 and later, Haiku 5 and later)
+ * a million; older ones 200,000.
+ */
+export function knownWindowOf(model: string): number | undefined {
+  const id = model.toLowerCase()
+  if (id.includes('[1m]')) return 1_000_000
+  if (/fable|mythos|opus-5|opus-4-[6-9]|sonnet-5|sonnet-4-[6-9]|haiku-5/.test(id)) return 1_000_000
+  if (/claude-(3|haiku-4|sonnet-4|opus-4)/.test(id)) return 200_000
+
+  return undefined
+}
+
+/**
+ * The window an agent's fill is measured against: the session's where the
+ * agent runs on the session's model (or its model is not known), else the
+ * window of its own model; the session's again for a model the table lacks.
+ */
+export function windowOf(model: string | undefined, mainModel: string | undefined, sessionWindow: number): number {
+  if (model === undefined || model === mainModel) return sessionWindow
+
+  return knownWindowOf(model) ?? sessionWindow
+}
+
+/** The fill of `tokens` in the window of `agentId`'s model, a whole percentage; undefined where the window is unknown. */
+async function fillOf($: EngineInterface, tokens: number, agentId?: string): Promise<number | undefined> {
+  const session = (await $.session.usage().catch(() => undefined))?.context.window ?? 0
+  const window = windowOf(agentId === undefined ? undefined : here.agentModels.get(agentId), here.mainModel, session)
 
   return window > 0 ? Math.min(100, Math.round((tokens / window) * 100)) : undefined
 }
@@ -443,7 +793,7 @@ async function keepLastCtx($: EngineInterface, agentId: string): Promise<void> {
   const agent = (await $.agent.list().catch(() => [])).find(one => one.id === agentId)
   if (tokens === undefined || agent === undefined || agent.type !== 'dispatch:executor') return
   const task = here.board.tasks.find(one => one.id.toLowerCase() === agent.name?.toLowerCase())
-  const fill = await fillOf($, tokens)
+  const fill = await fillOf($, tokens, agentId)
   if (task === undefined || fill === undefined) return
   here.reported.add(agentId)
   if (here.board.lastCtx[task.id] !== fill) {
@@ -465,39 +815,57 @@ export const contextTokensOf = (usage: { input_tokens: number; cache_read_input_
  * The context fill of each task's executor: the agents of this session of
  * type dispatch:executor, live, and named as a task (the manager starts each
  * with name "<id>"), whose last model response this mod saw. The window is
- * the session's: an executor inherits the session's model.
+ * that of the executor's own model (windowOf), which may not be the session's.
  */
 async function checkContext($: EngineInterface): Promise<void> {
   if (!here.isManager) return
   const agents = await $.agent.list().catch(() => [])
   const ctx: Record<string, number> = {}
+  const live = new Set<string>()
   for (const task of here.board.tasks) {
     const agent = [...agents]
       .reverse()
       .find(one => one.type === 'dispatch:executor' && LIVE.has(one.status) && one.name?.toLowerCase() === task.id.toLowerCase())
+    if (agent !== undefined) live.add(task.id)
     // One that reported and waits (idle) is not live: its card shows the kept number.
     const tokens = agent === undefined || here.reported.has(agent.id) ? undefined : here.agentTokens.get(agent.id)
-    const fill = tokens === undefined ? undefined : await fillOf($, tokens)
+    const fill = tokens === undefined || agent === undefined ? undefined : await fillOf($, tokens, agent.id)
     if (fill !== undefined) ctx[task.id] = fill
   }
-  if (JSON.stringify(ctx) !== JSON.stringify(here.ctx)) {
+  if (JSON.stringify(ctx) !== JSON.stringify(here.ctx) || [...live].join('\n') !== [...here.live].join('\n')) {
     here.ctx = ctx
+    here.live = live
     $.ui.invalidate('ui.render')
   }
 }
 
 // ---- the manager ------------------------------------------------------------
 
-function managerRules(folder: string): string {
+/** What step 4 of the rules says about the Agent tool's `model`: the setting's alias, or none for inherit. */
+export const modelRule = (model: ExecutorModel): string =>
+  model === 'inherit'
+    ? 'Leave its model out (the dispatch model setting is inherit).'
+    : `Pass model "${model}" (the dispatch model setting).`
+
+function managerRules(folder: string, model: ExecutorModel): string {
   return [
     '# Dispatch: this session is the manager',
-    `This session was started in the manager folder ${folder}. The person talks to you, the manager; executors do the work.`,
+    `This session was started in the manager folder ${folder}. The person talks to you, the manager; executors do the task work.`,
     '',
     '## What the manager does',
     `- Keeps ${join(folder, 'tasks.md')} up to date: one row per task (| Id | Status | Where | Waiting on | Updated |). Status is one of running, needs you, blocked, done. Only tasks this manager started and runs through its executors belong here: never list work decided or done elsewhere.`,
     '- Starts, resumes and stops executors; relays their questions to the person and the answers back.',
     '- Reports to the person when a task is done, when an executor needs them, or when something failed; nothing else unless asked.',
-    "- Does not do task work itself. Small lookups to answer the person (a task's files, git status, git log) are fine.",
+    '- Does not do task work itself, and does admin work itself (see Admin work and task work).',
+    '- In a reply, every part about a task starts with its own tag line, "── [<id>] ──", one tag per task per part; text before any tag line is about no task. (A transcript mod colours each part by its task.)',
+    '',
+    '## Admin work and task work',
+    "- Task work needs the task's repo or the task's context: reading or changing code, running checks, anything whose answer is in the repo. The task's executor does it.",
+    "- Admin work needs neither: creating or editing a ticket, looking up a sprint or a status, reporting progress from tasks.md and progress.md, explaining a concept, drafting a message. Small lookups to answer the person (a task's files, its git status or git log) count as admin work too. The manager does admin work itself, without waking an executor. A longer admin job may go to a fresh agent that carries no task context, never to a task's executor.",
+    "- Admin work about a task: write what came of it into that task's progress.md, so its executor knows.",
+    "- Admin actions that are outward-facing or hard to undo (creating a ticket, sending a message) still need the person's yes first.",
+    '- Commit, push and hand-off are always the executor\'s (see below).',
+    '- Unsure which it is: ask the person.',
     '',
     '## At the start of a conversation',
     "Read tasks.md and each open task's progress.md. Tell the person in a few lines what is open and what waits for them.",
@@ -506,12 +874,12 @@ function managerRules(folder: string): string {
     '1. Choose a short id (the ticket key if there is one).',
     `2. Create ${join(folder, 'tasks', '<id>', 'brief.md')} from ${join(folder, 'tasks', '_template', 'brief.md')}: goal, repo and worktree (full path), branch, references, constraints, what is allowed (commit, push), done when. Show it to the person before starting if anything in it is a guess.`,
     `3. Create progress.md beside it from the template, and add the task's row to tasks.md (status running).`,
-    '4. Start an executor: the Agent tool with subagent_type "dispatch:executor", name "<id>", in the background. Its prompt is the task folder\'s full path plus anything the person just said.',
+    `4. Start an executor: the Agent tool with subagent_type "dispatch:executor", name "<id>", in the background. Its prompt is the task folder's full path plus anything the person just said. ${modelRule(model)} So for every executor you start.`,
     `5. Record the executor's agent id (the Agent tool's result gives it) in the task's brief.md, as the line "${EXECUTOR_LINE}<agentId>" under the Branch line. Where the line already names an id, the new one goes first and the old ones are kept after it: "${EXECUTOR_LINE}<new id> (earlier: <old ids>)".`,
     'An urgent task works the same way: a new folder, a new executor. The running executors keep going.',
     '',
     '## When an executor reports',
-    'It returns STATUS: DONE, NEEDS_INPUT or BLOCKED.',
+    'It returns STATUS: DONE, NEEDS_INPUT or BLOCKED (HANDED_OFF: see Hand off).',
     '- NEEDS_INPUT: ask the person its questions, short and numbered. Send the answer to the same executor with SendMessage (to: "<id>"). Set the row to needs you while waiting, back to running after.',
     '- BLOCKED: tell the person what blocks it and what is needed.',
     "- DONE: check progress.md, tell the person the result in a few lines, set the row to done.",
@@ -520,6 +888,12 @@ function managerRules(folder: string): string {
     '',
     '## Commit, push',
     'The person sends "Commit <id>" or "Push <id>" (the ✓ and ↑ keys on a done task\'s card fill them in). Send it to that task\'s executor with SendMessage (if it is gone: resume it by its recorded id, else start one on the folder, as above). The executor prepares and returns NEEDS_INPUT with a summary: relay it, short. Only when the person answers yes to that summary, tell the executor to go on. Never let a commit or a push happen without that yes.',
+    '',
+    '## A message for a task',
+    "A message that starts with \"[<id>]\" (pressing a task's name on its card puts that in front of the prompt) is for that task. Admin work (see Admin work and task work) you answer yourself, and note it in the task's progress.md where it changes something. Task work: send the rest to its executor with SendMessage (if it is gone: resume it by its recorded id; if that fails, start a new one on the folder with the message, and record its id as in step 5). Update the row (status, waiting on, updated). An id that names no task: ask the person which task they mean.",
+    '',
+    '## Hand off',
+    `The person sends "Hand off <id>" (the ${HANDOFF_GLYPH} key on a task's card fills it in). Send it to that task's executor with SendMessage (if it is gone: resume it by its recorded id; if that fails, there is nothing to hand off: say so). It writes a hand-off note as the hand-off mod would for the task's repo (in the notes folder of the repo's hand-off settings; without a repo or settings, in ${join(folder, 'tasks', '<id>', 'hand-off')}) and returns STATUS: HANDED_OFF with the note's full path. Then start a new executor on the same folder (its prompt: the folder's full path and "continue from the hand-off note <that path>"), record its id as in step 5, keep the row's status, and tell the person in one line. Where the task waits for the person's answer, start the new executor when the answer comes, with the answer. An executor may also return HANDED_OFF unasked (auto hand-off: its context reached the fill set in the repo's hand-off settings): go on the same way, from "Then start a new executor".`,
     '',
     "The person's own rules are in this folder's CLAUDE.md: put them into every brief's constraints.",
     '',
@@ -533,7 +907,7 @@ function executorPrompt(folder: string): string {
     '',
     '## Start (and every time you are resumed)',
     '1. Read brief.md and progress.md in the task folder.',
-    "2. Read the references the brief names, and the newest note in the task's hand-off folder if there is one.",
+    "2. Read the references the brief names, and the hand-off note the manager names (else the newest note in the task's hand-off folder, if there is one).",
     '3. Work in the repo or worktree the brief names, not in the manager folder.',
     '',
     '## While working',
@@ -554,8 +928,15 @@ function executorPrompt(folder: string): string {
     "3. Only after the person's yes (the manager relays it): do exactly what you showed, then return DONE with the commit or the branch pushed. That yes is the permission for this once, whatever the brief's Allowed line says. A commit is never followed by a push unless the person asks for that push too.",
     '4. If the account is not the one the rules name, or the owner matches no rule: stop and ask. Never switch accounts or change git or gh settings yourself.',
     '',
+    '## When the manager asks you to hand off (“Hand off <id>”)',
+    '1. Stop the task work where it stands, and update progress.md.',
+    "2. Read the hand-off settings of the task's repo (the first path on the brief's \"Repo / worktree:\" line) in ~/.claude/hand-off-places.json: the entry whose key is that path, matched ignoring case, slash direction (\\ or /) and a trailing slash (keys are usually kept in lower case with backslashes). An entry is the notes folder alone (a string), or { folder, exchanges, commits, pending, files, sdd, sddFolder }. What is missing takes the hand-off mod's defaults: exchanges 10, commits 5, pending, files and sdd true, sddFolder docs/sdd. No repo, or no entry: the folder is " + join(folder, 'tasks', '<id>', 'hand-off') + ' with the defaults.',
+    "3. Write the note as the hand-off mod does, to <folder>\\<yyyy-MM-dd>-<HHmm>-<title as a slug>.md. Its first line is \"TASK: <one sentence: what the task is>\", then \"# Hand-off: <title>\", a list (Written: date and time, from how many of the last exchanges; Project folder: the repo; Task folder; Git branch), then ## Where the work stands, ## Next step, ## What the person wants, ## Watch out. With commits above 0: ## Last <commits> commits (the repo's git log) and, with pending, ## Not committed yet. With files: ## Files changed in these exchanges. With sdd: name (do not copy) the SDD files under sddFolder that you read or changed. The exchanges are your own last steps on this task: the last <exchanges> (0: all of them, -1: none).",
+    '4. Return STATUS: HANDED_OFF with the note\'s full path, and do nothing more: the next executor goes on from the note.',
+    'Auto hand-off: a note after a tool result that starts with "[dispatch] Your context is" (your context reached the fill set in the repo\'s hand-off settings) asks the same. Bring the step in hand to a safe stop, then do steps 1 to 4. Without that note or the manager\'s request, never hand off by yourself.',
+    '',
     '## Your report (your final message)',
-    'STATUS: DONE | NEEDS_INPUT | BLOCKED',
+    'STATUS: DONE | NEEDS_INPUT | BLOCKED (or HANDED_OFF, after a hand-off)',
     'Summary: 2-5 lines: what you did, what works, what is tested.',
     'Questions: only for NEEDS_INPUT or BLOCKED, numbered, each answerable in a line.',
     'Write the same questions under "## Questions" in progress.md before you return.',
@@ -633,6 +1014,9 @@ async function settle($: EngineInterface, isOpening: boolean): Promise<void> {
   }
   // A folder is assigned now (it may not have been at the last look): the pane shows the work, not the choice.
   here.isChoosing = false
+  // The executors' model, which the rules name too.
+  const model = await $.store.get(MODEL_CHOICE).catch(() => undefined)
+  here.model = isExecutorModel(model) ? model : DEFAULT_MODEL
   // The rules file follows this version of the mod; CLAUDE.md imports it.
   await keepRules($, here.folder).catch(() => undefined)
   // Any session can show the work; only the manager's defines the executor and opens the pane by itself.
@@ -646,15 +1030,55 @@ async function settle($: EngineInterface, isOpening: boolean): Promise<void> {
     }
   }
   if (!here.isManager) return
-  await $.agent
-    .register({
-      name: 'executor',
-      description: `Works one task from the dispatch manager folder (${join(here.folder, 'tasks', '<id>')}) to the end and reports DONE, NEEDS_INPUT or BLOCKED. Give it the task folder's full path.`,
-      prompt: executorPrompt(here.folder),
-      model: 'inherit',
-    })
-    .catch(() => undefined)
+  const choice = await $.store.get(HANDOFF_CHOICE).catch(() => undefined)
+  here.handoffChoice = choice === 'on' || choice === 'off' ? choice : undefined
+  // The hand-off mod may register /handoff after this mod first looked: look now, and once more a moment later.
+  await findHandoff($).catch(() => undefined)
+  try {
+    $.clock.after(1000, () => void findHandoff($).catch(() => undefined))
+  } catch {
+    // no clock: the pane looks again at its next read
+  }
+  await registerExecutor($, here.folder).catch(() => undefined)
   if (isOpening) void openPane($)
+}
+
+/**
+ * Defines dispatch:executor, on the chosen model. The engine takes a type
+ * from the next turn on, and a second register replaces the first: so a
+ * changed model holds for executors started after it, not for running ones.
+ */
+async function registerExecutor($: EngineInterface, folder: string): Promise<void> {
+  await $.agent.register({
+    name: 'executor',
+    description: `Works one task from the dispatch manager folder (${join(folder, 'tasks', '<id>')}) to the end and reports DONE, NEEDS_INPUT or BLOCKED. Give it the task folder's full path.`,
+    prompt: executorPrompt(folder),
+    model: here.model,
+  })
+}
+
+const MODEL_USAGE = `/dispatch model ${EXECUTOR_MODELS.join('|')} changes it (default ${DEFAULT_MODEL}).`
+
+/**
+ * `/dispatch model [name]`: says the executors' model, or keeps a new one,
+ * registers dispatch:executor on it again and rewrites the manager's rules.
+ * The manager reads the change at once (the reply's context); the rules file
+ * at its next start.
+ */
+async function chooseModel($: EngineInterface, word: string): Promise<{ text: string; context?: string[] }> {
+  if (word === '') return { text: `Executors run on ${here.model}. ${MODEL_USAGE}` }
+  if (!isExecutorModel(word)) return { text: `dispatch: no model "${word}". ${MODEL_USAGE}` }
+  here.model = word
+  await $.store.set(MODEL_CHOICE, word).catch(() => undefined)
+  if (here.isManager && here.folder !== undefined) {
+    await registerExecutor($, here.folder).catch(() => undefined)
+    await keepRules($, here.folder).catch(() => undefined)
+  }
+
+  return {
+    text: `Executors run on ${word} from now on: the ones started after this. Running executors keep the model they started on.`,
+    context: [`The dispatch model setting is now ${word}. When you start an executor: ${modelRule(word)}`],
+  }
 }
 
 function listText(board: Board): string {
@@ -667,7 +1091,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command
-      .register({ name: 'dispatch', description: 'The manager folder: its tasks; setup [folder] chooses it, show <id> picks the task the pane details' })
+      .register({ name: 'dispatch', description: "The manager folder: its tasks; setup [folder] chooses it, show <id> opens a task, handoff on|off the 🤝 key, model [opus|sonnet|haiku|fable|inherit] the executors' model" })
       .catch(() => undefined)
     await settle($, true).catch(() => undefined)
 
@@ -706,11 +1130,33 @@ export const register: Register = on => {
 
       return { text: 'No manager folder yet: choose one in the DISPATCH pane.' }
     }
+    const handoff = /^handoff\b\s*(.*)$/i.exec(args)
+    if (handoff !== null) {
+      const word = (handoff[1] ?? '').trim().toLowerCase()
+      if (word !== 'on' && word !== 'off') return { text: `Hand-off in DISPATCH is ${here.handoffChoice ?? 'not chosen yet'}. /dispatch handoff on|off changes it.` }
+      await chooseHandoff($, word)
+      await findHandoff($).catch(() => undefined)
+
+      return {
+        text:
+          word === 'off'
+            ? `Hand-off in DISPATCH is off: no ${HANDOFF_GLYPH} key on the cards.`
+            : here.hasHandoff
+              ? `Hand-off in DISPATCH is on: ${HANDOFF_GLYPH} on each task card.`
+              : `Hand-off in DISPATCH is on, but the hand-off mod is not installed: no ${HANDOFF_GLYPH} key until it is.`,
+      }
+    }
+    const model = /^model\b\s*(.*)$/i.exec(args)
+    if (model !== null) return chooseModel($, (model[1] ?? '').trim().toLowerCase())
     const show = /^show\s+(.+)$/i.exec(args)
     if (show !== null) here.chosen = (show[1] ?? '').trim()
     here.board = await readBoard($, here.folder, here.chosen)
-    // /dispatch reads git and the executors' context again too.
+    // /dispatch reads git, the executors' context and whether hand-off is there again too.
     await checkContext($).catch(() => undefined)
+    await publishMarks($).catch(() => undefined)
+    if (here.isManager) await findHandoff($).catch(() => undefined)
+    await checkSetupWatch($).catch(() => undefined)
+    await checkPlaces($).catch(() => undefined)
     await checkGit($, true).catch(() => undefined)
     // The task named opens its card; a name that matches no task opens none.
     if (show !== null && here.board.chosen?.toLowerCase() === here.chosen?.toLowerCase()) here.expanded = here.board.chosen
@@ -724,6 +1170,9 @@ export const register: Register = on => {
   // Observe only: a subagent's model response says how full its context is. The stream and its result pass unchanged.
   on('turn.step', async function* ($, e, next) {
     const result = yield* next(e)
+    // The model each loop runs on: an executor's fill is measured against its own model's window.
+    if (here.isManager && e.agentId === undefined) here.mainModel = e.model
+    if (here.isManager && e.agentId !== undefined) here.agentModels.set(e.agentId, e.model)
     if (here.isManager && e.agentId !== undefined && result?.usage) {
       here.agentTokens.set(e.agentId, contextTokensOf(result.usage))
       // It answers again (resumed): its number is live once more.
@@ -731,6 +1180,15 @@ export const register: Register = on => {
     }
 
     return result
+  })
+
+  // An executor whose context reached its repo's auto hand-off fill reads a note after its next tool result: once per crossing, never for any other agent or the main loop.
+  on('tool.call', async ($, e, next) => {
+    const done = await next(e)
+    if (!here.isManager || e.agentId === undefined || done.deny !== undefined) return done
+    const note = await autoNoteFor($, e.agentId).catch(() => undefined)
+
+    return note === undefined ? done : { ...done, context: [...(done.context ?? []), note] }
   })
 
   // Observe only: a subagent's turn ended (an executor reported); its last fill is kept in its task folder.
@@ -746,6 +1204,14 @@ export const register: Register = on => {
     if (e.id === PANE && e.origin.kind === 'person' && here.folder === undefined) await $.store.set(DISMISSED, true).catch(() => undefined)
     // Closed while moving an assigned manager: the folder stays, and the pane shows the tasks again.
     if (e.id === PANE && here.folder !== undefined) here.isChoosing = false
+    // Hand-off's setup popup closed: saved (its file is written before it closes) or cancelled; look once now.
+    if (e.id === HANDOFF_SETUP_PANE && here.setupWatch !== undefined) {
+      const closed = await next(e)
+      here.setupWatch.until = 0
+      await checkSetupWatch($).catch(() => undefined)
+
+      return closed
+    }
 
     return next(e)
   })
@@ -823,7 +1289,9 @@ export const register: Register = on => {
        * from its last report (no live executor, or one that reported and waits): dim.
        */
       const ctxCells = 9
-      const idCells = Math.max(8, innerCells - lightCells - ctxCells - chevronCells - 2 * keyCells)
+      /** The hand-off key after the chevron, before ✓ and ↑ (' 🤝 ', the emoji two cells wide): on every card while hand-off is on, none while off. */
+      const handoffCells = isHandoffOn() ? 4 : 0
+      const idCells = Math.max(8, innerCells - lightCells - ctxCells - chevronCells - 2 * keyCells - handoffCells)
       const ctxText = (id: string) => {
         const live = here.ctx[id]
         const kept = here.board.lastCtx[id]
@@ -876,6 +1344,24 @@ export const register: Register = on => {
                 $.ui.invalidate('ui.render')
                 void refresh($).catch(() => undefined)
               }
+              /**
+               * The task's name, in the manager: puts "[<id>] " in front of the
+               * draft (in place of another task's prefix; the rest kept), the
+               * caret at the end, so the person writes a message for that task.
+               */
+              const address = (): void => {
+                void (async () => {
+                  const box = await $.prompt.read().catch(() => undefined)
+                  const rest = (box?.text ?? '').replace(PREFIX, '')
+                  await $.prompt.fill({ text: `${taskPrefix(one.id)}${rest}` })
+                })().catch(() => undefined)
+              }
+              const light = <Text color={look.color}>{'● '}</Text>
+              const name = (
+                <Text color={look.kind === 'done' ? MUTED : undefined} weight="bold">
+                  {fit(one.id, idCells).padEnd(idCells)}
+                </Text>
+              )
               const repo = here.board.repos[one.id]
               const state = repo === undefined ? undefined : here.git.get(repo)?.state
               /**
@@ -917,23 +1403,84 @@ export const register: Register = on => {
                 )
               }
 
+              /**
+               * The hand-off key. Pressable where the task has an executor (one
+               * recorded in its brief, or one live), done tasks too: it puts
+               * "Hand off <id>" in the prompt for the person to send. Else a
+               * blank of its size, as an emoji cannot be drawn dim.
+               */
+              const handoffKey = () => {
+                if (!isHandoffOn()) return null
+                const hasExecutor = here.board.executors[one.id] !== undefined || here.ctx[one.id] !== undefined || here.live.has(one.id)
+                if (!hasExecutor) return <Text>{' '.repeat(handoffCells)}</Text>
+
+                return (
+                  <Button key={`handoff-${one.id}`} plain label={handoffText(one.id)} onPress={() => void pressHandoff($, one.id, here.board.repos[one.id]).catch(() => undefined)}>
+                    <Text>{` ${HANDOFF_GLYPH} `}</Text>
+                  </Button>
+                )
+              }
+
               return (
                 // Every card is framed in its status color, open or closed; closed, it is the same three rows as every other.
                 <Box key={`card-${one.id}`} borderStyle="round" borderColor={look.color} flexDirection="column" paddingX={1}>
                   <Box flexDirection="row">
-                    <Button key={`task-${one.id}`} plain label={`${isOpen ? 'Close' : 'Open'} ${one.id} (${look.word})`} onPress={toggle}>
-                      <Text color={look.color}>{'● '}</Text>
-                      <Text color={look.kind === 'done' ? MUTED : undefined} weight="bold">
-                        {fit(one.id, idCells).padEnd(idCells)}
-                      </Text>
-                      {ctxText(one.id)}
+                    {/* The light and name: in the manager a key of its own that starts a message for the task; elsewhere plain. */}
+                    {here.isManager ? (
+                      <Button key={`name-${one.id}`} plain label={`Write to ${one.id} (${look.word})`} onPress={address}>
+                        {light}
+                        {name}
+                      </Button>
+                    ) : (
+                      <Box flexDirection="row">
+                        {light}
+                        {name}
+                      </Box>
+                    )}
+                    {ctxText(one.id)}
+                    {/* The chevron alone opens and closes the card. */}
+                    <Button key={`task-${one.id}`} plain label={`${isOpen ? 'Close' : 'Open'} ${one.id}`} onPress={toggle}>
                       <Text color={isOpen ? look.color : MUTED} weight="bold">
                         {isOpen ? ' ▴ ' : ' ▾ '}
                       </Text>
                     </Button>
+                    {handoffKey()}
                     {gitKey('commit')}
                     {gitKey('push')}
                   </Box>
+                  {/*
+                    The HAND-OFF box, first in the open card, while hand-off is on and the
+                    task names a repo: the repo's settings and ≡ CHANGE, or "not set up
+                    yet" and ≡ SET UP. Either key opens the hand-off mod's setup for the repo.
+                  */}
+                  {isOpen && isHandoffOn() && repo !== undefined && (() => {
+                    const parts = settingsPartsOf(here.places, repo)
+
+                    return (
+                      <Box key={`handoff-box-${one.id}`} borderStyle="round" borderColor={CALM} flexDirection="column" paddingX={1} marginTop={1}>
+                        {chip('HAND-OFF', CALM)}
+                        {parts === undefined ? (
+                          <Text color={AMBER}>not set up yet</Text>
+                        ) : (
+                          <>
+                            <Text color={MUTED} wrap="truncate-middle">
+                              {`notes ${parts.folder}`}
+                            </Text>
+                            <Text color={MUTED} wrap="wrap">
+                              {`${parts.steps} · ${parts.commits} · ${parts.auto === undefined ? 'auto off' : `auto ${parts.auto}%`}`}
+                            </Text>
+                          </>
+                        )}
+                        {keyButton(
+                          `handoff-setup-${one.id}`,
+                          `${parts === undefined ? 'Set up' : 'Change'} hand-off settings for ${repo}`,
+                          parts === undefined ? HANDOFF_SET_UP : HANDOFF_CHANGE,
+                          parts === undefined ? AMBER : CALM,
+                          () => void changeHandoffSettings($, one.id, repo).catch(() => undefined),
+                        )}
+                      </Box>
+                    )
+                  })()}
                   {isOpen && one.where !== '' && one.where !== '-' && (
                     <Text color={MUTED} wrap="truncate-middle">
                       {one.where}
@@ -1095,8 +1642,32 @@ export const register: Register = on => {
       $.ui.invalidate('ui.render')
     }
 
+    // Hand-off found and not asked yet: one card above the keys asks whether to use it here.
+    const isAsking = here.hasHandoff && here.handoffChoice === undefined
+    const askHandoff = isAsking && (
+      <Box flexDirection="column" marginBottom={1}>
+        <Box borderStyle="round" borderColor={CALM} flexDirection="column" paddingX={1}>
+          <Box flexDirection="row" justifyContent="space-between">
+            {chip('Hand-off found', CALM)}
+            <Text>{HANDOFF_GLYPH}</Text>
+          </Box>
+          <Box marginTop={1}>
+            <Text wrap="wrap">{`The hand-off mod is installed. Use it from DISPATCH? A ${HANDOFF_GLYPH} key on each task card asks its executor to write a hand-off note; the next executor goes on from it.`}</Text>
+          </Box>
+        </Box>
+        <Box flexDirection="row" columnGap={1}>
+          {keyButton('handoff-yes', 'Use hand-off', HANDOFF_YES, GREEN, () => void chooseHandoff($, 'on'))}
+          {keyButton('handoff-no', 'Not now', HANDOFF_NO, MUTED, () => void chooseHandoff($, 'off'))}
+        </Box>
+        <Box paddingLeft={1}>
+          <Text color={MUTED}>Change later: /dispatch handoff on|off</Text>
+        </Box>
+      </Box>
+    )
+
     return (
       <Box flexDirection="column">
+        {askHandoff}
         <Box flexDirection="row" columnGap={1}>
           {keyButton('new-task', 'New task', NEW_TASK, GREEN, newTask)}
           {keyButton('setup', 'Manager folder', SETUP, CALM, setup)}
