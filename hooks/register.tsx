@@ -382,6 +382,163 @@ async function publishMarks($: EngineInterface): Promise<void> {
   if (isSet) here.marks = text
 }
 
+// ---- reference numbers ---------------------------------------------------------
+//
+// In the manager session, each message of the person's and each message the
+// manager sends an executor gets the next number. The mod counts (in $.store,
+// so the count outlives sessions), the model only reads: a hidden context line
+// beside the person's message, and one with the result of each message to an
+// executor (which starts with "[#<n>] " the manager wrote). The number comes
+// back on the executor's own STATUS line: in this build no hook attaches text
+// beside a hand-back or a task notification (they reach the model as queued
+// deliveries, without a prompt.submit whose context is attached). Each number
+// gets a line in the manager folder's refs.md, and each report a "from" line
+// when the executor's turn ends.
+
+/** The $.store keys: the last number given, and the last number sent to each task (by its id in lower case). */
+const REF_COUNTER = 'ref-counter'
+const REF_SENT = 'ref-sent'
+const REFS_FILE = 'refs.md'
+const REFS_HEAD = '# Reference numbers\n\nOne line per number, written by the dispatch mod: number, date and time, who, first words.\n\n'
+/** A number already in front of a message to an executor. */
+const SENT_REF = /^\[#\d+\]\s*/
+const REF_WORDS = 40
+
+// One at a time: the count and the file are read, then written.
+let refTurn: Promise<unknown> = Promise.resolve()
+function inRefTurn<T>(work: () => Promise<T>): Promise<T> {
+  const run = refTurn.then(work)
+  refTurn = run.catch(() => undefined)
+
+  return run
+}
+
+const two = (value: number): string => String(value).padStart(2, '0')
+/** "2026-01-31 09:05", local time. */
+export function stampOf(at: Date): string {
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`
+}
+
+/** One line of refs.md: "- #41 · 2026-01-31 09:05 · person · first words". */
+export function refLineOf(number: number, at: Date, who: string, text: string): string {
+  const words = text.replace(SENT_REF, '').replace(/\s+/g, ' ').trim()
+
+  return `- #${number} · ${stampOf(at)} · ${who} · ${words.length > REF_WORDS ? `${words.slice(0, REF_WORDS)}…` : words}`
+}
+
+async function writeRefLine($: EngineInterface, line: string): Promise<void> {
+  if (here.folder === undefined) return
+  const path = join(here.folder, REFS_FILE)
+  const before = (await readText($, path)) ?? REFS_HEAD
+  await $.fs.write(path, `${before}${before.endsWith('\n') ? '' : '\n'}${line}\n`)
+}
+
+/** Gives the next number, and writes its line (`who`, the message's first words). */
+function nextRef($: EngineInterface, who: string, text: string): Promise<number> {
+  return inRefTurn(async () => {
+    const last = Number(await $.store.get(REF_COUNTER).catch(() => 0))
+    const number = (Number.isFinite(last) && last > 0 ? Math.floor(last) : 0) + 1
+    await $.store.set(REF_COUNTER, number)
+    await writeRefLine($, refLineOf(number, new Date(), who, text)).catch(() => undefined)
+
+    return number
+  })
+}
+
+async function sentRefs($: EngineInterface): Promise<Record<string, number>> {
+  const value = await $.store.get(REF_SENT).catch(() => undefined)
+
+  return typeof value === 'object' && value !== null ? (value as Record<string, number>) : {}
+}
+
+/** Keeps the number last sent to a task, for its report. */
+function keepSent($: EngineInterface, task: string, number: number): Promise<void> {
+  return inRefTurn(async () => {
+    await $.store.set(REF_SENT, { ...(await sentRefs($)), [task.toLowerCase()]: number })
+  })
+}
+
+/** The number the manager wrote in front of a message to an executor. */
+const SENT_REF_NUMBER = /^\s*\[#(\d+)\]/
+/** The $.store key: executors' agent ids to their tasks, as the Agent results gave them. */
+const REF_AGENTS = 'ref-agents'
+
+/** The highest number given or seen so far. */
+async function countOf($: EngineInterface): Promise<number> {
+  const last = Number(await $.store.get(REF_COUNTER).catch(() => 0))
+
+  return Number.isFinite(last) && last > 0 ? Math.floor(last) : 0
+}
+
+/** A number the manager used: the count goes up to it (never down), and it gets its line. */
+function seeRef($: EngineInterface, number: number, who: string, text: string): Promise<void> {
+  return inRefTurn(async () => {
+    if (number > (await countOf($))) await $.store.set(REF_COUNTER, number)
+    await writeRefLine($, refLineOf(number, new Date(), who, text)).catch(() => undefined)
+  })
+}
+
+/** What the manager reads about the numbers for its messages to executors. */
+export function sendNote(first: number, isTurn: boolean): string {
+  return isTurn
+    ? `A message you send an executor (the Agent prompt, or SendMessage's message) starts with "[#<n>] ", written by you: #${first} for the first in this turn, then one more for each next one; after each, the mod names the next number.`
+    : `The next message you send an executor starts with "[#${first}] ", then one more for each next one.`
+}
+
+/** The number on a report's STATUS line ("STATUS: DONE #12"), if it carries one. */
+export function reportNumberOf(answer: string): number | undefined {
+  const number = /^\s*STATUS:\s*[A-Z_]+[^\n]*?#(\d+)/m.exec(answer)?.[1]
+
+  return number === undefined ? undefined : Number(number)
+}
+
+async function keepAgent($: EngineInterface, agentId: string, task: string): Promise<void> {
+  await inRefTurn(async () => {
+    const value = await $.store.get(REF_AGENTS).catch(() => undefined)
+    const known = typeof value === 'object' && value !== null ? (value as Record<string, string>) : {}
+    await $.store.set(REF_AGENTS, { ...known, [agentId]: task })
+  })
+}
+
+/** The task an agent id works on: as an Agent result named it, else as the briefs and live executors say. */
+async function agentTaskOf($: EngineInterface, agentId: string, live: readonly { id: string; name?: string; type: string }[]): Promise<string | undefined> {
+  const value = await $.store.get(REF_AGENTS).catch(() => undefined)
+  const kept = typeof value === 'object' && value !== null ? (value as Record<string, string>)[agentId] : undefined
+  if (kept !== undefined) return kept
+  const marks = marksOf(here.board, live)
+  const key = marks.agents[agentId]
+
+  return key === undefined ? undefined : marks.tasks[key]?.id
+}
+
+/** The task an executor message goes to: an Agent call starting an executor, or a SendMessage to a task's name or an executor's agent id. */
+export function refTaskOf(board: Board, live: readonly { id: string; name?: string; type: string }[], call: Record<string, unknown>): string | undefined {
+  const byName = (name: unknown): string | undefined => (typeof name === 'string' ? board.tasks.find(task => task.id.toLowerCase() === name.trim().toLowerCase())?.id : undefined)
+  if (call.tool === 'Agent') {
+    if (call.subagent_type !== 'dispatch:executor') return undefined
+    const folder = typeof call.prompt === 'string' ? /tasks[\\/]+([^\\/\s"'`]+)/.exec(call.prompt)?.[1] : undefined
+
+    return byName(call.name) ?? byName(folder) ?? (typeof call.name === 'string' && call.name.trim() !== '' ? call.name.trim() : undefined)
+  }
+  if (call.tool !== 'SendMessage' || typeof call.to !== 'string') return undefined
+  const to = call.to.trim()
+  const marks = marksOf(board, live)
+  const byAgent = marks.agents[to]
+
+  return byName(to) ?? (byAgent === undefined ? undefined : marks.tasks[byAgent]?.id)
+}
+
+/** An executor's turn ended with a report: refs.md gets "from <task>" with the number on its STATUS line, else the number last sent to the task. */
+async function noteReport($: EngineInterface, agentId: string, answer: string): Promise<void> {
+  const live = await $.agent.list().catch(() => [])
+  const status = /^\s*STATUS:\s*([A-Z_]+)/m.exec(answer)?.[1]
+  const task = status === undefined ? undefined : await agentTaskOf($, agentId, live)
+  if (task === undefined) return
+  const number = reportNumberOf(answer) ?? (await sentRefs($))[task.toLowerCase()]
+  if (number === undefined) return
+  await inRefTurn(() => writeRefLine($, refLineOf(number, new Date(), `from ${task}`, `report ${status}`)))
+}
+
 /** The list's order: what needs the person first, what is done last. */
 const RANK = { needs: 0, blocked: 1, running: 2, done: 3 } as const
 const rankOf = (task: Task): number => RANK[lookOf(task).kind]
@@ -857,7 +1014,11 @@ function managerRules(folder: string, model: ExecutorModel): string {
     '- Starts, resumes and stops executors; relays their questions to the person and the answers back.',
     '- Reports to the person when a task is done, when an executor needs them, or when something failed; nothing else unless asked.',
     '- Does not do task work itself, and does admin work itself (see Admin work and task work).',
-    '- In a reply, every part about a task starts with its own tag line, "── [<id>] ──", one tag per task per part; text before any tag line is about no task. (A transcript mod colours each part by its task.)',
+    '- In a reply, every part about a task starts with its own tag line, "── [<id>] #<n> ──", one tag per task per part, <n> the reference number (see Reference numbers); text about no task starts with "── #<n> ──". No number given: the tag line without one ("── [<id>] ──"). (A transcript mod colours each part by its task; a click on a tag line puts "[<id>][<n>] " in front of the person\'s prompt.)',
+    '',
+    '## Reference numbers',
+    `- The dispatch mod numbers each message of the person's and each message you send an executor; you never count, you copy the numbers it names. Beside the person's message you read "Reference number of this exchange: #<n>", and which numbers your messages to executors take in this turn. Every message you send an executor (the Agent prompt that starts one, SendMessage's message) starts with "[#<n>] " that you write, the number the mod named: the first one, then one more for each next one; after each, the tool result names the next number. The mod never changes what you send; a message that already starts with "[#<n>]" stays as it is. An executor's report carries its number on its own STATUS line ("STATUS: DONE #<n>"); nothing else marks it, so read it there (a report without one answers the last message you sent that task). A number names a message, not an order: a report may carry a smaller number than the conversation is at.`,
+    `- A message that starts with "[<id>][<n>]" (or "[<n>]") is about what was numbered <n>. Find it in the conversation; where its text is no longer there, look <n> up in ${join(folder, 'refs.md')} (one line per number: date and time, who, first words; kept by the mod) and in the task's progress.md. Then go on as for a message for that task.`,
     '',
     '## Admin work and task work',
     "- Task work needs the task's repo or the task's context: reading or changing code, running checks, anything whose answer is in the repo. The task's executor does it.",
@@ -890,7 +1051,7 @@ function managerRules(folder: string, model: ExecutorModel): string {
     'The person sends "Commit <id>" or "Push <id>" (the ✓ and ↑ keys on a done task\'s card fill them in). Send it to that task\'s executor with SendMessage (if it is gone: resume it by its recorded id, else start one on the folder, as above). The executor prepares and returns NEEDS_INPUT with a summary: relay it, short. Only when the person answers yes to that summary, tell the executor to go on. Never let a commit or a push happen without that yes.',
     '',
     '## A message for a task',
-    "A message that starts with \"[<id>]\" (pressing a task's name on its card puts that in front of the prompt) is for that task. Admin work (see Admin work and task work) you answer yourself, and note it in the task's progress.md where it changes something. Task work: send the rest to its executor with SendMessage (if it is gone: resume it by its recorded id; if that fails, start a new one on the folder with the message, and record its id as in step 5). Update the row (status, waiting on, updated). An id that names no task: ask the person which task they mean.",
+    "A message that starts with \"[<id>]\" or \"[<id>][<n>]\" (pressing a task's name on its card, or a tag line in the conversation, puts that in front of the prompt) is for that task. Admin work (see Admin work and task work) you answer yourself, and note it in the task's progress.md where it changes something. Task work: send the rest to its executor with SendMessage (if it is gone: resume it by its recorded id; if that fails, start a new one on the folder with the message, and record its id as in step 5). Update the row (status, waiting on, updated). An id that names no task: ask the person which task they mean.",
     '',
     '## Hand off',
     `The person sends "Hand off <id>" (the ${HANDOFF_GLYPH} key on a task's card fills it in). Send it to that task's executor with SendMessage (if it is gone: resume it by its recorded id; if that fails, there is nothing to hand off: say so). It writes a hand-off note as the hand-off mod would for the task's repo (in the notes folder of the repo's hand-off settings; without a repo or settings, in ${join(folder, 'tasks', '<id>', 'hand-off')}) and returns STATUS: HANDED_OFF with the note's full path. Then start a new executor on the same folder (its prompt: the folder's full path and "continue from the hand-off note <that path>"), record its id as in step 5, keep the row's status, and tell the person in one line. Where the task waits for the person's answer, start the new executor when the answer comes, with the answer. An executor may also return HANDED_OFF unasked (auto hand-off: its context reached the fill set in the repo's hand-off settings): go on the same way, from "Then start a new executor".`,
@@ -937,6 +1098,7 @@ function executorPrompt(folder: string): string {
     '',
     '## Your report (your final message)',
     'STATUS: DONE | NEEDS_INPUT | BLOCKED (or HANDED_OFF, after a hand-off)',
+    'A message from the manager may start with "[#<n>]": its reference number (the manager writes it, as the dispatch mod numbers it). End your report\'s first line with the number of the message you answer: "STATUS: DONE #<n>".',
     'Summary: 2-5 lines: what you did, what works, what is tested.',
     'Questions: only for NEEDS_INPUT or BLOCKED, numbered, each answerable in a line.',
     'Write the same questions under "## Questions" in progress.md before you return.',
@@ -1182,19 +1344,77 @@ export const register: Register = on => {
     return result
   })
 
+  // Reference numbers, in the manager session: the person's message gets the
+  // next number as a hidden context line, with the numbers to use for messages
+  // to executors. Only the person's own Enter: a hand-back or a task
+  // notification reaches the model as a queued delivery, and no context this
+  // hook attached to one was ever seen there (the executor's STATUS line
+  // carries the number instead). Any failure lets the prompt through as it was.
+  on('prompt.submit', async ($, e, next) => {
+    if (!here.isManager || e.command !== undefined) return next(e)
+    const note = await (async (): Promise<string | undefined> => {
+      if (e.origin.kind !== 'composer' || e.isMeta === true) return undefined
+      const number = await nextRef($, 'person', e.text)
+
+      return [
+        `Reference number of this exchange: #${number} (from the dispatch mod). Write it in this reply's tag lines: "── [<id>] #${number} ──", and "── #${number} ──" for text about no task.`,
+        sendNote(number + 1, true),
+      ].join(' ')
+    })().catch(() => undefined)
+
+    return next(note === undefined ? e : { ...e, context: [...(e.context ?? []), note] })
+  })
+
+  // Observe only (the call's input is never changed, so auto mode's review
+  // stands): a message the manager sends an executor (Agent starting one,
+  // SendMessage to one) carries "[#<n>] " the manager wrote; the mod keeps
+  // which number went to which task, writes refs.md, and tells the manager
+  // the next number with the result.
   // An executor whose context reached its repo's auto hand-off fill reads a note after its next tool result: once per crossing, never for any other agent or the main loop.
   on('tool.call', async ($, e, next) => {
+    if (here.isManager && e.agentId !== undefined) {
+      const done = await next(e)
+      if (done.deny !== undefined) return done
+      const note = await autoNoteFor($, e.agentId).catch(() => undefined)
+
+      return note === undefined ? done : { ...done, context: [...(done.context ?? []), note] }
+    }
+    if (!here.isManager || e.agentId !== undefined || (e.tool !== 'Agent' && e.tool !== 'SendMessage')) return next(e)
+    const call = e as unknown as Record<string, unknown>
+    const seen = await (async () => {
+      const text = call[e.tool === 'Agent' ? 'prompt' : 'message']
+      if (typeof text !== 'string') return undefined
+      const live = await $.agent.list().catch(() => [])
+      const task = refTaskOf(here.board, live, call) ?? (e.tool === 'SendMessage' && typeof call.to === 'string' ? await agentTaskOf($, call.to.trim(), live) : undefined)
+      if (task === undefined) return undefined
+      const number = SENT_REF_NUMBER.exec(text)?.[1]
+      if (number === undefined) return { task, number: undefined }
+      await seeRef($, Number(number), `to ${task}`, text)
+      await keepSent($, task, Number(number))
+
+      return { task, number: Number(number) }
+    })().catch(() => undefined)
     const done = await next(e)
-    if (!here.isManager || e.agentId === undefined || done.deny !== undefined) return done
-    const note = await autoNoteFor($, e.agentId).catch(() => undefined)
+    if (seen === undefined || done.deny !== undefined) return done
+    const note = await (async () => {
+      // An executor just started: its agent id, from the result, belongs to the task.
+      if (e.tool === 'Agent') {
+        const agentId = /agentId["']?\s*[:=]\s*["']?([A-Za-z0-9_-]+)/.exec(JSON.stringify(done.result ?? ''))?.[1]
+        if (agentId !== undefined) await keepAgent($, agentId, seen.task)
+      }
+      const following = sendNote((await countOf($)) + 1, false)
+
+      return seen.number === undefined ? `This message to ${seen.task} carried no "[#<n>]". ${following}` : following
+    })().catch(() => undefined)
 
     return note === undefined ? done : { ...done, context: [...(done.context ?? []), note] }
   })
 
-  // Observe only: a subagent's turn ended (an executor reported); its last fill is kept in its task folder.
+  // Observe only: a subagent's turn ended (an executor reported); its last fill is kept in its task folder, and its report gets a "from" line in refs.md.
   on('turn.complete', async ($, e, next) => {
     const done = await next(e)
     if (here.isManager && e.agentId !== undefined) await keepLastCtx($, e.agentId).catch(() => undefined)
+    if (here.isManager && e.agentId !== undefined) await noteReport($, e.agentId, e.answer).catch(() => undefined)
 
     return done
   })
@@ -1291,7 +1511,9 @@ export const register: Register = on => {
       const ctxCells = 9
       /** The hand-off key after the chevron, before ✓ and ↑ (' 🤝 ', the emoji two cells wide): on every card while hand-off is on, none while off. */
       const handoffCells = isHandoffOn() ? 4 : 0
-      const idCells = Math.max(8, innerCells - lightCells - ctxCells - chevronCells - 2 * keyCells - handoffCells)
+      /** The task's edge colour as a small square in front of its name ('■ '): the colour its parts get in the conversation. */
+      const swatchCells = 2
+      const idCells = Math.max(8, innerCells - lightCells - swatchCells - ctxCells - chevronCells - 2 * keyCells - handoffCells)
       const ctxText = (id: string) => {
         const live = here.ctx[id]
         const kept = here.board.lastCtx[id]
@@ -1356,7 +1578,12 @@ export const register: Register = on => {
                   await $.prompt.fill({ text: `${taskPrefix(one.id)}${rest}` })
                 })().catch(() => undefined)
               }
-              const light = <Text color={look.color}>{'● '}</Text>
+              const light = (
+                <Text>
+                  <Text color={look.color}>{'● '}</Text>
+                  <Text color={edgeColourOf(one.id)}>{'■ '}</Text>
+                </Text>
+              )
               const name = (
                 <Text color={look.kind === 'done' ? MUTED : undefined} weight="bold">
                   {fit(one.id, idCells).padEnd(idCells)}

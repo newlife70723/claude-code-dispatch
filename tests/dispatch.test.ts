@@ -26,6 +26,15 @@ const PROGRESS = ['# Progress: CA-graphmail', '', '## Now', 'Waiting for the tim
 
 type Files = Map<string, string>
 
+/** A task's edge colour as the mod works it out (from the id alone). */
+function edgeColourOf(id: string): string {
+  const colours = ['#7aa2f7', '#bb9af7', '#2ac3de', '#f7768e', '#73daca', '#e6a0c4']
+  let hash = 2166136261
+  for (const char of id.toLowerCase()) hash = Math.imul(hash ^ (char.codePointAt(0) ?? 0), 16777619) >>> 0
+
+  return colours[hash % colours.length] ?? ''
+}
+
 
 /** The engine beneath the mod: a file system in memory, a home folder, a session root. */
 function engine(
@@ -741,9 +750,12 @@ test('hand-off found: the pane asks once; YES puts 🤝 before ✓ and ↑, pres
   const keys = (await pane.findAll({ type: 'Button' })).map(one => one.key ?? '').filter(key => key.startsWith('handoff-'))
   expect(keys).toEqual(['handoff-CA-graphmail', 'handoff-IUW-2011-secrets', 'handoff-hand-off-repos'])
   expect(texts.filter(text => text === '    ').length).toBe(0)
-  // Every card's name column is the same width, the 🤝 slot taken off it: 40 inside - 2 light - 9 ctx - 3 chevron - 6 keys - 4 hand-off.
-  const names = (await pane.findAll({ type: 'Text' })).filter(one => one.props.weight === 'bold' && /^(CA-graphmail|IUW-2011-secrets|hand-off-repos)/.test(one.text ?? ''))
-  expect(names.map(one => (one.text ?? '').length)).toEqual([16, 16, 16])
+  // Every card's name column is the same width, the 🤝 slot taken off it: 40 inside - 2 light - 2 colour square - 9 ctx - 3 chevron - 6 keys - 4 hand-off.
+  const names = (await pane.findAll({ type: 'Text' })).filter(one => one.props.weight === 'bold' && /^(CA-graphmail|IUW-2011-secr|hand-off-repo)/.test(one.text ?? ''))
+  expect(names.map(one => (one.text ?? '').length)).toEqual([14, 14, 14])
+  // In front of each name, a square in the task's edge colour (the colour its parts get in the conversation).
+  const squares = (await pane.findAll({ type: 'Text' })).filter(one => one.text === '■ ').map(one => String(one.props.color))
+  expect(squares).toEqual([edgeColourOf('CA-graphmail'), edgeColourOf('IUW-2011-secrets'), edgeColourOf('hand-off-repos')])
   await pane.press({ key: 'handoff-CA-graphmail' })
   await pane.press({ key: 'handoff-hand-off-repos' })
   await settled()
@@ -1168,7 +1180,7 @@ test('the manager gives each task a fixed edge colour and its status light in $.
   // Every executor id the briefs name, and a live executor by its name; the words around them are not ids.
   expect(kept?.agents).toEqual({ a3new: 'ca-graphmail', a2old: 'ca-graphmail', a1first: 'ca-graphmail', a999: 'hand-off-repos', b1: 'iuw-2011-secrets' })
   // The rules ask for one tag line per task part.
-  expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('every part about a task starts with its own tag line, "── [<id>] ──"')
+  expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('every part about a task starts with its own tag line, "── [<id>] #<n> ──"')
 
   // A status change repaints the light, not the edge.
   const before = kept?.tasks['ca-graphmail']?.colour
@@ -1193,6 +1205,115 @@ test('a session outside the manager folder keeps no marks', async ($, on) => {
   await $.session.start({ cwd: 'C:\\elsewhere', surface: 'terminal', isInteractive: true })
   await settled()
   expect(writes).toEqual([])
+})
+
+/** A session that submits prompts and runs tools: what reached the bottom of each, kept. */
+function refEngine(on: Parameters<TestBody>[1], root: string, store: Map<string, unknown>, files: Files) {
+  const prompts: { text: string; context: readonly string[] }[] = []
+  const calls: Record<string, unknown>[] = []
+  engine(on, files, root, [], store)
+  on('agent.list', () => ({ value: [{ id: 'b1', name: 'IUW-2011-secrets', type: 'dispatch:executor', status: 'running' as const, description: 'IUW' }] }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not a repo', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('state.set', () => ({ value: { isSet: true as const, version: 1 } }))
+  on('prompt.submit', (_, e) => {
+    prompts.push({ text: e.text, context: e.context ?? [] })
+
+    return { text: e.text, context: e.context ?? [] }
+  })
+  on('tool.call', (_, e) => {
+    calls.push(e as unknown as Record<string, unknown>)
+
+    // An Agent call answers with the new agent's id, as the Agent tool does.
+    return { result: e.tool === 'Agent' ? { status: 'async_launched', agentId: 'c7new' } : {} }
+  })
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+
+  return { prompts, calls }
+}
+
+test('reference numbers: the person\'s message gets the next number and the numbers for this turn\'s dispatches; the manager writes them, the mod never changes a call; reports get no line beside them but a "from" line in refs.md; refs.md keeps a line each', async ($, on) => {
+  const store = new Map<string, unknown>()
+  const files = handoffFiles()
+  const { prompts, calls } = refEngine(on, 'C:\\Mgr', store, files)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const notesOf = async (input: Record<string, unknown>): Promise<string> => ((await $.tool.call(input as never)).context ?? []).join('\n')
+
+  // The person's message: #1, beside it for the model; the text itself unchanged; dispatches in this turn start at #2.
+  await $.prompt.submit({ text: 'How is   CA-graphmail\ndoing these days, is it finished yet?', origin: { kind: 'composer' }, wait: false } as never)
+  expect(prompts.at(-1)?.text).toBe('How is   CA-graphmail\ndoing these days, is it finished yet?')
+  expect(prompts.at(-1)?.context.join('\n')).toContain('Reference number of this exchange: #1')
+  expect(prompts.at(-1)?.context.join('\n')).toContain('#2 for the first in this turn')
+
+  // The manager writes "[#2] " itself: the call goes through unchanged, and its result names the next number.
+  expect(await notesOf({ tool: 'SendMessage', to: 'ca-graphmail', message: '[#2] Rotate on Friday.' })).toContain('starts with "[#3] "')
+  expect(calls.at(-1)?.message).toBe('[#2] Rotate on Friday.')
+  // An executor started for a task with "[#3] ": unchanged; its agent id (from the result) is kept for its report.
+  expect(await notesOf({ tool: 'Agent', subagent_type: 'dispatch:executor', name: 'IUW-2011-secrets', description: 'IUW', prompt: '[#3] C:\\Mgr\\tasks\\IUW-2011-secrets' })).toContain('"[#4] "')
+  expect(calls.at(-1)?.prompt).toBe('[#3] C:\\Mgr\\tasks\\IUW-2011-secrets')
+  // A message to an executor without a number: still unchanged; the result says so and names the next one.
+  const missing = await notesOf({ tool: 'SendMessage', to: 'ca-graphmail', message: 'Also check the logs.' })
+  expect(calls.at(-1)?.message).toBe('Also check the logs.')
+  expect(missing).toContain('carried no "[#<n>]"')
+  expect(missing).toContain('"[#4] "')
+  // A message to someone else, or another agent: unchanged, nothing said.
+  expect(await notesOf({ tool: 'SendMessage', to: 'main', message: 'hello' })).toBe('')
+  expect(calls.at(-1)?.message).toBe('hello')
+  expect(await notesOf({ tool: 'Agent', subagent_type: 'Explore', description: 'look', prompt: 'look around' })).toBe('')
+
+  // A hand-back or a task notification gets no line beside it (in this build none reaches the model): the number comes back on the executor's STATUS line.
+  await $.prompt.submit({ text: '<agent-message from="c7new">STATUS: DONE #3</agent-message>', origin: { kind: 'peer' }, isMeta: true, wait: false } as never)
+  expect(prompts.at(-1)?.context).toEqual([])
+  await $.prompt.submit({ text: '<task-notification><task-id>adba238dda4236fd6</task-id><status>completed</status></task-notification>', origin: { kind: 'task-notification' }, wait: false } as never)
+  expect(prompts.at(-1)?.context).toEqual([])
+  // The executors' turns end with their reports: refs.md gets a "from" line each. IUW's (started above, its agent id from the Agent result) by its STATUS line's #3;
+  await $.turn.complete({ answer: 'STATUS: DONE #3\nSummary: done.', durationMs: 1, isAborted: false, turnId: 't', agentId: 'c7new', reason: 'answer' })
+  // CA-graphmail's (by the agent id in its brief) names no number: the one last sent there, #2.
+  await $.turn.complete({ answer: 'STATUS: NEEDS_INPUT\nQuestions: 1. Friday?', durationMs: 1, isAborted: false, turnId: 't', agentId: 'adba238dda4236fd6', reason: 'answer' })
+  // A turn that ends without a STATUS line (not a report), or another agent's: nothing.
+  await $.turn.complete({ answer: 'thinking out loud', durationMs: 1, isAborted: false, turnId: 't', agentId: 'c7new', reason: 'answer' })
+  await $.turn.complete({ answer: 'STATUS: DONE #9', durationMs: 1, isAborted: false, turnId: 't', agentId: 'zz-stranger', reason: 'answer' })
+
+  const refs = files.get('C:\\Mgr\\refs.md') ?? ''
+  const lines = refs.split('\n').filter(line => line.startsWith('- #'))
+  expect(lines.map(line => line.replace(/ · \d{4}-\d\d-\d\d \d\d:\d\d · /, ' · ')).join('\n')).toBe(
+    [
+      '- #1 · person · How is CA-graphmail doing these days, is…',
+      '- #2 · to CA-graphmail · Rotate on Friday.',
+      '- #3 · to IUW-2011-secrets · C:\\Mgr\\tasks\\IUW-2011-secrets',
+      '- #3 · from IUW-2011-secrets · report DONE',
+      '- #2 · from CA-graphmail · report NEEDS_INPUT',
+    ].join('\n'),
+  )
+  expect(store.get('ref-counter')).toBe(3)
+
+  // The count outlives the session: the next one goes on at #4.
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.prompt.submit({ text: 'next', origin: { kind: 'composer' }, wait: false } as never)
+  expect(prompts.at(-1)?.context.join('\n')).toContain('Reference number of this exchange: #4')
+  // The rules say how the numbers are used; the executor writes the number back.
+  const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
+  expect(rules).toContain('## Reference numbers')
+  expect(rules).toContain('The mod never changes what you send')
+  expect(rules).toContain('C:\\Mgr\\refs.md')
+  expect(rules).toContain('"[<id>][<n>]"')
+  expect(rules).toContain('carries its number on its own STATUS line')
+  expect(rules).not.toContain('This report answers')
+})
+
+test('reference numbers: another session numbers nothing', async ($, on) => {
+  const store = new Map<string, unknown>()
+  const files = handoffFiles()
+  const { prompts, calls } = refEngine(on, 'C:\\elsewhere', store, files)
+  await $.session.start({ cwd: 'C:\\elsewhere', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.prompt.submit({ text: 'hi', origin: { kind: 'composer' }, wait: false } as never)
+  expect(prompts.at(-1)?.context).toEqual([])
+  await $.tool.call({ tool: 'SendMessage', to: 'ca-graphmail', message: 'x' } as never)
+  expect(calls.at(-1)?.message).toBe('x')
+  expect(store.has('ref-counter')).toBe(false)
+  expect(files.has('C:\\Mgr\\refs.md')).toBe(false)
 })
 
 /** The marks dispatch writes to $.state, in order (the engine's state store stands in here). */
