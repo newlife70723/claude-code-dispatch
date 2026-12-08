@@ -1213,6 +1213,38 @@ const SESSION_LINE = '- Session: '
 const REPORTS_FILE = 'reports.jsonl'
 /** The $.store key: how many lines of each task's reports.jsonl the manager has been given. */
 const DELIVERED = 'delivered-reports'
+/**
+ * The same count, kept beside reports.jsonl too: a store belongs to one copy
+ * of the mod (a new install starts with an empty one), the task folder does not.
+ */
+const GIVEN_FILE = 'reports-given.json'
+
+/**
+ * How many reports were given already, from the store's count and the task
+ * folder's. A count above the lines reports.jsonl holds is not trusted (the
+ * file was cut or replaced). Of the trusted counts the larger wins; with none
+ * trusted but some kept, the file was replaced: count from the lines it holds,
+ * so nothing old is given again; with none kept at all, nothing was given yet.
+ */
+export function givenCountOf(stored: number | undefined, kept: number | undefined, lines: number): number {
+  const counts = [stored, kept].filter((one): one is number => typeof one === 'number' && Number.isInteger(one) && one >= 0)
+  const trusted = counts.filter(one => one <= lines)
+  if (trusted.length > 0) return Math.max(...trusted)
+
+  return counts.length > 0 ? lines : 0
+}
+
+/** The count in a reports-given.json, or nothing. */
+export function givenFileCountOf(text: string | undefined): number | undefined {
+  if (text === undefined) return undefined
+  try {
+    const count = (JSON.parse(text) as { count?: unknown }).count
+
+    return typeof count === 'number' && Number.isInteger(count) && count >= 0 ? count : undefined
+  } catch {
+    return undefined
+  }
+}
 /** The executor's rules and permissions, written in the manager folder, read by each session at its start. */
 const EXECUTOR_RULES_FILE = ['.dispatch', 'executor.md'] as const
 const EXECUTOR_SETTINGS_FILE = ['.dispatch', 'executor-settings.json'] as const
@@ -1786,7 +1818,7 @@ async function newestNoteIn($: EngineInterface, folder: string): Promise<string 
 }
 
 /** The task folder's own files a snapshot carries anyway (brief.md, progress.md) or leaves out as the mod's runtime files. */
-const RUNTIME_FILES: Record<string, string> = { 'ctx.json': 'runtime', 'reports.jsonl': 'runtime', 'CLAUDE.md': 'written by the mod at each start' }
+const RUNTIME_FILES: Record<string, string> = { 'ctx.json': 'runtime', 'reports.jsonl': 'runtime', [GIVEN_FILE]: 'runtime', 'CLAUDE.md': 'written by the mod at each start' }
 /** A file bigger than this is left out of a snapshot. */
 const SNAPSHOT_FILE_MAX = 256 * 1024
 const BINARY_NAME = /\.(?:png|jpe?g|gif|bmp|ico|webp|pdf|zip|7z|gz|tgz|rar|exe|dll|so|dylib|bin|db|sqlite|pyc|class|jar|woff2?|ttf|otf|mp[34]|mov|avi|wav)$/i
@@ -1956,6 +1988,13 @@ export async function restoreSnapshot($: EngineInterface, path: string, isAnyway
   for (const file of one.files) {
     const target = join(dir, ...file.name.split('/'))
     await $.fs.write(target, file.name === 'brief.md' ? restoredBriefOf(file.text, path) : file.text)
+  }
+  // No bookmark comes along: this side starts its count of given reports afresh, from its own reports.jsonl.
+  const value = await $.store.get(DELIVERED).catch(() => undefined)
+  if (typeof value === 'object' && value !== null && one.id.toLowerCase() in (value as Record<string, number>)) {
+    const given = { ...(value as Record<string, number>) }
+    delete given[one.id.toLowerCase()]
+    await $.store.set(DELIVERED, given)
   }
   const tasksPath = join(here.folder, 'tasks.md')
   const tasks = (await readText($, tasksPath)) ?? ''
@@ -2221,23 +2260,29 @@ async function deliverReports($: EngineInterface): Promise<void> {
     const value = await $.store.get(DELIVERED).catch(() => undefined)
     const given = typeof value === 'object' && value !== null ? { ...(value as Record<string, number>) } : {}
     for (const task of here.board.tasks) {
-      const text = await readText($, join(taskFolderOf(task.id), REPORTS_FILE))
+      const folder = taskFolderOf(task.id)
+      const text = await readText($, join(folder, REPORTS_FILE))
       if (text === undefined) continue
       const reports = reportsOf(text)
       const key = task.id.toLowerCase()
-      const from = Math.min(given[key] ?? 0, reports.length)
-      for (const report of reports.slice(from)) {
-        await $.prompt.submit({ text: reportTextOf(task.id, report.answer) })
-        given[key] = (given[key] ?? 0) + 1
+      // The count is kept in two places (the store and the task folder); the larger trusted one wins and both get it back.
+      const givenPath = join(folder, GIVEN_FILE)
+      const kept = givenFileCountOf(await readText($, givenPath))
+      const stored = typeof given[key] === 'number' ? given[key] : undefined
+      let count = givenCountOf(stored, kept, reports.length)
+      const keep = async (): Promise<void> => {
+        given[key] = count
         await $.store.set(DELIVERED, given)
+        await $.fs.write(givenPath, `${JSON.stringify({ count })}\n`)
+      }
+      if (stored !== count || kept !== count) await keep()
+      for (const report of reports.slice(count)) {
+        await $.prompt.submit({ text: reportTextOf(task.id, report.answer) })
+        count += 1
+        await keep()
         const status = /^\s*STATUS:\s*([A-Z_]+)/m.exec(report.answer)?.[1]
         const number = status === undefined ? undefined : (reportNumberOf(report.answer) ?? (await sentRefs($))[key])
         if (status !== undefined && number !== undefined) await inRefTurn(() => writeRefLine($, refLineOf(number, new Date(), `from ${task.id}`, `report ${status}`)))
-      }
-      if (reports.length < (given[key] ?? 0)) {
-        // The file was cut or replaced: count from what it holds now.
-        given[key] = reports.length
-        await $.store.set(DELIVERED, given)
       }
     }
   } finally {
@@ -2315,6 +2360,7 @@ async function keepExecutorFiles($: EngineInterface, folder: string): Promise<vo
   // A manager pinned by DISPATCH_FOLDER passes it on, so its executors find the same folder.
   const pinned = await envFolder($)
   if (pinned !== undefined) env[FOLDER_ENV] = pinned
+  else delete env[FOLDER_ENV]
   const next = { ...settings, env }
   if (Object.keys(env).length === 0) delete (next as Record<string, unknown>).env
   const text = `${JSON.stringify(next, null, 2)}\n`

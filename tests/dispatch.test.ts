@@ -1687,8 +1687,11 @@ test('snapshot: an old task folder is packed with an exact repo line, its note, 
   files.set(`${old}\\progress.md`, progress)
   files.set(`${old}\\hand-off\\2026-12-08-1140-iuw-2008.md`, note)
   files.set('E:\\wt\\IUW-2008\\.git', 'gitdir: E:/repo/.git/worktrees/IUW-2008')
+  // The given-report count of the old side: no bookmark goes along, and restore clears it in the store.
+  files.set(`${old}\\reports-given.json`, '{"count":3}')
+  const store = new Map<string, unknown>([['delivered-reports', { 'iuw-2008': 3, 'ca-graphmail': 1 }]])
   const fills: string[] = []
-  sessionEngine(on, 'C:\\Mgr', files, { git: repo })
+  sessionEngine(on, 'C:\\Mgr', files, { git: repo, store })
   on('prompt.fill', (_, e) => {
     fills.push(e.text)
 
@@ -1712,6 +1715,7 @@ test('snapshot: an old task folder is packed with an exact repo line, its note, 
   const packed = files.get(path) ?? ''
   expect(packed).toContain('- Repo / worktree: E:\\wt\\IUW-2008\n- Branch: IUW-2008-Badge-Type-Colours-Settings-Key-CA\n')
   expect(packed).toContain(`- HEAD: ${HEAD}`)
+  expect(packed).not.toContain('"count":3')
   expect(packed).toContain(`## tasks.md row\n\n${row}`)
   expect(packed).toContain('- Push the branch now?')
   // The brief inside: the exact lines first, what they said before kept after them.
@@ -1764,6 +1768,8 @@ test('snapshot: an old task folder is packed with an exact repo line, its note, 
   expect(restored).not.toContain('- Executor:')
   expect(files.get('E:\\Tasks\\IUW-2008\\progress.md')).toBe(progress)
   expect(files.get('E:\\Tasks\\IUW-2008\\hand-off\\2026-12-08-1140-iuw-2008.md')).toBe(note)
+  expect(files.has('E:\\Tasks\\IUW-2008\\reports-given.json')).toBe(false)
+  expect(store.get('delivered-reports')).toEqual({ 'ca-graphmail': 1 })
   expect(files.get('C:\\Mgr\\tasks.md')).toMatch(/\| IUW-2008 \| running \| E:\\wt\\IUW-2008 \| Eric: push\? \| \d{4}-\d{2}-\d{2} \|\n/)
   expect(fills.at(-1)).toBe(`[IUW-2008] Restored from the snapshot ${path}: start its executor and continue from the hand-off note E:\\Tasks\\IUW-2008\\hand-off\\2026-12-08-1140-iuw-2008.md`)
   // Once more: the folder is there now.
@@ -1936,14 +1942,15 @@ test('with DISPATCH_FOLDER, manager ✎ says the folder is set by it and opens n
   await pane.unmount()
 })
 
-test('without DISPATCH_FOLDER, executors get no --plugin-dir and their settings no DISPATCH_FOLDER', async ($, on) => {
+test('without DISPATCH_FOLDER, executors get no --plugin-dir and their settings no DISPATCH_FOLDER (one left from a pinned run is taken out, the person\'s keys kept)', async ($, on) => {
   const files = sessionFiles()
+  files.set('C:\\Mgr\\.dispatch\\executor-settings.json', JSON.stringify({ permissions: { defaultMode: 'acceptEdits', allow: ['Read'] }, env: { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1', DISPATCH_FOLDER: 'C:\\Mgr' } }))
   const { runs } = sessionEngine(on, 'C:\\Mgr', files)
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
   await $.tool.call({ tool: 'mcp__dispatch__start_executor', task: 'CA-graphmail', message: '[#5] go' } as never)
   expect(runs.find(run => run.argv.includes('--bg'))?.argv).not.toContain('--plugin-dir')
-  expect(files.get('C:\\Mgr\\.dispatch\\executor-settings.json')).not.toContain('DISPATCH_FOLDER')
+  expect(JSON.parse(files.get('C:\\Mgr\\.dispatch\\executor-settings.json') ?? '{}')).toEqual({ permissions: { defaultMode: 'acceptEdits', allow: ['Read'] }, env: { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } })
   expect(files.has('C:\\Mgr\\.dispatch\\config.json')).toBe(false)
 })
 
@@ -2146,6 +2153,72 @@ test('the manager is given each new report of an executor session once, with its
   expect((await pane.findAll({ type: 'Text', text: /ctx 41%/ })).length).toBeGreaterThan(0)
   expect((await pane.findAll({ type: 'Text', text: /^session / })).map(one => one.text)).toEqual([])
   await pane.unmount()
+  // The count is kept beside reports.jsonl too.
+  expect(JSON.parse(files.get('C:\\Mgr\\tasks\\CA-graphmail\\reports-given.json') ?? '{}')).toEqual({ count: 2 })
+})
+
+test('the count of given reports is kept in the store and in the task folder; the larger trusted one wins and goes back to both; a count above the lines is not trusted', async ($, on) => {
+  const files = sessionFiles()
+  const reportsPath = 'C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl'
+  const givenPath = 'C:\\Mgr\\tasks\\CA-graphmail\\reports-given.json'
+  const row = (n: number): string => JSON.stringify({ at: '2026-12-08T01:00:00Z', session: CA_SESSION, answer: `STATUS: DONE #${n}\nSummary: ${n}.` })
+  const lines = (...numbers: number[]): string => numbers.map(n => `${row(n)}\n`).join('')
+  const store = new Map<string, unknown>()
+  const { prompts } = sessionEngine(on, 'C:\\Mgr', files, { store })
+  const given = (): string[] => prompts.filter(one => one.text.startsWith('[dispatch] Report from')).map(one => one.text.split('\n')[2] ?? '')
+  // A look as at a start (the reports are passed in as prompts of their own, outside a command).
+  const look = async (): Promise<void> => {
+    await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+    await settled()
+  }
+  const both = (): [unknown, unknown] => [(store.get('delivered-reports') as Record<string, number> | undefined)?.['ca-graphmail'], JSON.parse(files.get(givenPath) ?? '{}').count]
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // A new install: its store is empty, the task folder says 2 were given: none of them again.
+  files.set(reportsPath, lines(1, 2))
+  files.set(givenPath, '{"count":2}')
+  await look()
+  expect(given()).toEqual([])
+  expect(both()).toEqual([2, 2])
+
+  // The two differ: the larger wins (the store's 3 over the folder's 1), only the 4th is given, both get 4.
+  files.set(reportsPath, lines(1, 2, 3, 4))
+  store.set('delivered-reports', { 'ca-graphmail': 3 })
+  files.set(givenPath, '{"count":1}')
+  await look()
+  expect(given()).toEqual(['STATUS: DONE #4'])
+  expect(both()).toEqual([4, 4])
+
+  // Larger the other way round: the folder's 5 over the store's 4.
+  files.set(reportsPath, lines(1, 2, 3, 4, 5, 6))
+  files.set(givenPath, '{"count":5}')
+  await look()
+  expect(given()).toEqual(['STATUS: DONE #4', 'STATUS: DONE #6'])
+  expect(both()).toEqual([6, 6])
+
+  // A count above the lines is not trusted: the store's 9 with 3 lines; the folder's 2 is, so the 3rd is given.
+  files.set(reportsPath, lines(7, 8, 9))
+  store.set('delivered-reports', { 'ca-graphmail': 9 })
+  files.set(givenPath, '{"count":2}')
+  await look()
+  expect(given().at(-1)).toBe('STATUS: DONE #9')
+  expect(given()).toHaveLength(3)
+  expect(both()).toEqual([3, 3])
+
+  // Neither trusted (the file was replaced by a shorter one): nothing old is given, both count its lines.
+  files.set(reportsPath, lines(10))
+  await look()
+  expect(given()).toHaveLength(3)
+  expect(both()).toEqual([1, 1])
+
+  // No count anywhere: every report is given; a broken file counts as none.
+  store.delete('delivered-reports')
+  files.set(givenPath, 'not json')
+  files.set(reportsPath, lines(11, 12))
+  await look()
+  expect(given().slice(3)).toEqual(['STATUS: DONE #11', 'STATUS: DONE #12'])
+  expect(both()).toEqual([2, 2])
 })
 
 /** The marks dispatch writes to $.state, in order (the engine's state store stands in here). */
