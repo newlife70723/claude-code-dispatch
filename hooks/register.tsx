@@ -835,6 +835,25 @@ export function hasHandoffSettings(places: string, repo: string): boolean {
   }
 }
 
+/** The mark on a task folder's hand-off entry that the mod made by itself at the executor's start: not set by the person yet. */
+export const MADE_BY_DISPATCH = 'dispatch'
+
+/**
+ * A task folder (in the task root) has its own hand-off settings only once the
+ * person saved them in hand-off's setup: an entry the hand-off mod wrote (it
+ * always writes `exchanges`, and never the mod's mark). The entry the mod made
+ * at the executor's start, or an older one with the folder alone, is not that.
+ */
+export function isTaskHandoffSet(places: string, dir: string): boolean {
+  const raw = placesEntryOf(places, dir)
+  if (raw === '') return false
+  const entry = JSON.parse(raw) as unknown
+  if (entry === null || typeof entry !== 'object') return false
+  const one = entry as { folder?: unknown; exchanges?: unknown; madeBy?: unknown }
+
+  return typeof one.folder === 'string' && one.folder !== '' && one.madeBy !== MADE_BY_DISPATCH && typeof one.exchanges === 'number'
+}
+
 /** The raw entry `repo` has in the places file ('' where none): what the setup key compares before and after. */
 export function placesEntryOf(places: string, repo: string): string {
   try {
@@ -972,17 +991,35 @@ async function openHandoffSetup($: EngineInterface, repo: string): Promise<void>
 }
 
 /**
- * 🤝 pressed. The task's repo has no hand-off settings yet: the hand-off mod's
- * own setup opens for that repo (/handoff setup <repo>), and nothing is sent.
- * Else (or no repo: the note then goes to the task folder) "Hand off <id>"
- * waits in the prompt for the person to send.
+ * Whose hand-off settings a task's hand-off follows: a task in the task root
+ * its own task folder's (the executor's session runs there), an older task
+ * inside the manager folder its repo's (undefined: no repo).
  */
-async function pressHandoff($: EngineInterface, id: string, repo: string | undefined): Promise<void> {
-  if (repo !== undefined) {
+function handoffPlaceOf(id: string): { folder: string | undefined; isTaskDir: boolean } {
+  const dir = dirOf(id)
+  if (here.folder !== undefined && !isInManager(dir)) return { folder: dir, isTaskDir: true }
+
+  return { folder: here.board.repos[id], isTaskDir: false }
+}
+
+/** Whether that place has settings the person set (see isTaskHandoffSet for a task folder). */
+const isHandoffSetFor = (places: string, place: { folder: string | undefined; isTaskDir: boolean }): boolean =>
+  place.folder === undefined || (place.isTaskDir ? isTaskHandoffSet(places, place.folder) : hasHandoffSettings(places, place.folder))
+
+/**
+ * 🤝 pressed. The task's place (its task folder in the task root, else its
+ * repo) has no hand-off settings of the person's yet: the hand-off mod's own
+ * setup opens for it (/handoff setup <folder>), and nothing is sent. Else (or
+ * no repo: the note then goes to the task folder) "Hand off <id>" waits in the
+ * prompt for the person to send.
+ */
+async function pressHandoff($: EngineInterface, id: string): Promise<void> {
+  const place = handoffPlaceOf(id)
+  if (place.folder !== undefined) {
     const places = await readPlaces($)
-    if (!hasHandoffSettings(places ?? '{}', repo)) {
-      await openHandoffSetup($, repo)
-      $.ui.toast(`${id}: set up hand-off for ${repo} first, then press ${HANDOFF_GLYPH} again`)
+    if (!isHandoffSetFor(places ?? '{}', place)) {
+      await openHandoffSetup($, place.folder)
+      $.ui.toast(`${id}: set up hand-off for ${place.folder} first, then press ${HANDOFF_GLYPH} again`)
 
       return
     }
@@ -1377,7 +1414,8 @@ async function keepTaskHandoffPlace($: EngineInterface, dir: string, repo: strin
   if (entryOf(dir) !== undefined) return
   const base = entryOf(repo) ?? entryOf(here.folder)
   const notes = join(dir, 'hand-off')
-  places[dir.replace(/[\\/]+$/, '').toLowerCase()] = base !== null && typeof base === 'object' ? { ...(base as Record<string, unknown>), folder: notes } : { folder: notes }
+  // Marked as made by the mod: the person has not set this task's own settings yet (hand-off's setup writes them without the mark).
+  places[dir.replace(/[\\/]+$/, '').toLowerCase()] = { ...(base !== null && typeof base === 'object' ? (base as Record<string, unknown>) : {}), folder: notes, madeBy: MADE_BY_DISPATCH }
   await $.fs.write(path, `${JSON.stringify(places, null, 2)}\n`)
 }
 
@@ -2534,7 +2572,7 @@ export const register: Register = on => {
                 if (!hasExecutor) return <Text>{' '.repeat(handoffCells)}</Text>
 
                 return (
-                  <Button key={`handoff-${one.id}`} plain label={handoffText(one.id)} onPress={() => void pressHandoff($, one.id, here.board.repos[one.id]).catch(() => undefined)}>
+                  <Button key={`handoff-${one.id}`} plain label={handoffText(one.id)} onPress={() => void pressHandoff($, one.id).catch(() => undefined)}>
                     <Text>{` ${HANDOFF_GLYPH} `}</Text>
                   </Button>
                 )
@@ -2572,8 +2610,11 @@ export const register: Register = on => {
                     task names a repo: the repo's settings and ≡ CHANGE, or "not set up
                     yet" and ≡ SET UP. Either key opens the hand-off mod's setup for the repo.
                   */}
-                  {isOpen && isHandoffOn() && repo !== undefined && (() => {
-                    const parts = settingsPartsOf(here.places, repo)
+                  {isOpen && isHandoffOn() && handoffPlaceOf(one.id).folder !== undefined && (() => {
+                    const place = handoffPlaceOf(one.id)
+                    const target = place.folder ?? ''
+                    // A task folder's entry made by the mod at the start counts as not set up yet: the person sets each task's own.
+                    const parts = isHandoffSetFor(here.places, place) ? settingsPartsOf(here.places, target) : undefined
 
                     return (
                       <Box key={`handoff-box-${one.id}`} borderStyle="round" borderColor={CALM} flexDirection="column" paddingX={1} marginTop={1}>
@@ -2592,10 +2633,10 @@ export const register: Register = on => {
                         )}
                         {keyButton(
                           `handoff-setup-${one.id}`,
-                          `${parts === undefined ? 'Set up' : 'Change'} hand-off settings for ${repo}`,
+                          `${parts === undefined ? 'Set up' : 'Change'} hand-off settings for ${target}`,
                           parts === undefined ? HANDOFF_SET_UP : HANDOFF_CHANGE,
                           parts === undefined ? AMBER : CALM,
-                          () => void changeHandoffSettings($, one.id, repo).catch(() => undefined),
+                          () => void changeHandoffSettings($, one.id, target).catch(() => undefined),
                         )}
                       </Box>
                     )

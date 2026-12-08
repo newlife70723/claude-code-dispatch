@@ -1586,6 +1586,58 @@ test('DISPATCH_FOLDER names the manager folder: dispatch.json is neither read no
   expect(files.get('C:\\Home\\.claude\\dispatch.json')).toBe(dispatchJson)
 })
 
+test("task root: 🤝 follows the task folder's own hand-off settings; the entry the mod made at the start is not the person's, so the setup opens for the task folder, never for the repo", async ($, on) => {
+  const files = sessionFiles()
+  files.delete('C:\\Mgr\\tasks\\CA-graphmail\\brief.md')
+  files.delete('C:\\Mgr\\tasks\\CA-graphmail\\progress.md')
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\Tasks' }))
+  files.set('E:\\Tasks\\CA-graphmail\\brief.md', `# CA-graphmail\n\n- Repo / worktree: E:\\wt\\CA-be\n- Branch: main\n- Session: ${CA_SESSION}; conversations: ${CA_SESSION}\n`)
+  files.set('E:\\Tasks\\CA-graphmail\\progress.md', PROGRESS)
+  // The repo has settings; the task folder only the entry the mod made at the executor's start.
+  const places = {
+    'e:\\wt\\ca-be': { folder: 'E:\\wt\\CA-be\\hand-off', exchanges: 20, commits: 3 },
+    'e:\\tasks\\ca-graphmail': { folder: 'E:\\Tasks\\CA-graphmail\\hand-off', exchanges: 20, commits: 3, madeBy: 'dispatch' },
+  }
+  files.set('C:\\Home\\.claude\\hand-off-places.json', JSON.stringify(places))
+  const handoffRuns: string[] = []
+  const fills: string[] = []
+  sessionEngine(on, 'C:\\Mgr', files, { store: new Map<string, unknown>([['handoff', 'on']]) })
+  on('command.list', () => ({ value: [{ name: 'handoff', description: 'hand off' }] as never }))
+  on('command.run', { command: 'handoff' }, (_, e) => {
+    handoffRuns.push(e.args)
+
+    return { text: 'open' }
+  })
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+
+    return { isFilled: true }
+  })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
+  const pane = await $.ui.mount(PANE)
+
+  // Not set by the person: the card says so, and 🤝 opens the setup for the task folder.
+  expect(await pane.findAll({ type: 'Text', text: 'not set up yet' })).toHaveLength(1)
+  await pane.press({ key: 'handoff-CA-graphmail' })
+  await settled()
+  expect(handoffRuns).toEqual(['setup E:\\Tasks\\CA-graphmail'])
+  expect(fills).toEqual([])
+  // An older entry with the folder alone is not the person's either.
+  files.set('C:\\Home\\.claude\\hand-off-places.json', JSON.stringify({ ...places, 'e:\\tasks\\ca-graphmail': { folder: 'E:\\Tasks\\CA-graphmail\\hand-off' } }))
+  await pane.press({ key: 'handoff-CA-graphmail' })
+  await settled()
+  expect(handoffRuns).toEqual(['setup E:\\Tasks\\CA-graphmail', 'setup E:\\Tasks\\CA-graphmail'])
+  // Saved in hand-off's setup (all its keys, no mark): "Hand off <id>".
+  files.set('C:\\Home\\.claude\\hand-off-places.json', JSON.stringify({ ...places, 'e:\\tasks\\ca-graphmail': { folder: 'E:\\Tasks\\CA-graphmail\\hand-off', exchanges: 5, commits: 0, pending: true, files: true, sdd: false, sddFolder: 'docs/sdd', auto: 0 } }))
+  await pane.press({ key: 'handoff-CA-graphmail' })
+  await settled()
+  expect(fills).toEqual(['Hand off CA-graphmail'])
+  expect(handoffRuns.length).toBe(2)
+  await pane.unmount()
+})
+
 test('without DISPATCH_FOLDER, executors get no --plugin-dir and their settings no DISPATCH_FOLDER', async ($, on) => {
   const files = sessionFiles()
   const { runs } = sessionEngine(on, 'C:\\Mgr', files)
@@ -1662,8 +1714,8 @@ test('task root: a new task gets <root>\\<id>; its executor session starts there
   expect(own).toContain('read brief.md and progress.md in this folder')
   expect(own).not.toContain('@')
   expect(own).not.toContain('Read the CLAUDE.md of')
-  // Its hand-off settings: the repo's, notes in the task folder.
-  expect(JSON.parse(files.get('C:\\Home\\.claude\\hand-off-places.json') ?? '{}')['e:\\tasks\\ca-graphmail']).toEqual({ folder: 'E:\\Tasks\\CA-graphmail\\hand-off', exchanges: 20, commits: 3, auto: 60 })
+  // Its hand-off settings: the repo's, notes in the task folder, marked as made by the mod (not set by the person yet).
+  expect(JSON.parse(files.get('C:\\Home\\.claude\\hand-off-places.json') ?? '{}')['e:\\tasks\\ca-graphmail']).toEqual({ folder: 'E:\\Tasks\\CA-graphmail\\hand-off', exchanges: 20, commits: 3, auto: 60, madeBy: 'dispatch' })
 
   // Not trusted: the root is the folder to trust (it covers every task folder), and the window opens there.
   runs.length = 0
