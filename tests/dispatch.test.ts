@@ -9,7 +9,7 @@ const PANE = {
   component: 'Pane',
   requestId: 'dispatch',
   viewport: { columns: 160, rows: 40 },
-  props: { title: 'DISPATCH', isFocused: false, bodyColumns: 44, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} },
+  props: { title: 'DISPATCH', isFocused: false, bodyColumns: 49, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} },
 } as const
 
 const TASKS = [
@@ -1788,10 +1788,10 @@ const CA_SESSION = '1a2b3c4d-1111-2222-3333-444455556666'
  * sessions (`claude agents --json`), `--bg` starting or waking one, `stop`
  * ending one; sends, prompts, registered tools and commands are kept.
  */
-function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string; env?: Record<string, string>; git?: { branch: string; head: string }; drops?: string[] } = {}) {
+function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string; env?: Record<string, string>; git?: { branch: string; head: string }; drops?: string[]; toasts?: string[] } = {}) {
   const store = options.store ?? new Map<string, unknown>()
   if (!store.has('executor-mode')) store.set('executor-mode', 'session')
-  engine(on, files, root, [], store, [], [], [], [], options.env)
+  engine(on, files, root, [], store, [], options.toasts ?? [], [], [], options.env)
   const listed: Record<string, unknown>[] = options.listed ?? []
   const runs: { argv: readonly string[]; cwd?: string }[] = []
   const sends: { to: string; text: string }[] = []
@@ -1804,6 +1804,19 @@ function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, 
     const [command, ...args] = e.argv
     // git, where the test gives a repo state: the branch and HEAD it is on.
     if (command === 'git' && options.git !== undefined && args[0] === 'rev-parse') return answer(`${args.includes('--abbrev-ref') ? options.git.branch : options.git.head}\n`)
+    // A task folder moved to the trash (🗑): its files move to the new path.
+    const script = e.argv.join(' ')
+    const move = /Move-Item -LiteralPath '([^']+)' -Destination '([^']+)'/.exec(script)
+    if (command === 'powershell.exe' && move !== null) {
+      const [from, to] = [move[1] ?? '', move[2] ?? '']
+      for (const [path, text] of [...files.entries()]) {
+        if (!path.toLowerCase().startsWith(`${from.toLowerCase()}\\`)) continue
+        files.delete(path)
+        files.set(`${to}${path.slice(from.length)}`, text)
+      }
+
+      return answer('')
+    }
     // The folder window answers the folder picked; any other PowerShell (the trust window) just runs.
     if (command !== 'claude') return command === 'powershell.exe' ? answer(e.argv.join(' ').includes('FolderBrowserDialog') ? `${options.picked ?? ''}\r\n` : '') : answer('', 1)
     if (args[0] === 'agents') return answer(JSON.stringify(listed))
@@ -2250,7 +2263,7 @@ test('the panel top to bottom: ≡ FOLDER with the task root beside it, the coun
     while ((await pane.findAll({ type: 'Box', key: `top-keys-${rows}` })).length > 0) rows++
     const labels = (await pane.findAll({ type: 'Text', text: /^ *(≡ FOLDER|\+ NEW TASK|≡ RESTORE) *$/ })) as unknown as { text: string; backgroundColor?: string }[]
     // The texts in the order drawn, each named by what it is.
-    const kinds: [RegExp, string][] = [[/≡ FOLDER/, 'folder'], [/^E:\\manager-task$/, 'root'], [/^need you$/, 'counters'], [/^▀+$/, 'strip'], [/\+ NEW TASK/, 'new'], [/≡ RESTORE/, 'restore'], [/^CA-graphmail/, 'card']]
+    const kinds: [RegExp, string][] = [[/≡ FOLDER/, 'folder'], [/^E:\\manager-task$/, 'root'], [/^need you$/, 'counters'], [/^▀+$/, 'strip'], [/\+ NEW TASK/, 'new'], [/≡ RESTORE/, 'restore'], [/^CA-gra/, 'card']]
     const order = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).flatMap(one => kinds.filter(([pattern]) => pattern.test(one.text ?? '')).map(([, kind]) => kind))
     await pane.unmount()
 
@@ -2280,18 +2293,18 @@ test('≡ FOLDER opens a box with the manager folder and the task root, each wit
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
   let pane = await $.ui.mount(PANE)
-  // Closed: the task root beside ≡ FOLDER, muted, its end kept with … where long (44 cells less the key, its frame and the gap); no box.
+  // Closed: the task root beside ≡ FOLDER, muted, its end kept with … where long (49 cells less the key, its frame and the gap); no box.
   const beside = ((await pane.findAll({ type: 'Text', text: /manager-task$/ })) as unknown as { text: string }[]).map(one => one.text)
-  expect(beside).toEqual(['…\\path\\to\\the\\manager-task'])
+  expect(beside).toEqual(['…\\long\\path\\to\\the\\manager-task'])
   expect(await pane.findAll({ type: 'Button', key: 'folder-tasks-edit' })).toHaveLength(0)
   await pane.press({ key: 'setup' })
   await pane.unmount()
   pane = await $.ui.mount(PANE)
   const lines = (await pane.findAll({ type: 'Text', text: /^(manager|tasks) / })).map(one => one.text)
   expect(lines[0]).toBe('manager  C:\\Mgr')
-  expect(lines[1]).toBe('tasks    …\\path\\to\\the\\manager-task')
-  // The name, the path, the frame and padding, the ✎: within 44 cells.
-  for (const line of lines) expect(line.length).toBeLessThanOrEqual(44 - 4 - 4)
+  expect(lines[1]).toBe('tasks    …\\long\\path\\to\\the\\manager-task')
+  // The name, the path, the frame and padding, the ✎: within 49 cells.
+  for (const line of lines) expect(line.length).toBeLessThanOrEqual(49 - 4 - 4)
   // tasks ✎ is what ≡ TASKS was: the folder window, then the root kept.
   await pane.press({ key: 'folder-tasks-edit' })
   await settled()
@@ -2726,5 +2739,94 @@ test('a card like test-dispatch (a session line, two hand-off notes, its own han
   expect(await pane.findAll({ type: 'Text', text: ' NOW ' })).toEqual([])
   expect(await pane.find({ type: 'Text', text: ' ▾ ' })).toBeDefined()
   expect(await pane.findAll({ type: 'Text', text: ' ▴ ' })).toEqual([])
+  await pane.unmount()
+})
+
+test('🗑 on each card row, far right: dim while delete would be refused; pressed, one question with the repo warning; yes stops the idle session, moves the folder to _trash, takes the row out, clears the counts and the mod-made hand-off entry, never the repo', async ($, on) => {
+  const files = sessionFiles()
+  files.set('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl', `${JSON.stringify({ at: '2026-12-08T01:00:00Z', session: CA_SESSION, answer: 'STATUS: DONE #5' })}\n`)
+  files.set('C:\\Mgr\\tasks\\CA-graphmail\\reports-given.json', '{"count":1}')
+  const places = { 'c:\\mgr\\tasks\\ca-graphmail': { folder: 'C:\\Mgr\\tasks\\CA-graphmail\\hand-off', madeBy: 'dispatch' }, 'e:\\wt\\ca-be': 'E:\\wt\\CA-be\\hand-off' }
+  files.set('C:\\Home\\.claude\\hand-off-places.json', JSON.stringify(places))
+  const store = new Map<string, unknown>([['delivered-reports', { 'ca-graphmail': 1 }], ['ref-sent', { 'ca-graphmail': 5, 'iuw-2011-secrets': 3 }]])
+  const listed: Record<string, unknown>[] = [{ id: '1a2b3c4d', name: 'dispatch-CA-graphmail', sessionId: CA_SESSION, pid: 9, status: 'busy' }]
+  const toasts: string[] = []
+  const { runs } = sessionEngine(on, 'C:\\Mgr', files, { store, listed, toasts })
+  const fills: string[] = []
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+
+    return { isFilled: true }
+  })
+  const asked: string[] = []
+  let answer = 'Not now'
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+    asked.push(question)
+
+    return { result: { answers: { [question]: answer } } } as never
+  })
+  const look = async (): Promise<void> => {
+    await $.command.run({ command: 'dispatch', args: '', ...RUN })
+    await settled()
+  }
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // Its session works: a dim dot, no key; the other tasks have their 🗑, last on the row.
+  let pane = await $.ui.mount(PANE)
+  expect(await pane.findAll({ type: 'Button', key: 'delete-CA-graphmail' })).toHaveLength(0)
+  expect(await pane.findAll({ type: 'Button', key: 'delete-hand-off-repos' })).toHaveLength(1)
+  const row = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
+  const at = row.findIndex(text => text.startsWith('hand-off'))
+  expect(row.slice(at + 3, at + 8)).toEqual([' 📸 ', '   ', '   ', ' ', ' 🗑 '])
+  await pane.unmount()
+
+  // A commit plan waiting: still dim, though the session is idle now.
+  listed[0] = { ...listed[0], status: 'idle' }
+  files.set('C:\\Mgr\\tasks\\CA-graphmail\\commit-plan.json', JSON.stringify({ repo: 'E:\\wt\\CA-be', branch: 'main', head: 'abcdef1', files: ['a'], message: 'm', author: 'a <a@b>' }))
+  await look()
+  pane = await $.ui.mount(PANE)
+  expect(await pane.findAll({ type: 'Button', key: 'delete-CA-graphmail' })).toHaveLength(0)
+  await pane.unmount()
+
+  // No plan: pressable. "Not now": nothing changes.
+  files.delete('C:\\Mgr\\tasks\\CA-graphmail\\commit-plan.json')
+  await look()
+  pane = await $.ui.mount(PANE)
+  await pane.press({ key: 'delete-CA-graphmail' })
+  await settled()
+  await pane.unmount()
+  expect(asked[0]).toContain('Delete the task CA-graphmail?')
+  expect(asked[0]).toContain('Its executor session (dispatch-CA-graphmail) is stopped.')
+  expect(asked[0]).toMatch(/Its folder moves to C:\\Mgr\\tasks\\_trash\\CA-graphmail-\d{4}-\d\d-\d\d-\d{4} /)
+  expect(asked[0]).toContain('Never touched: the repo, worktree and branches, refs.md, the snapshots.')
+  expect(asked[0]).toContain('E:\\wt\\CA-be: git could not read it')
+  expect(toasts.at(-1)).toBe('CA-graphmail: not deleted (your answer)')
+  expect(files.has('C:\\Mgr\\tasks\\CA-graphmail\\brief.md')).toBe(true)
+
+  // Yes: the session stopped, the folder in the trash, the row gone, the counts and the mod's entry cleared; the repo's entry and the others' counts kept.
+  answer = 'Delete'
+  pane = await $.ui.mount(PANE)
+  await pane.press({ key: 'delete-CA-graphmail' })
+  await settled()
+  await pane.unmount()
+  expect(runs.some(one => one.argv[0] === 'claude' && one.argv[1] === 'stop' && one.argv[2] === '1a2b3c4d')).toBe(true)
+  expect(files.has('C:\\Mgr\\tasks\\CA-graphmail\\brief.md')).toBe(false)
+  const moved = [...files.keys()].filter(path => /^C:\\Mgr\\tasks\\_trash\\CA-graphmail-\d{4}-\d\d-\d\d-\d{4}\\/.test(path)).map(path => path.replace(/^.*\\/, '')).sort()
+  expect(moved).toEqual(['brief.md', 'progress.md', 'reports-given.json', 'reports.jsonl'])
+  expect(files.get('C:\\Mgr\\tasks.md')).not.toContain('CA-graphmail')
+  expect(files.get('C:\\Mgr\\tasks.md')).toContain('| hand-off-repos |')
+  expect(JSON.parse(files.get('C:\\Home\\.claude\\hand-off-places.json') ?? '{}')).toEqual({ 'e:\\wt\\ca-be': 'E:\\wt\\CA-be\\hand-off' })
+  expect(store.get('delivered-reports')).toEqual({})
+  expect(store.get('ref-sent')).toEqual({ 'iuw-2011-secrets': 3 })
+  expect(fills.at(-1)).toMatch(/^\[CA-graphmail\] deleted: folder moved to C:\\Mgr\\tasks\\_trash\\CA-graphmail-\d{4}-\d\d-\d\d-\d{4} \(by 🗑\)$/)
+  expect(toasts.at(-1)).toMatch(/^CA-graphmail: deleted, folder in /)
+  // git was only read; nothing ran in the repo but status.
+  expect(runs.filter(one => one.argv[0] === 'git').every(one => one.argv[1] === 'status')).toBe(true)
+  pane = await $.ui.mount(PANE)
+  expect(await pane.findAll({ type: 'Button', key: 'delete-CA-graphmail' })).toHaveLength(0)
   await pane.unmount()
 })

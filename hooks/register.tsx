@@ -16,7 +16,8 @@ import type { TaskMarks } from '../types'
 
 const PANE = 'dispatch'
 const TITLE = 'DISPATCH'
-const WIDTH = 44
+/** The dock columns the pane asks for: room for a card row with 🤝, 📸, ✓, ↑ and 🗑 (a width the person dragged wins). */
+const WIDTH = 49
 /** How often the open pane reads the task files again. */
 const READ_EVERY_MS = 5_000
 // The colors of the dashboard mod, so the two read as one set.
@@ -1588,6 +1589,138 @@ async function stopExecutor($: EngineInterface, id: string): Promise<string> {
   return ran?.exitCode === 0 ? `Stopped ${sessionNameOf(id)}; ${TOOL_PREFIX}send_executor wakes it again.` : `Could not stop ${sessionNameOf(id)}: ${(ran?.out ?? '').trim().slice(0, 300)}`
 }
 
+// ---- deleting a task ---------------------------------------------------------
+//
+// 🗑 on a card: the task's record goes, recoverably. Its executor session is
+// stopped, its folder moved to <parent>\_trash\<id>-<yyyy-MM-dd-HHmm>, its row
+// taken out of tasks.md, the hand-off entry the mod made for its folder and its
+// counts in the store cleared. The repo, worktree and branches, refs.md and
+// the snapshots are never touched; git is only read, for the warning.
+
+const TRASH = '_trash'
+
+/** tasks.md without the row whose first cell is `id` (case ignored); every other line as written. */
+export function withoutRow(text: string, id: string): string {
+  return text
+    .split('\n')
+    .filter(line => {
+      if (!line.trim().startsWith('|')) return true
+      const first = line.trim().replace(/^\|/, '').split('|')[0]?.trim() ?? ''
+
+      return first.toLowerCase() !== id.toLowerCase()
+    })
+    .join('\n')
+}
+
+/** Where a task folder goes when its task is deleted: `_trash` beside it, the id and the local time as its name. */
+export function trashPathOf(dir: string, id: string, at: Date): string {
+  const parent = dir.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]+$/, '')
+
+  return join(parent, TRASH, `${id}-${stampOf(at).replace(' ', '-').replace(':', '')}`)
+}
+
+/** Why the task may not be deleted now (its executor works or waits, a plan waits, reports are unsent), or undefined. */
+export function deleteRefusalOf(id: string, live: Listed | undefined): string | undefined {
+  if (live !== undefined && (live.status === 'busy' || live.state === 'blocked')) return `its executor session is ${sessionStateOf(live)}`
+  // A subagent executor that runs (session mode counts idle sessions as live too: those are stopped, not refused).
+  if (here.mode === 'subagent' && here.live.has(id)) return 'its executor is working'
+  const plans = here.board.plans?.[id]
+  if (plans?.commit === true) return 'a commit plan waits in its folder'
+  if (plans?.push === true) return 'a push plan waits in its folder'
+  if ((here.unsent[id.toLowerCase()] ?? 0) > 0) return 'it has reports not given to the manager yet'
+
+  return undefined
+}
+
+/** The store's map under `key`, without the task's entry. */
+async function forgetIn($: EngineInterface, key: string, id: string): Promise<void> {
+  const value = await $.store.get(key).catch(() => undefined)
+  if (typeof value !== 'object' || value === null || !(id.toLowerCase() in (value as Record<string, unknown>))) return
+  const kept = { ...(value as Record<string, unknown>) }
+  delete kept[id.toLowerCase()]
+  await $.store.set(key, kept).catch(() => undefined)
+}
+
+/** Takes out the hand-off entry the mod made for a task folder (one the person set stays). */
+async function forgetTaskHandoffPlace($: EngineInterface, dir: string): Promise<void> {
+  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+  if (home === undefined) return
+  const path = join(home, '.claude', 'hand-off-places.json')
+  let places: Record<string, unknown>
+  try {
+    places = JSON.parse((await readText($, path)) ?? '{}') as Record<string, unknown>
+  } catch {
+    return
+  }
+  const key = Object.keys(places).find(one => keyOf(one) === keyOf(dir))
+  const entry = key === undefined ? undefined : places[key]
+  if (key === undefined || entry === null || typeof entry !== 'object' || (entry as { madeBy?: unknown }).madeBy !== MADE_BY_DISPATCH) return
+  delete places[key]
+  await $.fs.write(path, `${JSON.stringify(places, null, 2)}\n`)
+}
+
+/**
+ * 🗑 pressed: refused (a toast) while the executor works or waits, a plan
+ * waits or reports are unsent; else one question names what happens and
+ * warns about each repo's state, and on the person's yes the task is deleted.
+ * Answers what to tell the person.
+ */
+async function deleteTask($: EngineInterface, id: string): Promise<string> {
+  if (here.folder === undefined) return `${id}: no manager folder`
+  const live = liveOf(await listSessions($), id)
+  const refusal = deleteRefusalOf(id, live)
+  if (refusal !== undefined) return `${id}: not deleted: ${refusal}`
+  const dir = here.board.dirs[id] ?? (await findTaskDir($, here.folder, id))
+  const hasDir = await $.fs.exists(dir).catch(() => false)
+  let trash = trashPathOf(dir, id, new Date())
+  for (let n = 2; hasDir && (await $.fs.exists(trash).catch(() => false)); n++) trash = `${trashPathOf(dir, id, new Date())}-${n}`
+  const repos = here.board.repoLists?.[id] ?? (here.board.repos[id] === undefined ? [] : [here.board.repos[id] as string])
+  const warnings: string[] = []
+  for (const repo of repos) {
+    const state = await readGit($, repo).catch(() => undefined)
+    if (state === undefined) warnings.push(`  ${repo}: git could not read it`)
+    else {
+      if (state.changes) warnings.push(`  ${repo}: has files not committed`)
+      if (state.ahead) warnings.push(`  ${repo}: has commits not on the remote (or a branch never pushed)`)
+    }
+  }
+  const question = [
+    `Delete the task ${id}?`,
+    '',
+    ...(live?.id !== undefined ? [`- Its executor session (${sessionNameOf(id)}) is stopped.`] : []),
+    hasDir ? `- Its folder moves to ${trash} (move it back to restore it).` : `- It has no folder (${dir}).`,
+    '- Its row leaves tasks.md; its counts and the hand-off entry the mod made for its folder are cleared.',
+    '- Never touched: the repo, worktree and branches, refs.md, the snapshots.',
+    ...(warnings.length > 0 ? ['', 'The repo stays as it is:', ...warnings] : []),
+  ].join('\n')
+  if (!(await personSaysYes($, question, 'Delete', 'Delete'))) return `${id}: not deleted (your answer)`
+  if (live?.id !== undefined) {
+    const ran = await claude($, ['stop', live.id])
+    if (ran?.exitCode !== 0) return `${id}: not deleted: could not stop ${sessionNameOf(id)}: ${firstLineOf(ran?.out ?? '')}`
+  }
+  if (hasDir) {
+    const quote = (path: string): string => `'${path.replace(/'/g, "''")}'`
+    const parent = trash.replace(/[\\/][^\\/]+$/, '')
+    const moved = await $.process
+      .run(['powershell.exe', '-NoProfile', '-Command', `New-Item -ItemType Directory -Force -Path ${quote(parent)} | Out-Null; Move-Item -LiteralPath ${quote(dir)} -Destination ${quote(trash)} -ErrorAction Stop`], { timeoutMs: 60_000 })
+      .catch(() => undefined)
+    if (moved === undefined || moved.exitCode !== 0) return `${id}: not deleted: the folder could not be moved (${firstLineOf(moved?.stderr || moved?.stdout || 'PowerShell did not run')}); nothing else changed${live?.id !== undefined ? ' (its session was stopped)' : ''}`
+  }
+  const tasksPath = join(here.folder, 'tasks.md')
+  await $.fs.write(tasksPath, withoutRow((await readText($, tasksPath)) ?? '', id))
+  await forgetTaskHandoffPlace($, dir).catch(() => undefined)
+  await forgetIn($, DELIVERED, id)
+  await forgetIn($, REF_SENT, id)
+  delete here.unsent[id.toLowerCase()]
+  delete here.givenFloor[id.toLowerCase()]
+  if (here.expanded === id) here.expanded = undefined
+  here.board = await readBoard($, here.folder, here.chosen)
+  $.ui.invalidate('ui.render')
+  await $.prompt.fill({ text: `[${id}] deleted: ${hasDir ? `folder moved to ${trash}` : 'it had no folder'} (by 🗑)` }).catch(() => undefined)
+
+  return `${id}: deleted${hasDir ? `, folder in ${trash}` : ''}`
+}
+
 /** The folder to trust for a session in `cwd`: the task root where `cwd` is in it (trusting it covers every task folder), else `cwd`. */
 function trustDirOf(cwd: string): string {
   const root = here.taskRoot
@@ -2806,6 +2939,7 @@ function managerRules(folder: string, model: ExecutorModel, mode: ExecutorMode =
     '',
     '## Commit, push',
     `The person sends "Commit <id>" or "Push <id>" (the ✓ and ↑ keys on a done task's card fill them in). Send it to that task's executor with ${isSession ? send : 'SendMessage (if it is gone: resume it by its recorded id, else start one on the folder, as above)'}. The executor prepares only: it writes a plan (${COMMIT_PLAN_FILE} / ${PUSH_PLAN_FILE}) in its task folder and returns NEEDS_INPUT with a summary: relay it, short, and tell the person to press ✓ (or ↑) on the task's card. That press shows the plan in a question and, on the person's yes there, the dispatch mod runs git itself. Never relay a "yes" for a commit or a push to the executor, and never ask it to commit or push: it does not. After the press the prompt holds "[<id>] committed …" or "[<id>] pushed …": pass it to the executor as a message for the task.`,
+    `🗑 on a card deletes a task after the person's yes in the mod's own question: the mod stops its executor session, moves its folder to _trash, takes its row out of tasks.md and clears its counts. The prompt then holds "[<id>] deleted: folder moved to …": the task is gone; do not add its row again or message its executor. The repo is untouched.`,
     '',
     '## A message for a task',
     `A message that starts with "[<id>]" or "[<id>][<n>]" (pressing a task's name on its card, or a tag line in the conversation, puts that in front of the prompt) is for that task. Admin work (see Admin work and task work) you answer yourself, and note it in the task's progress.md where it changes something. Task work: send the rest to its executor with ${isSession ? `${send} (it wakes a stopped one; where the task has none, start one with the message)` : 'SendMessage (if it is gone: resume it by its recorded id; if that fails, start a new one on the folder with the message, and record its id as in step 5)'}. Update the row (status, waiting on, updated). An id that names no task: ask the person which task they mean.`,
@@ -3431,7 +3565,10 @@ export const register: Register = on => {
       const handoffCells = isHandoffOn() ? 4 : 0
       /** The task's edge colour as a small square in front of its name ('■ '): the colour its parts get in the conversation. */
       const swatchCells = 2
-      const idCells = Math.max(8, innerCells - lightCells - swatchCells - ctxCells - chevronCells - 2 * keyCells - handoffCells - snapshotCells)
+      /** 🗑 at the row's far right, a gap before it (' ' + ' 🗑 ', the emoji two cells): on every card in the manager. */
+      const isDeleteKey = here.isManager
+      const deleteCells = isDeleteKey ? 5 : 0
+      const idCells = Math.max(8, innerCells - lightCells - swatchCells - ctxCells - chevronCells - 2 * keyCells - handoffCells - snapshotCells - deleteCells)
       const ctxText = (id: string) => {
         // Reports written and not given to the manager yet: said in place of the fill, in amber, until they are.
         const unsent = here.unsent[id.toLowerCase()] ?? 0
@@ -3627,6 +3764,16 @@ export const register: Register = on => {
                     )}
                     {gitKey('commit')}
                     {gitKey('push')}
+                    {/* 🗑: deletes the task after a question; where delete would be refused, a dim dot of its size, no press. */}
+                    {isDeleteKey && <Text>{' '}</Text>}
+                    {isDeleteKey &&
+                      (deleteRefusalOf(one.id, here.sessionsLive[one.id]) === undefined ? (
+                        <Button key={`delete-${one.id}`} plain label={`Delete ${one.id}`} onPress={() => void deleteTask($, one.id).then(said => $.ui.toast(said)).catch(() => undefined)}>
+                          <Text color={MUTED}>{' 🗑 '}</Text>
+                        </Button>
+                      ) : (
+                        <Text color={TRACK}>{' ·  '}</Text>
+                      ))}
                   </Box>
                   {/*
                     The HAND-OFF box, first in the open card, while hand-off is on and the
