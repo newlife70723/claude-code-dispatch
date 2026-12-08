@@ -37,8 +37,6 @@ const CHOOSE = ' CHOOSE FOLDER… '
 const CHOOSING = ' CHOOSING… '
 const NEW_TASK = ' + NEW TASK '
 const SETUP = ' ≡ FOLDER '
-/** The task folder setting's key: where new task folders go. */
-const TASKS_KEY = ' ≡ TASKS '
 const HANDOFF_YES = ' YES '
 const HANDOFF_NO = ' NOT NOW '
 /** The HAND-OFF box's key in an open card: change the repo's settings, or set them up where there are none. */
@@ -118,6 +116,10 @@ const here = {
   /** ≡ RESTORE pressed: the snapshot files listed to choose from (open while isRestoreOpen). */
   restoreList: [] as string[],
   isRestoreOpen: false,
+  /** ≡ FOLDER pressed: the folder box (manager folder, task root, each with ✎) is open. */
+  isFolderOpen: false,
+  /** The manager folder comes from DISPATCH_FOLDER for this session: manager ✎ cannot change it. */
+  isPinned: false,
   board: { tasks: [], repos: {}, lastCtx: {}, executors: {}, agentIds: {}, sessions: {}, dirs: {} } as Board,
   /** Where new task folders go (dispatch.json's taskRoot), and the roots used before. */
   taskRoot: undefined as string | undefined,
@@ -1545,7 +1547,6 @@ async function openTrustWindow($: EngineInterface, id: string): Promise<string> 
 // /dispatch restore (or ≡ RESTORE) brings it back as <task root>\<id>.
 
 const SNAPSHOTS = '_snapshots'
-const SNAPSHOT_KEY = ' 📸 SNAPSHOT '
 const RESTORE_KEY = ' ≡ RESTORE '
 /** What 📸 puts in the prompt: the manager has the executor hand off, then packs the task. */
 export const snapshotText = (id: string): string => `Snapshot ${id}`
@@ -1560,9 +1561,14 @@ export type Snapshot = {
   note: string
   row: string
   questions: string[]
-  /** brief.md, progress.md and hand-off/<note>, as they are written back. */
+  /** brief.md, progress.md, hand-off/<note> and the task folder's other files, as they are written back. */
   files: { name: string; text: string }[]
+  /** The task folder's files left out, each with why (said in the head; nothing to restore). */
+  skipped?: string[]
 }
+
+/** What the repo, branch and HEAD say in a snapshot of a task with no repo of its own. */
+export const NO_REPO = 'none'
 
 /** A snapshot's file name: <id>-<yyyy-mm-dd>-<hhmm>.md. */
 export const snapshotNameOf = (id: string, at: Date): string => `${id}-${stampOf(at).replace(' ', '-').replace(':', '')}.md`
@@ -1616,6 +1622,9 @@ export function snapshotTextOf(one: Snapshot): string {
     `- Branch: ${one.branch}`,
     `- HEAD: ${one.head}`,
     `- Hand-off note: ${one.note}`,
+    ...((one.skipped ?? []).length > 0 ? [`- Skipped: ${(one.skipped ?? []).join('; ')}`] : []),
+    // Format 2: each file between its fences exactly as it is (an older snapshot ended each with one newline).
+    '- Format: 2',
     '',
     '## tasks.md row',
     '',
@@ -1630,14 +1639,14 @@ export function snapshotTextOf(one: Snapshot): string {
   ]
   for (const file of one.files) {
     const fence = fenceOf(file.text)
-    lines.push(`<!-- snapshot-file: ${file.name} -->`, fence, file.text.replace(/\r\n/g, '\n').replace(/\n$/, ''), fence, '')
+    lines.push(`<!-- snapshot-file: ${file.name} -->`, fence, file.text.replace(/\r\n/g, '\n'), fence, '')
   }
 
   return lines.join('\n')
 }
 
-/** The files a snapshot may write back: these three kinds, no other path. */
-const isSnapshotFileName = (name: string): boolean => /^(?:brief\.md|progress\.md|hand-off\/[\w. -]+\.md)$/.test(name)
+/** The files a snapshot may write back: a path inside the task folder, plain names, no `.` or `..` part, at most six deep. */
+export const isSnapshotFileName = (name: string): boolean => /^[\w. -]+(?:\/[\w. -]+){0,5}$/.test(name) && !name.split('/').some(part => part === '.' || part === '..' || part.trim() === '')
 
 /** A snapshot file read back; undefined where it is none. */
 export function snapshotOf(text: string): Snapshot | undefined {
@@ -1656,13 +1665,27 @@ export function snapshotOf(text: string): Snapshot | undefined {
     .filter(line => line !== '' && !/^\(?none\)?$/i.test(line))
   const files: { name: string; text: string }[] = []
   if (filesAt >= 0) {
-    for (const match of plain.slice(filesAt).matchAll(/<!-- snapshot-file: (.+?) -->\n(~{4,})\n([\s\S]*?)\n?\2(?:\n|$)/g)) {
+    const isExact = field('Format') === '2'
+    for (const match of plain.slice(filesAt).matchAll(/<!-- snapshot-file: (.+?) -->\n(~{4,})\n([\s\S]*?)\n\2(?:\n|$)/g)) {
       const name = (match[1] ?? '').trim()
-      if (isSnapshotFileName(name)) files.push({ name, text: `${match[3] ?? ''}\n` })
+      if (isSnapshotFileName(name)) files.push({ name, text: isExact ? (match[3] ?? '') : `${match[3] ?? ''}\n` })
     }
   }
+  const skipped = field('Skipped')
 
-  return { id, taken: field('Taken'), from: field('From'), repo: field('Repo / worktree'), branch: field('Branch'), head: field('HEAD'), note: field('Hand-off note'), row, questions, files }
+  return {
+    id,
+    taken: field('Taken'),
+    from: field('From'),
+    repo: field('Repo / worktree'),
+    branch: field('Branch'),
+    head: field('HEAD'),
+    note: field('Hand-off note'),
+    row,
+    questions,
+    files,
+    ...(skipped === '' ? {} : { skipped: skipped.split('; ') }),
+  }
 }
 
 /**
@@ -1762,14 +1785,84 @@ async function newestNoteIn($: EngineInterface, folder: string): Promise<string 
   return notes[0] === undefined ? undefined : join(folder, notes[0].name)
 }
 
+/** The task folder's own files a snapshot carries anyway (brief.md, progress.md) or leaves out as the mod's runtime files. */
+const RUNTIME_FILES: Record<string, string> = { 'ctx.json': 'runtime', 'reports.jsonl': 'runtime', 'CLAUDE.md': 'written by the mod at each start' }
+/** A file bigger than this is left out of a snapshot. */
+const SNAPSHOT_FILE_MAX = 256 * 1024
+const BINARY_NAME = /\.(?:png|jpe?g|gif|bmp|ico|webp|pdf|zip|7z|gz|tgz|rar|exe|dll|so|dylib|bin|db|sqlite|pyc|class|jar|woff2?|ttf|otf|mp[34]|mov|avi|wav)$/i
+
+/**
+ * The task folder's other files (drafts and the like), as a snapshot carries
+ * them: text files up to SNAPSHOT_FILE_MAX, six folders deep. Left out, each
+ * with why: brief.md and progress.md (carried already), the mod's runtime
+ * files, the hand-off folder (only the chosen note goes), hidden entries,
+ * big or binary files, and names a restore could not write.
+ */
+async function extraFilesOf($: EngineInterface, folder: string): Promise<{ files: { name: string; text: string }[]; skipped: string[] }> {
+  const files: { name: string; text: string }[] = []
+  const skipped: string[] = []
+  const walk = async (dir: string, prefix: string, depth: number): Promise<void> => {
+    const entries = [...(await $.fs.list(dir).catch(() => []))].sort((a, b) => a.name.localeCompare(b.name))
+    for (const entry of entries) {
+      const name = `${prefix}${entry.name}`
+      if (prefix === '' && (entry.name === 'brief.md' || entry.name === 'progress.md')) continue
+      if (prefix === '' && entry.name === 'hand-off') {
+        skipped.push('hand-off/ (only the chosen note)')
+        continue
+      }
+      if (prefix === '' && RUNTIME_FILES[entry.name] !== undefined) {
+        skipped.push(`${name} (${RUNTIME_FILES[entry.name] ?? ''})`)
+        continue
+      }
+      if (entry.name.startsWith('.')) {
+        skipped.push(`${name} (hidden)`)
+        continue
+      }
+      if (entry.kind === 'dir') {
+        if (depth >= 5) skipped.push(`${name}/ (too deep)`)
+        else await walk(join(dir, entry.name), `${name}/`, depth + 1)
+        continue
+      }
+      if (entry.kind !== 'file') {
+        skipped.push(`${name} (not a plain file)`)
+        continue
+      }
+      if (!isSnapshotFileName(name)) {
+        skipped.push(`${name} (name)`)
+        continue
+      }
+      if (entry.size > SNAPSHOT_FILE_MAX) {
+        skipped.push(`${name} (${Math.round(entry.size / 1024)} KB, too big)`)
+        continue
+      }
+      if (BINARY_NAME.test(entry.name)) {
+        skipped.push(`${name} (binary)`)
+        continue
+      }
+      const text = await readText($, join(dir, entry.name))
+      if (text === undefined || text.includes('\u0000') || (text.match(/�/g)?.length ?? 0) > 2) {
+        skipped.push(`${name} (${text === undefined ? 'unreadable' : 'binary'})`)
+        continue
+      }
+      files.push({ name, text })
+    }
+  }
+  await walk(folder, '', 0)
+
+  return { files, skipped }
+}
+
+/** The brief says the task has no repo of its own: its "Repo / worktree:" line starts with none (or n/a, no repo). */
+export const isNoRepoBrief = (brief: string): boolean => /^\s*[-*]?\s*Repo(?:\s*\/\s*worktree)?\s*:\s*(?:none|n\/a|no repo)\b/im.test(brief)
+
 /**
  * Packs a task folder into a snapshot under <task root>\_snapshots. The note:
  * the one named (full, or within the task folder), else the newest in its
  * hand-off folder. The repo: the one named, else the brief's first. Refused,
  * with the reason, where any part is missing or something looks like a secret.
  */
-export async function packSnapshot($: EngineInterface, dir: string, options: { id?: string; note?: string; repo?: string } = {}): Promise<{ path?: string; text: string }> {
-  if (here.taskRoot === undefined) return { text: 'No snapshot: choose a task folder root first (≡ TASKS, or /dispatch taskroot <folder>); snapshots go to <root>\\_snapshots.' }
+export async function packSnapshot($: EngineInterface, dir: string, options: { id?: string; note?: string; repo?: string; isNoRepo?: boolean } = {}): Promise<{ path?: string; text: string }> {
+  if (here.taskRoot === undefined) return { text: 'No snapshot: choose a task folder root first (≡ FOLDER › tasks ✎, or /dispatch taskroot <folder>); snapshots go to <root>\\_snapshots.' }
   const folder = dir.replace(/[\\/]+$/, '')
   const id = options.id ?? folderNameOf(folder)
   if (!/^[\w.-]+$/.test(id)) return { text: `No snapshot: "${id}" is no task id.` }
@@ -1780,23 +1873,28 @@ export async function packSnapshot($: EngineInterface, dir: string, options: { i
   const notePath = named === undefined || named === '' ? await newestNoteIn($, join(folder, 'hand-off')) : isFullPath(named) ? named : join(folder, named)
   const note = notePath === undefined ? undefined : await readText($, notePath)
   if (notePath === undefined || note === undefined) return { text: `No snapshot: ${notePath === undefined ? `no hand-off note in ${join(folder, 'hand-off')}` : `the hand-off note ${notePath} cannot be read`}. Hand the task off first (🤝), or name the note.` }
-  const repo = (options.repo?.trim().replace(/^"(.*)"$/, '$1') || exactRepoOf(brief))?.replace(/[\\/]+$/, '')
-  if (repo === undefined || repo === '') return { text: `No snapshot: the brief's "Repo / worktree:" line is not one exact path. Name the repo: /dispatch snapshot ${folder} --repo <full path>.` }
-  if (!(await $.fs.exists(repo).catch(() => false))) return { text: `No snapshot: the repo ${repo} is not there.` }
-  const branch = await gitLine($, repo, ['rev-parse', '--abbrev-ref', 'HEAD'])
-  const head = await gitLine($, repo, ['rev-parse', 'HEAD'])
+  // No repo of its own (--no-repo, or a brief whose Repo line says none): repo, branch and HEAD are recorded as none.
+  const repoNamed = options.repo?.trim().replace(/^"(.*)"$/, '$1')
+  const isNoRepo = options.isNoRepo === true || ((repoNamed === undefined || repoNamed === '') && isNoRepoBrief(brief))
+  const repo = isNoRepo ? NO_REPO : (repoNamed || exactRepoOf(brief))?.replace(/[\\/]+$/, '')
+  if (repo === undefined || repo === '') return { text: `No snapshot: the brief's "Repo / worktree:" line is not one exact path. Name the repo: /dispatch snapshot ${folder} --repo <full path> (or --no-repo for a task with none).` }
+  if (!isNoRepo && !(await $.fs.exists(repo).catch(() => false))) return { text: `No snapshot: the repo ${repo} is not there.` }
+  const branch = isNoRepo ? NO_REPO : await gitLine($, repo, ['rev-parse', '--abbrev-ref', 'HEAD'])
+  const head = isNoRepo ? NO_REPO : await gitLine($, repo, ['rev-parse', 'HEAD'])
   if (branch === undefined || head === undefined) return { text: `No snapshot: git cannot read the branch and HEAD in ${repo}.` }
   // The row: from the tasks.md of the manager folder the task folder is in (<manager>\tasks\<id>, also another manager's), else this manager's.
   const owner = /^(.*)[\\/]tasks[\\/][^\\/]+$/i.exec(folder)?.[1]
   const ownRow = owner === undefined ? '' : rowLineOf((await readText($, join(owner, 'tasks.md'))) ?? '', id)
   const tasks = ownRow !== '' ? ownRow : here.folder === undefined ? '' : ((await readText($, join(here.folder, 'tasks.md'))) ?? '')
   const noteName = folderNameOf(notePath)
+  const extra = await extraFilesOf($, folder)
   const files = [
     { name: 'brief.md', text: snapshotBriefOf(brief, repo, branch) },
     { name: 'progress.md', text: progress },
     { name: `hand-off/${noteName}`, text: note },
+    ...extra.files,
   ]
-  const one: Snapshot = { id, taken: stampOf(new Date()), from: folder, repo, branch, head, note: noteName, row: rowLineOf(tasks, id), questions: progressOf(progress).questions, files }
+  const one: Snapshot = { id, taken: stampOf(new Date()), from: folder, repo, branch, head, note: noteName, row: rowLineOf(tasks, id), questions: progressOf(progress).questions, files, skipped: extra.skipped }
   const text = snapshotTextOf(one)
   const secrets = [...files.flatMap(file => secretsOf(file.text, file.name)), ...secretsOf(one.row, 'tasks.md row')]
   if (secrets.length > 0) {
@@ -1807,7 +1905,10 @@ export async function packSnapshot($: EngineInterface, dir: string, options: { i
   for (let more = 2; await $.fs.exists(path).catch(() => false); more++) path = join(store, snapshotNameOf(id, new Date()).replace(/\.md$/, `-${more}.md`))
   await $.fs.write(path, text)
 
-  return { path, text: `Snapshot of ${id} written: ${path}\n(repo ${repo}, branch ${branch}, HEAD ${head.slice(0, 8)}; note ${noteName})` }
+  const carried = extra.files.length === 0 ? '' : `\nAlso carried (${extra.files.length}): ${extra.files.map(file => file.name).join(', ')}`
+  const left = extra.skipped.length === 0 ? '' : `\nLeft out: ${extra.skipped.join('; ')}`
+
+  return { path, text: `Snapshot of ${id} written: ${path}\n(${isNoRepo ? 'no repo of its own' : `repo ${repo}, branch ${branch}, HEAD ${head.slice(0, 8)}`}; note ${noteName})${carried}${left}` }
 }
 
 /** The snapshot files under the task root, newest first. */
@@ -1829,7 +1930,7 @@ async function listSnapshots($: EngineInterface): Promise<string[]> {
  * is taken or the repo is gone; where the branch or HEAD moved, unless `isAnyway`.
  */
 export async function restoreSnapshot($: EngineInterface, path: string, isAnyway: boolean): Promise<string> {
-  if (here.folder === undefined || here.taskRoot === undefined) return 'No restore: choose a task folder root first (≡ TASKS, or /dispatch taskroot <folder>).'
+  if (here.folder === undefined || here.taskRoot === undefined) return 'No restore: choose a task folder root first (≡ FOLDER › tasks ✎, or /dispatch taskroot <folder>).'
   const text = await readText($, path)
   const one = text === undefined ? undefined : snapshotOf(text)
   if (one === undefined) return `No restore: ${path} is ${text === undefined ? 'not there' : 'no dispatch snapshot'}.`
@@ -1839,14 +1940,18 @@ export async function restoreSnapshot($: EngineInterface, path: string, isAnyway
   const dir = join(here.taskRoot, one.id)
   const stops: string[] = []
   if (here.board.tasks.some(task => task.id.toLowerCase() === one.id.toLowerCase()) || (await $.fs.exists(dir).catch(() => false))) stops.push(`the task ${one.id} is there already (tasks.md or ${dir}): remove or rename it first`)
-  const isRepo = one.repo !== '' && (await $.fs.exists(one.repo).catch(() => false))
+  // A task with no repo of its own: no repo, branch or HEAD to check; its executor runs in the task folder alone.
+  const isNoRepo = one.repo.toLowerCase() === NO_REPO
+  const isRepo = isNoRepo || (one.repo !== '' && (await $.fs.exists(one.repo).catch(() => false)))
   if (!isRepo) stops.push(`the repo ${one.repo === '' ? '(none named)' : one.repo} is not there`)
   if (stops.length > 0) return `Restore of ${one.id} stopped:\n${stops.map(stop => `- ${stop}`).join('\n')}`
-  const branch = await gitLine($, one.repo, ['rev-parse', '--abbrev-ref', 'HEAD'])
-  const head = await gitLine($, one.repo, ['rev-parse', 'HEAD'])
   const moved: string[] = []
-  if (branch !== one.branch) moved.push(`branch: the snapshot has ${one.branch}, the repo is on ${branch ?? '(unreadable)'}`)
-  if (head !== one.head) moved.push(`HEAD: the snapshot has ${one.head.slice(0, 8)}, the repo is at ${head?.slice(0, 8) ?? '(unreadable)'}`)
+  if (!isNoRepo) {
+    const branch = await gitLine($, one.repo, ['rev-parse', '--abbrev-ref', 'HEAD'])
+    const head = await gitLine($, one.repo, ['rev-parse', 'HEAD'])
+    if (branch !== one.branch) moved.push(`branch: the snapshot has ${one.branch}, the repo is on ${branch ?? '(unreadable)'}`)
+    if (head !== one.head) moved.push(`HEAD: the snapshot has ${one.head.slice(0, 8)}, the repo is at ${head?.slice(0, 8) ?? '(unreadable)'}`)
+  }
   if (moved.length > 0 && !isAnyway) return `Restore of ${one.id} stopped, the repo moved since the snapshot:\n${moved.map(line => `- ${line}`).join('\n')}\nAsk the person. To restore all the same: /dispatch restore "${path}" anyway`
   for (const file of one.files) {
     const target = join(dir, ...file.name.split('/'))
@@ -1861,6 +1966,23 @@ export async function restoreSnapshot($: EngineInterface, path: string, isAnyway
   $.ui.invalidate('ui.render')
 
   return `Restored ${one.id} to ${dir}${moved.length > 0 ? ` (the repo moved: ${moved.join('; ')})` : ''}. Its row is in tasks.md; the prompt asks the manager to start its executor from the note. Send it.`
+}
+
+/** `text` centred in `cells` (the extra cell, where odd, on the right). */
+export const centredOf = (text: string, cells: number): string => {
+  const left = Math.max(0, Math.floor((cells - text.length) / 2))
+
+  return `${' '.repeat(left)}${text}`.padEnd(cells)
+}
+
+/** A path made to fit `room` cells: its end kept, `…` in front where it is cut. */
+export function shortPathOf(path: string, room: number): string {
+  if (path.length <= room) return path
+  const tail = path.slice(path.length - Math.max(1, room - 1))
+  const cut = tail.search(/[\\/]/)
+
+  // Cut at a folder boundary where one is near, so the end reads as whole folders.
+  return `…${cut > 0 && cut < tail.length - 4 ? tail.slice(cut) : tail}`
 }
 
 /**
@@ -1889,7 +2011,7 @@ export function keyRowsOf<T extends { label: string }>(keys: readonly T[], room:
 async function openRestoreList($: EngineInterface): Promise<void> {
   here.restoreList = await listSnapshots($)
   here.isRestoreOpen = true
-  here.note = here.taskRoot === undefined ? 'Choose where task folders go first (≡ TASKS): snapshots are kept under it.' : here.restoreList.length === 0 ? `No snapshots in ${join(here.taskRoot, SNAPSHOTS)} yet.` : ''
+  here.note = here.taskRoot === undefined ? 'Choose where task folders go first (≡ FOLDER › tasks ✎): snapshots are kept under it.' : here.restoreList.length === 0 ? `No snapshots in ${join(here.taskRoot, SNAPSHOTS)} yet.` : ''
   $.ui.invalidate('ui.render')
 }
 
@@ -1902,15 +2024,17 @@ async function chooseSnapshot($: EngineInterface, path: string): Promise<void> {
   $.ui.invalidate('ui.render')
 }
 
-/** /dispatch snapshot <task folder | id> [note] [--repo <path>]: the words, quotes kept together. */
-export function snapshotArgsOf(args: string): { target: string; note?: string; repo?: string } {
-  const words = [...args.matchAll(/"([^"]*)"|(\S+)/g)].map(match => match[1] ?? match[2] ?? '')
+/** /dispatch snapshot <task folder | id> [note] [--repo <path> | --no-repo]: the words, quotes kept together. */
+export function snapshotArgsOf(args: string): { target: string; note?: string; repo?: string; isNoRepo?: boolean } {
+  const all = [...args.matchAll(/"([^"]*)"|(\S+)/g)].map(match => match[1] ?? match[2] ?? '')
+  const isNoRepo = all.some(word => word.toLowerCase() === '--no-repo')
+  const words = all.filter(word => word.toLowerCase() !== '--no-repo')
   const at = words.findIndex(word => word === '--repo')
   const repo = at >= 0 ? words[at + 1] : undefined
   const rest = at >= 0 ? [...words.slice(0, at), ...words.slice(at + 2)] : words
   const [target = '', note] = rest
 
-  return { target, ...(note === undefined ? {} : { note }), ...(repo === undefined ? {} : { repo }) }
+  return { target, ...(note === undefined ? {} : { note }), ...(repo === undefined ? {} : { repo }), ...(isNoRepo ? { isNoRepo } : {}) }
 }
 
 /** A card's word for its executor session: what it does now, as the session list says. */
@@ -1958,6 +2082,7 @@ const SESSION_TOOLS = [
         task: { type: 'string', description: 'The task id.' },
         note: { type: 'string', description: "The hand-off note's full path (from the executor's HANDED_OFF report). Left out: the newest note in the task folder's hand-off folder." },
         repo: { type: 'string', description: 'The repo\'s full path, only where the brief\'s "Repo / worktree:" line is not one exact path (the tool says so).' },
+        noRepo: { type: 'boolean', description: 'True for a task with no repo of its own (a brief whose Repo line says none counts as that already).' },
       },
       required: ['task'],
     },
@@ -1981,7 +2106,7 @@ async function serveTool($: EngineInterface, tool: string, call: Record<string, 
     const note = word(call.note)
     const repo = word(call.repo)
 
-    return (await packSnapshot($, dirOf(id), { id, ...(note === undefined ? {} : { note }), ...(repo === undefined ? {} : { repo }) })).text
+    return (await packSnapshot($, dirOf(id), { id, ...(note === undefined ? {} : { note }), ...(repo === undefined ? {} : { repo }), ...(call.noRepo === true ? { isNoRepo: true } : {}) })).text
   }
   if (tool !== 'start_executor' && tool !== 'send_executor') return `No dispatch tool ${tool}.`
   if (message.trim() === '') return 'The message is empty.'
@@ -2238,7 +2363,7 @@ function managerRules(folder: string, model: ExecutorModel, mode: ExecutorMode =
     '1. Choose a short id (the ticket key if there is one).',
     ...(isSession && here.taskRoot === undefined
       ? [
-          `Before the first new task: no task folder is chosen yet. Ask the person to choose one (the ≡ TASKS key in the DISPATCH pane, or /dispatch taskroot <folder>); each task then gets <that folder>\\<id>.`,
+          `Before the first new task: no task folder is chosen yet. Ask the person to choose one (≡ FOLDER, then tasks ✎, in the DISPATCH pane, or /dispatch taskroot <folder>); each task then gets <that folder>\\<id>.`,
         ]
       : []),
     `2. Create ${join(isSession && here.taskRoot !== undefined ? join(here.taskRoot, '<id>') : join(folder, 'tasks', '<id>'), 'brief.md')} from ${join(folder, 'tasks', '_template', 'brief.md')}: goal, repo and worktree (full path), branch, references, constraints, what is allowed (commit, push), done when. Show it to the person before starting if anything in it is a guess.`,
@@ -2439,6 +2564,7 @@ async function settle($: EngineInterface, isOpening: boolean): Promise<void> {
   here.taskRoot = config.taskRoot
   here.taskRoots = config.taskRoots ?? []
   here.root = await rootOf($)
+  here.isPinned = (await envFolder($)) !== undefined
   here.isManager = here.folder !== undefined && keyOf(here.root) === keyOf(here.folder)
   if (here.folder === undefined) {
     // Not assigned yet: the pane shows the choice, by itself until the person closes it once.
@@ -2633,11 +2759,16 @@ export const register: Register = on => {
     const snapshot = /^snapshot\b\s*(.*)$/i.exec(args)
     if (snapshot !== null) {
       const asked = snapshotArgsOf(snapshot[1] ?? '')
-      if (asked.target === '') return { text: 'Usage: /dispatch snapshot <task id | task folder> [hand-off note] [--repo <full path>]' }
+      if (asked.target === '') return { text: 'Usage: /dispatch snapshot <task id | task folder> [hand-off note] [--repo <full path> | --no-repo]' }
       here.board = await readBoard($, here.folder, here.chosen)
       const known = here.board.tasks.find(task => task.id.toLowerCase() === asked.target.toLowerCase())
       const dir = isFullPath(asked.target) ? asked.target : known !== undefined ? dirOf(known.id) : asked.target
-      const packed = await packSnapshot($, dir, { ...(known === undefined ? {} : { id: known.id }), ...(asked.note === undefined ? {} : { note: asked.note }), ...(asked.repo === undefined ? {} : { repo: asked.repo }) })
+      const packed = await packSnapshot($, dir, {
+        ...(known === undefined ? {} : { id: known.id }),
+        ...(asked.note === undefined ? {} : { note: asked.note }),
+        ...(asked.repo === undefined ? {} : { repo: asked.repo }),
+        ...(asked.isNoRepo === true ? { isNoRepo: true } : {}),
+      })
 
       return { text: packed.text }
     }
@@ -2814,13 +2945,13 @@ export const register: Register = on => {
      * A key, as the dashboard draws its HAND-OFF tab: a dim round frame, the
      * label bold in its tint on a fill of its own. The whole label is the press.
      */
-    const keyButton = (key: string, name: string, label: string, tint: string, press: () => void) => (
+    const keyButton = (key: string, name: string, label: string, tint: string, press: () => void, isFilled = true) => (
       <Box flexDirection="column">
         <Text dimColor>{`╭${'─'.repeat(label.length)}╮`}</Text>
         <Box flexDirection="row">
           <Text dimColor>│</Text>
           <Button key={key} plain label={name} onPress={press}>
-            <Text color={tint} backgroundColor={KEY_FILL} weight="bold">
+            <Text color={tint} {...(isFilled ? { backgroundColor: KEY_FILL } : {})} weight="bold">
               {label}
             </Text>
           </Button>
@@ -2873,12 +3004,16 @@ export const register: Register = on => {
        * unknown: kept on every card so the cards stay one size. Live: grey. Kept
        * from its last report (no live executor, or one that reported and waits): dim.
        */
-      const ctxCells = 9
+      /** The snapshot key after 🤝, before ✓ and ↑ (' 📸 ', two cells for the emoji): on every card of a session-mode manager. */
+      const isSnapshotKey = here.isManager && here.mode === 'session'
+      const snapshotCells = isSnapshotKey ? 4 : 0
+      // With the snapshot key the fill gives up its spare leading cell (' ctx 45%'), so the name keeps its room.
+      const ctxCells = isSnapshotKey ? 8 : 9
       /** The hand-off key after the chevron, before ✓ and ↑ (' 🤝 ', the emoji two cells wide): on every card while hand-off is on, none while off. */
       const handoffCells = isHandoffOn() ? 4 : 0
       /** The task's edge colour as a small square in front of its name ('■ '): the colour its parts get in the conversation. */
       const swatchCells = 2
-      const idCells = Math.max(8, innerCells - lightCells - swatchCells - ctxCells - chevronCells - 2 * keyCells - handoffCells)
+      const idCells = Math.max(8, innerCells - lightCells - swatchCells - ctxCells - chevronCells - 2 * keyCells - handoffCells - snapshotCells)
       const ctxText = (id: string) => {
         const live = here.ctx[id]
         const kept = here.board.lastCtx[id]
@@ -3037,6 +3172,12 @@ export const register: Register = on => {
                       </Text>
                     </Button>
                     {handoffKey()}
+                    {/* 📸: "Snapshot <id>" in the prompt; the manager has the executor hand off, then packs the task. */}
+                    {isSnapshotKey && (
+                      <Button key={`snapshot-${one.id}`} plain label={snapshotText(one.id)} onPress={() => void $.prompt.fill({ text: snapshotText(one.id) }).catch(() => undefined)}>
+                        <Text>{' 📸 '}</Text>
+                      </Button>
+                    )}
                     {gitKey('commit')}
                     {gitKey('push')}
                   </Box>
@@ -3076,11 +3217,6 @@ export const register: Register = on => {
                       </Box>
                     )
                   })()}
-                  {/* 📸: the task packed into one snapshot file (the manager has its executor hand off first). */}
-                  {isOpen &&
-                    here.mode === 'session' &&
-                    here.isManager &&
-                    keyButton(`snapshot-${one.id}`, `Snapshot ${one.id}`, SNAPSHOT_KEY, CALM, () => void $.prompt.fill({ text: snapshotText(one.id) }).catch(() => undefined))}
                   {isOpen && one.where !== '' && one.where !== '-' && (
                     <Text color={MUTED} wrap="truncate-middle">
                       {one.where}
@@ -3254,10 +3390,28 @@ export const register: Register = on => {
       fillNewTask()
     }
     const tasksRoot = (): void => browseTaskRoot($)
-    const setup = (): void => {
-      here.isChoosing = true
+    /** ≡ FOLDER: opens or closes the folder box. */
+    const toggleFolders = (): void => {
+      here.isFolderOpen = !here.isFolderOpen
       $.ui.invalidate('ui.render')
     }
+    /** manager ✎: the choice of the manager folder, unless DISPATCH_FOLDER sets it for this session. */
+    const editManager = (): void => {
+      if (here.isPinned) here.note = `The manager folder is set by DISPATCH_FOLDER (${here.folder ?? ''}). To use another, start Claude with another DISPATCH_FOLDER, or without it.`
+      else here.isChoosing = true
+      $.ui.invalidate('ui.render')
+    }
+    /** One line of the folder box: its name, the path shortened to fit, its ✎ key. */
+    const folderLine = (name: string, path: string, key: string, label: string, press: () => void) => (
+      <Box key={`${key}-line`} flexDirection="row" justifyContent="space-between">
+        <Text color={MUTED} wrap="truncate-end">{`${name.padEnd(9)}${shortPathOf(path, Math.max(8, room - 4 - 9 - 4))}`}</Text>
+        <Button key={key} plain label={label} onPress={press}>
+          <Text color={CALM} weight="bold">
+            {' ✎ '}
+          </Text>
+        </Button>
+      </Box>
+    )
 
     // Hand-off found and not asked yet: one card above the keys asks whether to use it here.
     const isAsking = here.hasHandoff && here.handoffChoice === undefined
@@ -3287,16 +3441,19 @@ export const register: Register = on => {
         {askHandoff}
         {/* The top keys, whole, in as many rows as the pane's width needs (each key is its label and a frame of one cell each side). */}
         {keyRowsOf(
-          [
-            { label: NEW_TASK, draw: () => keyButton('new-task', 'New task', NEW_TASK, GREEN, newTask) },
-            { label: SETUP, draw: () => keyButton('setup', 'Manager folder', SETUP, CALM, setup) },
-            ...(here.mode === 'session'
-              ? [
-                  { label: here.isPicking ? CHOOSING : TASKS_KEY, draw: () => keyButton('tasks-root', 'Task folder', here.isPicking ? CHOOSING : TASKS_KEY, here.isPicking ? MUTED : CALM, tasksRoot) },
-                  {
-                    label: RESTORE_KEY,
-                    draw: () =>
-                      keyButton('restore', 'Restore a snapshot', RESTORE_KEY, CALM, () => {
+          (() => {
+            // The top keys: one width for all (the longest label and a cell each side), labels centred, no fill.
+            const keys: { key: string; name: string; text: string; tint: string; press: () => void }[] = [
+              { key: 'setup', name: 'Folders', text: SETUP, tint: CALM, press: toggleFolders },
+              { key: 'new-task', name: 'New task', text: NEW_TASK, tint: GREEN, press: newTask },
+              ...(here.mode === 'session'
+                ? [
+                    {
+                      key: 'restore',
+                      name: 'Restore a snapshot',
+                      text: RESTORE_KEY,
+                      tint: CALM,
+                      press: () => {
                         if (here.isRestoreOpen) {
                           here.isRestoreOpen = false
                           $.ui.invalidate('ui.render')
@@ -3304,17 +3461,34 @@ export const register: Register = on => {
                           return
                         }
                         void openRestoreList($).catch(() => undefined)
-                      }),
-                  },
-                ]
-              : []),
-          ],
+                      },
+                    },
+                  ]
+                : []),
+            ]
+            const cells = Math.max(...keys.map(one => one.text.trim().length)) + 2
+
+            return keys.map(one => {
+              const label = centredOf(one.text.trim(), cells)
+
+              return { label, draw: () => keyButton(one.key, one.name, label, one.tint, one.press, false) }
+            })
+          })(),
           room,
         ).map((row, at) => (
           <Box key={`top-keys-${at}`} flexDirection="row" columnGap={1}>
             {row.map(one => one.draw())}
           </Box>
         ))}
+        {/* ≡ FOLDER pressed: the manager folder and (session mode) the task root, each with its own ✎; long paths keep their end. */}
+        {here.isFolderOpen && (
+          <Box key="folder-box" flexDirection="column" borderStyle="round" borderColor={CALM} paddingX={1}>
+            {chip('FOLDER', CALM)}
+            {folderLine('manager', here.folder ?? '', 'folder-manager-edit', 'Change the manager folder', editManager)}
+            {here.mode === 'session' &&
+              folderLine('tasks', here.isPicking ? 'choosing…' : (here.taskRoot ?? 'not chosen yet'), 'folder-tasks-edit', 'Change where task folders go', tasksRoot)}
+          </Box>
+        )}
         {/* ≡ RESTORE pressed: the snapshots under the task root, newest first; one pressed is restored. */}
         {here.mode === 'session' && here.isRestoreOpen && here.restoreList.length > 0 && (
           <Box flexDirection="column" borderStyle="round" borderColor={CALM} paddingX={1}>
@@ -3328,11 +3502,11 @@ export const register: Register = on => {
             ))}
           </Box>
         )}
-        {/* Where new task folders go (session mode): one line, its end kept. */}
-        {here.mode === 'session' && (
+        {/* Where new task folders go (session mode, the folder box closed): one muted line, its end kept. */}
+        {here.mode === 'session' && !here.isFolderOpen && (
           <Box paddingLeft={1}>
             <Text color={here.taskRoot === undefined ? AMBER : MUTED} wrap="truncate-start">
-              {here.taskRoot === undefined ? 'tasks: not chosen yet (≡ TASKS)' : `tasks ${here.taskRoot}`}
+              {here.taskRoot === undefined ? 'tasks: not chosen yet (≡ FOLDER, tasks ✎)' : shortPathOf(here.taskRoot, room - 1)}
             </Text>
           </Box>
         )}

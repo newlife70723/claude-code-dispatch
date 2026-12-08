@@ -60,9 +60,17 @@ function engine(
   on('fs.exists', (_, e) => ({ value: files.has(e.path) || [...files.keys()].some(path => path.toLowerCase().startsWith(`${e.path.toLowerCase().replace(/\\+$/, '')}\\`)) }))
   on('fs.list', (_, e) => {
     const dir = `${e.path.replace(/\\+$/, '')}\\`
-    const names = [...files.keys()].filter(path => path.startsWith(dir) && !path.slice(dir.length).includes('\\')).map(path => path.slice(dir.length))
+    const inside = [...files.keys()].filter(path => path.startsWith(dir)).map(path => path.slice(dir.length))
+    const names = inside.filter(rest => !rest.includes('\\'))
+    // A folder in it: the first part of a deeper path.
+    const dirs = [...new Set(inside.filter(rest => rest.includes('\\')).map(rest => rest.split('\\')[0] ?? ''))]
 
-    return { value: names.map(name => ({ name, kind: 'file' as const, size: (files.get(dir + name) ?? '').length, mtimeMs: 0, isLink: false })) }
+    return {
+      value: [
+        ...names.map(name => ({ name, kind: 'file' as const, size: (files.get(dir + name) ?? '').length, mtimeMs: 0, isLink: false })),
+        ...dirs.map(name => ({ name, kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false })),
+      ],
+    }
   })
   on('fs.write', (_, e) => {
     files.set(e.path, e.text)
@@ -370,8 +378,12 @@ test('in the manager, NEW TASK starts the request in the prompt, and FOLDER show
   await pane.press({ key: 'new-task' })
   for (let turn = 0; turn < 50; turn++) await Promise.resolve()
   expect(fills).toEqual(['New task: '])
+  // ≡ FOLDER opens the folder box; its manager ✎ shows the choice.
   await pane.press({ key: 'setup' })
   await pane.unmount()
+  const box = await $.ui.mount(PANE)
+  await box.press({ key: 'folder-manager-edit' })
+  await box.unmount()
   const again = await $.ui.mount(PANE)
   expect(await again.find({ type: 'Text', text: /Move the manager/ })).toBeDefined()
   await again.unmount()
@@ -1770,24 +1782,158 @@ test('snapshot: an old task folder is packed with an exact repo line, its note, 
   await pane.unmount()
 })
 
-test('the top keys fit the pane: at 44 columns ≡ RESTORE goes whole to a second row; at 80 all four share one; every key still presses', async ($, on) => {
+test('snapshot of a task with no repo: "none" recorded, the old Repo line kept as notes, the folder\'s other text files carried exactly (runtime, other notes, big and binary files left out and said), secrets in them refused; restore skips the repo checks and the executor starts in the task folder alone', async ($, on) => {
+  const files = sessionFiles()
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\Tasks' }))
+  // The old manager's task folder (another manager folder, as on the move).
+  const old = 'C:\\Old\\tasks\\jira-tidy'
+  files.set(`${old}\\brief.md`, '# jira-tidy: tidy the tickets\n\n- Repo / worktree: none of its own; reads (only) E:\\wt\\IUW-2008 and C:\\Users\\Eric\\iBuypower.NextJS\n- Branch: none\n- Allowed: no commits\n')
+  files.set(`${old}\\progress.md`, '# Progress: jira-tidy\n\n## Now\nDrafts written.\n')
+  files.set(`${old}\\ctx.json`, '{"ctx":40}')
+  files.set(`${old}\\hand-off\\2026-12-08-1209-jira-tidy.md`, 'TASK: jira-tidy\n')
+  files.set(`${old}\\hand-off\\2026-12-07-0900-older.md`, 'TASK: older\n')
+  const json = '{"type":"doc","content":[]}'
+  files.set(`${old}\\drafts\\adf\\IUW-2004.json`, json)
+  files.set(`${old}\\drafts\\md\\IUW-2004.md`, '# IUW-2004\n\n~~~~~~\ncode\n~~~~~~\n')
+  files.set(`${old}\\drafts\\conv.py`, 'import json\nprint("hi")\n')
+  files.set(`${old}\\drafts\\big.txt`, 'x'.repeat(300 * 1024))
+  files.set(`${old}\\drafts\\pic.png`, 'PNG')
+  const { runs } = sessionEngine(on, 'C:\\Mgr', files)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const run = async (args: string): Promise<string> => ((await $.command.run({ command: 'dispatch', args, ...RUN })) as { text?: string }).text ?? ''
+  const snapshots = (): string[] => [...files.keys()].filter(path => path.startsWith('E:\\Tasks\\_snapshots\\'))
+
+  // A secret in a draft: refused, the draft and line named.
+  files.set(`${old}\\drafts\\conv.py`, 'import json\nAPI_KEY = "a1b2c3d4e5f6g7h8"\n')
+  const refused = await run(`snapshot ${old} hand-off\\2026-12-08-1209-jira-tidy.md`)
+  expect(refused).toContain('drafts/conv.py, line 2: value of API_KEY')
+  expect(refused).not.toContain('a1b2c3d4e5f6g7h8')
+  expect(snapshots()).toHaveLength(0)
+  files.set(`${old}\\drafts\\conv.py`, 'import json\nprint("hi")\n')
+
+  // The brief says none: no repo needed, git never asked.
+  const said = await run(`snapshot ${old} hand-off\\2026-12-08-1209-jira-tidy.md`)
+  expect(said).toContain('Snapshot of jira-tidy written')
+  expect(said).toContain('no repo of its own')
+  expect(said).toContain('Also carried (3): drafts/adf/IUW-2004.json, drafts/conv.py, drafts/md/IUW-2004.md')
+  expect(said).toContain('ctx.json (runtime)')
+  expect(said).toContain('hand-off/ (only the chosen note)')
+  expect(said).toContain('drafts/big.txt (300 KB, too big)')
+  expect(said).toContain('drafts/pic.png (binary)')
+  expect(runs.some(one => one.argv[0] === 'git')).toBe(false)
+  const packed = files.get(snapshots()[0] ?? '') ?? ''
+  expect(packed).toContain('- Repo / worktree: none\n- Branch: none\n- HEAD: none\n')
+  expect(packed).toContain('- Repo / worktree: none\n- Repo notes (before the snapshot): none of its own; reads (only) E:\\wt\\IUW-2008 and C:\\Users\\Eric\\iBuypower.NextJS\n')
+  expect(packed).not.toContain('older.md')
+
+  // Restore: no repo checks; every file back exactly, the JSON without a newline it never had.
+  const path = snapshots()[0] ?? ''
+  expect(await run(`restore ${path}`)).toContain('Restored jira-tidy to E:\\Tasks\\jira-tidy')
+  expect(files.get('E:\\Tasks\\jira-tidy\\drafts\\adf\\IUW-2004.json')).toBe(json)
+  expect(files.get('E:\\Tasks\\jira-tidy\\drafts\\md\\IUW-2004.md')).toBe('# IUW-2004\n\n~~~~~~\ncode\n~~~~~~\n')
+  expect(files.get('E:\\Tasks\\jira-tidy\\drafts\\conv.py')).toBe('import json\nprint("hi")\n')
+  expect(files.get('E:\\Tasks\\jira-tidy\\hand-off\\2026-12-08-1209-jira-tidy.md')).toBe('TASK: jira-tidy\n')
+  expect(files.has('E:\\Tasks\\jira-tidy\\ctx.json')).toBe(false)
+  expect(files.has('E:\\Tasks\\jira-tidy\\drafts\\big.txt')).toBe(false)
+  expect(runs.some(one => one.argv[0] === 'git')).toBe(false)
+  // Its executor: in the task folder, no --add-dir.
+  await $.tool.call({ tool: 'mcp__dispatch__start_executor', task: 'jira-tidy', message: '[#5] go' } as never)
+  const bg = runs.find(one => one.argv.includes('--bg'))
+  expect(bg?.cwd).toBe('E:\\Tasks\\jira-tidy')
+  expect(bg?.argv).not.toContain('--add-dir')
+
+  // --no-repo names it so for a brief whose line has a path.
+  files.set(`${old}\\brief.md`, '# jira-tidy\n\n- Repo / worktree: E:\\wt\\IUW-2008\n- Branch: x\n')
+  expect(await run(`snapshot ${old} --no-repo`)).toContain('no repo of its own')
+})
+
+test('the top keys: ≡ FOLDER, + NEW TASK, ≡ RESTORE in one row at 44 columns, one width, labels centred, no fill; no ≡ TASKS; whole keys wrap when narrower', async ($, on) => {
   const files = sessionFiles()
   sessionEngine(on, 'C:\\Mgr', files)
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
-  const rowsAt = async (columns: number): Promise<number> => {
+  const look = async (columns: number): Promise<{ rows: number; labels: { text: string; backgroundColor?: string }[] }> => {
     const pane = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: columns } })
-    for (const key of ['new-task', 'setup', 'tasks-root', 'restore']) expect((await pane.findAll({ type: 'Button', key })).length).toBe(1)
+    for (const key of ['setup', 'new-task', 'restore']) expect((await pane.findAll({ type: 'Button', key })).length).toBe(1)
+    expect(await pane.findAll({ type: 'Button', key: 'tasks-root' })).toHaveLength(0)
     let rows = 0
     while ((await pane.findAll({ type: 'Box', key: `top-keys-${rows}` })).length > 0) rows++
+    const labels = (await pane.findAll({ type: 'Text', text: /^ *(≡ FOLDER|\+ NEW TASK|≡ RESTORE) *$/ })) as unknown as { text: string; backgroundColor?: string }[]
     await pane.unmount()
 
-    return rows
+    return { rows, labels }
   }
-  // 14 + 12 + 11 cells and the gaps fit 44; ≡ RESTORE (13) goes whole to a second row. At 80 one row holds all four.
-  expect(await rowsAt(44)).toBe(2)
-  expect(await rowsAt(80)).toBe(1)
-  expect(await rowsAt(30)).toBe(2)
+  // Three keys of 12 cells and their frames, with the gaps: 44 cells, one row.
+  const narrow = await look(44)
+  expect(narrow.rows).toBe(1)
+  expect(narrow.labels.map(one => one.text)).toEqual(['  ≡ FOLDER  ', ' + NEW TASK ', ' ≡ RESTORE  '])
+  expect(narrow.labels.map(one => one.backgroundColor)).toEqual([undefined, undefined, undefined])
+  // Narrower, whole keys go to the next row: two fit 30 cells, one a row at the least (24).
+  expect((await look(30)).rows).toBe(2)
+  expect((await look(24)).rows).toBe(3)
+})
+
+test('≡ FOLDER opens a box with the manager folder and the task root, each with ✎ (tasks ✎ chooses the root); pressed again it closes; 📸 sits on each card row', async ($, on) => {
+  const files = sessionFiles()
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\some\\very\\long\\path\\to\\the\\manager-task' }))
+  const fills: string[] = []
+  sessionEngine(on, 'C:\\Mgr', files, { picked: 'E:\\manager-task' })
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+
+    return { isFilled: true }
+  })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  let pane = await $.ui.mount(PANE)
+  // Closed: the task root alone, muted, its end kept with … where long; no box.
+  expect(await pane.find({ type: 'Text', text: 'E:\\some\\very\\long\\path\\to\\the\\manager-task' })).toBeDefined()
+  expect(await pane.findAll({ type: 'Button', key: 'folder-tasks-edit' })).toHaveLength(0)
+  await pane.press({ key: 'setup' })
+  await pane.unmount()
+  pane = await $.ui.mount(PANE)
+  const lines = (await pane.findAll({ type: 'Text', text: /^(manager|tasks) / })).map(one => one.text)
+  expect(lines[0]).toBe('manager  C:\\Mgr')
+  expect(lines[1]).toBe('tasks    …\\path\\to\\the\\manager-task')
+  // The name, the path, the frame and padding, the ✎: within 44 cells.
+  for (const line of lines) expect(line.length).toBeLessThanOrEqual(44 - 4 - 4)
+  // tasks ✎ is what ≡ TASKS was: the folder window, then the root kept.
+  await pane.press({ key: 'folder-tasks-edit' })
+  await settled()
+  expect(JSON.parse(files.get('C:\\Home\\.claude\\dispatch.json') ?? '{}').taskRoot).toBe('E:\\manager-task')
+  await pane.unmount()
+  pane = await $.ui.mount(PANE)
+  expect(await pane.find({ type: 'Text', text: 'tasks    E:\\manager-task' })).toBeDefined()
+  // 📸 on the card row puts "Snapshot <id>" in the prompt.
+  await pane.press({ key: 'snapshot-CA-graphmail' })
+  await settled()
+  expect(fills.at(-1)).toBe('Snapshot CA-graphmail')
+  // Pressed again: the box closes, the line under the keys is back.
+  await pane.press({ key: 'setup' })
+  await pane.unmount()
+  pane = await $.ui.mount(PANE)
+  expect(await pane.findAll({ type: 'Button', key: 'folder-manager-edit' })).toHaveLength(0)
+  expect(await pane.find({ type: 'Text', text: 'E:\\manager-task' })).toBeDefined()
+  await pane.unmount()
+})
+
+test('with DISPATCH_FOLDER, manager ✎ says the folder is set by it and opens no choice', async ($, on) => {
+  const files = sessionFiles()
+  for (const [path, text] of [...files]) if (path.startsWith('C:\\Mgr\\')) files.set(path.replace('C:\\Mgr\\', 'C:\\New\\'), text)
+  sessionEngine(on, 'C:\\New', files, { env: { DISPATCH_FOLDER: 'C:\\New' } })
+  await $.session.start({ cwd: 'C:\\New', surface: 'terminal', isInteractive: true })
+  await settled()
+  let pane = await $.ui.mount(PANE)
+  await pane.press({ key: 'setup' })
+  await pane.unmount()
+  pane = await $.ui.mount(PANE)
+  await pane.press({ key: 'folder-manager-edit' })
+  await pane.unmount()
+  pane = await $.ui.mount(PANE)
+  expect(await pane.find({ type: 'Text', text: /set by DISPATCH_FOLDER \(C:\\New\)/ })).toBeDefined()
+  expect(await pane.findAll({ type: 'Text', text: /Move the manager/ })).toHaveLength(0)
+  await pane.unmount()
 })
 
 test('without DISPATCH_FOLDER, executors get no --plugin-dir and their settings no DISPATCH_FOLDER', async ($, on) => {
@@ -1891,7 +2037,7 @@ test('task root: a new task gets <root>\\<id>; its executor session starts there
   expect(sends.at(-1)?.text).toBe('[#7] still here')
 })
 
-test('task root in the pane: ≡ TASKS shows and chooses it; NEW TASK with none chosen opens the folder window first, then starts the request', async ($, on) => {
+test('task root in the pane: the line under the keys shows it; NEW TASK with none chosen opens the folder window first, then starts the request', async ($, on) => {
   const files = sessionFiles()
   const fills: string[] = []
   sessionEngine(on, 'C:\\Mgr', files, { picked: 'E:\\manager-task' })
@@ -1910,12 +2056,11 @@ test('task root in the pane: ≡ TASKS shows and chooses it; NEW TASK with none 
   expect(fills).toEqual(['New task: '])
   await pane.unmount()
   pane = await $.ui.mount(PANE)
-  expect(await pane.find({ type: 'Text', text: 'tasks E:\\manager-task' })).toBeDefined()
-  // Chosen: NEW TASK goes straight to the prompt, and ≡ TASKS opens the folder window again.
+  expect(await pane.find({ type: 'Text', text: 'E:\\manager-task' })).toBeDefined()
+  // Chosen: NEW TASK goes straight to the prompt.
   await pane.press({ key: 'new-task' })
   await settled()
   expect(fills).toEqual(['New task: ', 'New task: '])
-  expect(await pane.find({ type: 'Text', text: / ≡ TASKS / })).toBeDefined()
   await pane.unmount()
 })
 
