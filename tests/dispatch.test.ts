@@ -612,7 +612,7 @@ test('executors run on opus by default; /dispatch model shows it, changes it, ke
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   // Nothing kept yet: opus, registered and named in the rules' step 4.
   expect(models).toEqual(['opus'])
-  expect(rules()).toContain('name "<id>", in the background. Its prompt is the task folder\'s full path plus anything the person just said. Pass model "opus" (the dispatch model setting). So for every executor you start.')
+  expect(rules()).toContain('name "<id>" where the Agent tool takes one, in the background. Its prompt is the task folder\'s full path plus anything the person just said. Pass model "opus" (the dispatch model setting). So for every executor you start.')
   expect(await run('model')).toContain('Executors run on opus. /dispatch model opus|sonnet|haiku|fable|inherit changes it (default opus).')
 
   // A name it does not know changes nothing.
@@ -1090,6 +1090,68 @@ test("auto hand-off: an executor whose context reaches its repo's auto fill read
   // The rules: the executor follows the note; the manager goes on from an unasked HANDED_OFF.
   const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
   expect(rules).toContain('An executor may also return HANDED_OFF unasked')
+})
+
+test('an executor started with no name is found by its agent id (the Agent result, else the brief): live ctx, ctx.json at its report, the auto hand-off note', async ($, on) => {
+  const files = handoffFiles()
+  const places = 'C:\\Home\\.claude\\hand-off-places.json'
+  files.set(places, JSON.stringify({ 'e:\\wt\\ca-be': { folder: 'E:\\wt\\CA-be\\hand-off', exchanges: 10, commits: 5, auto: 50 } }))
+  const store = new Map<string, unknown>([['handoff', 'on']])
+  let tokens = 90_000
+  engine(on, files, 'C:\\Mgr', [], store)
+  on('command.list', () => ({ value: [{ name: 'handoff', description: 'Compact by hand-off', source: 'plugin' as const }] }))
+  // No names: u1 was started by an Agent call this session saw; adba238dda4236fd6 is the one on CA-graphmail's brief.
+  const agents = [
+    { id: 'u1', type: 'dispatch:executor', status: 'running' as 'running' | 'idle', description: 'IUW' },
+    { id: 'adba238dda4236fd6', type: 'dispatch:executor', status: 'running' as 'running' | 'idle', description: 'CA' },
+    { id: 'u9', type: 'dispatch:executor', status: 'running' as 'running' | 'idle', description: 'unknown' },
+  ]
+  on('agent.list', () => ({ value: agents }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200_000 }, rateLimits: [] } }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not a repo', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('state.set', () => ({ value: { isSet: true as const, version: 1 } }))
+  on('turn.step', async function* (_, e) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use' as const, usage: { input_tokens: tokens, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 10, model: e.model } }
+  })
+  on('tool.call', (_, e) => ({ result: e.tool === 'Agent' ? { status: 'async_launched', agentId: 'u1' } : {} }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  const step = async (agentId: string): Promise<void> => {
+    for await (const _ of $.turn.step({ turnId: 't', index: 0, model: 'm', messageCount: 1, agentId })) {
+      // no chunks
+    }
+  }
+  const ctxShown = async () => {
+    await $.command.run({ command: 'dispatch', args: '', ...RUN })
+    await settled()
+    const pane = await $.ui.mount(PANE)
+    const shown = (await pane.findAll({ type: 'Text', text: /ctx \d+%/ })).map(one => one.text)
+    await pane.unmount()
+
+    return shown
+  }
+
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  // The manager starts IUW-2011-secrets' executor with no name: the task comes from the prompt's folder, the id from the result.
+  await $.tool.call({ tool: 'Agent', subagent_type: 'dispatch:executor', description: 'IUW', prompt: '[#1] C:\\Mgr\\tasks\\IUW-2011-secrets' } as never)
+  await settled()
+  for (const id of ['u1', 'adba238dda4236fd6', 'u9']) await step(id)
+  // Live numbers on both cards (IUW-2011-secrets, then CA-graphmail); the unknown agent counts for no task.
+  expect(await ctxShown()).toEqual(['  ctx 45%', '  ctx 45%'])
+  // The auto hand-off note reaches CA-graphmail's executor (its repo has auto 50%) over the fill.
+  tokens = 110_000
+  await step('adba238dda4236fd6')
+  const done = await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'adba238dda4236fd6' } as never)
+  expect((done.context ?? []).join('\n')).toContain('[dispatch] Your context is 55% full')
+  // Each reports: its fill is kept in its own task's ctx.json.
+  await $.turn.complete({ answer: 'STATUS: DONE #1', durationMs: 1, isAborted: false, turnId: 't', agentId: 'u1', reason: 'answer' })
+  await $.turn.complete({ answer: 'STATUS: NEEDS_INPUT', durationMs: 1, isAborted: false, turnId: 't', agentId: 'adba238dda4236fd6', reason: 'answer' })
+  await $.turn.complete({ answer: 'STATUS: DONE', durationMs: 1, isAborted: false, turnId: 't', agentId: 'u9', reason: 'answer' })
+  expect(JSON.parse(files.get('C:\\Mgr\\tasks\\IUW-2011-secrets\\ctx.json') ?? '{}').ctx).toBe(45)
+  expect(JSON.parse(files.get('C:\\Mgr\\tasks\\CA-graphmail\\ctx.json') ?? '{}').ctx).toBe(55)
+  expect([...files.keys()].filter(path => path.endsWith('ctx.json')).length).toBe(2)
+  // The rule tells the manager to name an executor only where the Agent tool takes a name.
+  expect(files.get('C:\\Mgr\\.dispatch\\manager.md') ?? '').toContain('name "<id>" where the Agent tool takes one')
 })
 
 test("in the manager, a task's name puts \"[<id>] \" in front of the prompt, keeping the draft; the chevron alone opens the card", async ($, on) => {

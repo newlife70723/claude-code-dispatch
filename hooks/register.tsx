@@ -511,6 +511,20 @@ async function agentTaskOf($: EngineInterface, agentId: string, live: readonly {
   return key === undefined ? undefined : marks.tasks[key]?.id
 }
 
+/**
+ * The task an executor works on: by its name where it has one (the Agent
+ * call's `name`, "<id>"), else by its agent id: the id kept from the Agent
+ * result that started it, then the briefs' "- Executor:" lines. An executor
+ * started with no name (an Agent tool that takes none) is found this way.
+ */
+async function taskOfAgent($: EngineInterface, agent: { id: string; name?: string }, live: readonly { id: string; name?: string; type: string }[]): Promise<Board['tasks'][number] | undefined> {
+  const same = (id: string | undefined) => here.board.tasks.find(task => id !== undefined && task.id.toLowerCase() === id.trim().toLowerCase())
+  const byName = same(agent.name)
+  if (byName !== undefined) return byName
+
+  return same(await agentTaskOf($, agent.id, live).catch(() => undefined))
+}
+
 /** The task an executor message goes to: an Agent call starting an executor, or a SendMessage to a task's name or an executor's agent id. */
 export function refTaskOf(board: Board, live: readonly { id: string; name?: string; type: string }[], call: Record<string, unknown>): string | undefined {
   const byName = (name: unknown): string | undefined => (typeof name === 'string' ? board.tasks.find(task => task.id.toLowerCase() === name.trim().toLowerCase())?.id : undefined)
@@ -760,7 +774,7 @@ export const autoHandoffNote = (fill: number, auto: number): string =>
 
 /**
  * The auto hand-off note for the agent that just used a tool, or undefined.
- * Only for a dispatch executor (type dispatch:executor, named as a task) whose
+ * Only for a dispatch executor (type dispatch:executor, found as a task's by taskOfAgent) whose
  * task's repo has hand-off settings with an auto fill, while hand-off is on,
  * and only once per crossing: said when the context (as its last model
  * response measured it) first reaches the fill, again only after it fell
@@ -770,9 +784,10 @@ async function autoNoteFor($: EngineInterface, agentId: string): Promise<string 
   if (!isHandoffOn()) return undefined
   const tokens = here.agentTokens.get(agentId)
   if (tokens === undefined) return undefined
-  const agent = (await $.agent.list().catch(() => [])).find(one => one.id === agentId)
+  const agents = await $.agent.list().catch(() => [])
+  const agent = agents.find(one => one.id === agentId)
   if (agent === undefined || agent.type !== 'dispatch:executor') return undefined
-  const task = here.board.tasks.find(one => one.id.toLowerCase() === agent.name?.toLowerCase())
+  const task = await taskOfAgent($, agent, agents)
   const repo = task === undefined ? undefined : here.board.repos[task.id]
   const auto = repo === undefined ? undefined : settingsPartsOf(here.places, repo)?.auto
   const fill = auto === undefined ? undefined : await fillOf($, tokens, agentId)
@@ -947,9 +962,10 @@ async function fillOf($: EngineInterface, tokens: number, agentId?: string): Pro
 async function keepLastCtx($: EngineInterface, agentId: string): Promise<void> {
   if (here.folder === undefined) return
   const tokens = here.agentTokens.get(agentId)
-  const agent = (await $.agent.list().catch(() => [])).find(one => one.id === agentId)
+  const agents = await $.agent.list().catch(() => [])
+  const agent = agents.find(one => one.id === agentId)
   if (tokens === undefined || agent === undefined || agent.type !== 'dispatch:executor') return
-  const task = here.board.tasks.find(one => one.id.toLowerCase() === agent.name?.toLowerCase())
+  const task = await taskOfAgent($, agent, agents)
   const fill = await fillOf($, tokens, agentId)
   if (task === undefined || fill === undefined) return
   here.reported.add(agentId)
@@ -970,8 +986,8 @@ export const contextTokensOf = (usage: { input_tokens: number; cache_read_input_
 
 /**
  * The context fill of each task's executor: the agents of this session of
- * type dispatch:executor, live, and named as a task (the manager starts each
- * with name "<id>"), whose last model response this mod saw. The window is
+ * type dispatch:executor, live, and found as a task's (taskOfAgent: by name,
+ * else by agent id), whose last model response this mod saw. The window is
  * that of the executor's own model (windowOf), which may not be the session's.
  */
 async function checkContext($: EngineInterface): Promise<void> {
@@ -979,10 +995,15 @@ async function checkContext($: EngineInterface): Promise<void> {
   const agents = await $.agent.list().catch(() => [])
   const ctx: Record<string, number> = {}
   const live = new Set<string>()
+  // Each live executor's task, newest last, so the newest of a task wins.
+  const working: { agent: (typeof agents)[number]; task: string }[] = []
+  for (const one of agents) {
+    if (one.type !== 'dispatch:executor' || !LIVE.has(one.status)) continue
+    const task = await taskOfAgent($, one, agents)
+    if (task !== undefined) working.push({ agent: one, task: task.id })
+  }
   for (const task of here.board.tasks) {
-    const agent = [...agents]
-      .reverse()
-      .find(one => one.type === 'dispatch:executor' && LIVE.has(one.status) && one.name?.toLowerCase() === task.id.toLowerCase())
+    const agent = [...working].reverse().find(one => one.task === task.id)?.agent
     if (agent !== undefined) live.add(task.id)
     // One that reported and waits (idle) is not live: its card shows the kept number.
     const tokens = agent === undefined || here.reported.has(agent.id) ? undefined : here.agentTokens.get(agent.id)
@@ -1035,7 +1056,7 @@ function managerRules(folder: string, model: ExecutorModel): string {
     '1. Choose a short id (the ticket key if there is one).',
     `2. Create ${join(folder, 'tasks', '<id>', 'brief.md')} from ${join(folder, 'tasks', '_template', 'brief.md')}: goal, repo and worktree (full path), branch, references, constraints, what is allowed (commit, push), done when. Show it to the person before starting if anything in it is a guess.`,
     `3. Create progress.md beside it from the template, and add the task's row to tasks.md (status running).`,
-    `4. Start an executor: the Agent tool with subagent_type "dispatch:executor", name "<id>", in the background. Its prompt is the task folder's full path plus anything the person just said. ${modelRule(model)} So for every executor you start.`,
+    `4. Start an executor: the Agent tool with subagent_type "dispatch:executor", name "<id>" where the Agent tool takes one, in the background. Its prompt is the task folder's full path plus anything the person just said. ${modelRule(model)} So for every executor you start.`,
     `5. Record the executor's agent id (the Agent tool's result gives it) in the task's brief.md, as the line "${EXECUTOR_LINE}<agentId>" under the Branch line. Where the line already names an id, the new one goes first and the old ones are kept after it: "${EXECUTOR_LINE}<new id> (earlier: <old ids>)".`,
     'An urgent task works the same way: a new folder, a new executor. The running executors keep going.',
     '',
