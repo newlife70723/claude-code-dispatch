@@ -710,8 +710,9 @@ async function readBoard($: EngineInterface, folder: string, chosen: string | un
     if (kept !== undefined) lastCtx[one.id] = kept
     const all = reposOf(brief)
     if (all.length > 0) repoLists[one.id] = all
-    const commit = commitPlanOf(await readText($, join(dirs[one.id] ?? '', COMMIT_PLAN_FILE))) !== undefined
-    const push = pushPlanOf(await readText($, join(dirs[one.id] ?? '', PUSH_PLAN_FILE))) !== undefined
+    // A waiting plan, usable or not: a broken one still lights the key, and its press says what is wrong.
+    const commit = readCommitPlan(await readText($, join(dirs[one.id] ?? '', COMMIT_PLAN_FILE))) !== undefined
+    const push = readPushPlan(await readText($, join(dirs[one.id] ?? '', PUSH_PLAN_FILE))) !== undefined
     if (commit || push) plans[one.id] = { commit, push }
   }
 
@@ -1850,33 +1851,124 @@ export type PushPlan = { repo: string; branch: string; remote: string }
 
 const textOf = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined)
 
+/**
+ * A plan file read: none (no file, empty, or done already), a usable plan
+ * (with notes for the question, such as keys the mod does not use), or what is
+ * wrong with it, each problem naming its key, for a toast.
+ */
+export type PlanRead<T> = undefined | { plan: T; notes: string[] } | { problems: string[] }
+
+/** The JSON object of a waiting plan file; undefined where there is none or it is done. */
+function planObjectOf(text: string | undefined): undefined | { object: Record<string, unknown> } | { problems: string[] } {
+  if (text === undefined || text.trim() === '') return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    return { problems: [`not valid JSON (${firstLineOf(error instanceof Error ? error.message : String(error))})`] }
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return { problems: ['not a JSON object'] }
+  const object = parsed as Record<string, unknown>
+
+  return object.done !== undefined ? undefined : { object }
+}
+
+/** What is wrong with a required text key, or undefined. */
+const textProblemOf = (object: Record<string, unknown>, key: string): string | undefined =>
+  object[key] === undefined ? `"${key}" missing` : textOf(object[key]) === undefined ? `"${key}" is not a text` : undefined
+
+/** An author (or committer) as {"name", "email"} or as "Name <email>"; undefined where it is neither. */
+export function personOf(value: unknown): { name: string; email: string } | undefined {
+  if (typeof value === 'string') {
+    const match = /^\s*(.*?)\s*<\s*([^<>\s]+@[^<>\s]+)\s*>\s*$/.exec(value)
+    const name = textOf(match?.[1])
+
+    return match === null || name === undefined ? undefined : { name, email: match[2] as string }
+  }
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const [name, email] = [(value as Record<string, unknown>).name, (value as Record<string, unknown>).email].map(textOf)
+
+  return name === undefined || email === undefined || !email.includes('@') ? undefined : { name, email }
+}
+
+const COMMIT_PLAN_KEYS = new Set(['repo', 'branch', 'head', 'files', 'message', 'author', 'committer'])
+const PUSH_PLAN_KEYS = new Set(['repo', 'branch', 'remote'])
+
+/** Keys the mod does not use, said in the question (never a refusal). */
+function unusedKeysNote(object: Record<string, unknown>, known: Set<string>, why: string): string[] {
+  const unused = Object.keys(object).filter(key => !known.has(key))
+
+  return unused.length === 0 ? [] : [`Not used from the plan: ${unused.join(', ')} (${why})`]
+}
+
+/**
+ * A commit plan read. Taken as well: an author written "Name <email>", a head
+ * shortened to 7 or more hex digits (it must start the repo's HEAD), and a
+ * committer equal to the author. Refused, naming the key: a missing or
+ * malformed key, a committer other than the author.
+ */
+export function readCommitPlan(text: string | undefined): PlanRead<CommitPlan> {
+  const read = planObjectOf(text)
+  if (read === undefined || 'problems' in read) return read
+  const plan = read.object
+  const problems = ['repo', 'branch', 'message'].map(key => textProblemOf(plan, key)).filter((one): one is string => one !== undefined)
+  const head = textOf(plan.head)
+  if (plan.head === undefined) problems.push('"head" missing')
+  else if (head === undefined || !/^[0-9a-f]{7,40}$/i.test(head)) problems.push(`"head" is not a commit sha (7 to 40 hex digits): ${JSON.stringify(plan.head)}`)
+  const files = Array.isArray(plan.files) ? plan.files.map(textOf) : undefined
+  if (plan.files === undefined) problems.push('"files" missing')
+  else if (files === undefined || files.length === 0) problems.push('"files" is not a list of paths')
+  else if (files.some(one => one === undefined)) problems.push('"files" holds an entry that is not a path')
+  const author = personOf(plan.author)
+  if (plan.author === undefined) problems.push('"author" missing')
+  else if (author === undefined) problems.push('"author" is neither {"name": "...", "email": "..."} nor "Name <email>"')
+  if (plan.committer !== undefined) {
+    const committer = personOf(plan.committer)
+    if (committer === undefined) problems.push('"committer" is neither {"name": "...", "email": "..."} nor "Name <email>"')
+    else if (author !== undefined && (committer.name !== author.name || committer.email.toLowerCase() !== author.email.toLowerCase())) problems.push('"committer" differs from "author" (the mod commits with the author as committer too)')
+  }
+  if (problems.length > 0 || author === undefined || head === undefined || files === undefined) return { problems }
+
+  return {
+    plan: { repo: textOf(plan.repo) as string, branch: textOf(plan.branch) as string, head: head.toLowerCase(), files: files as string[], message: textOf(plan.message) as string, author },
+    notes: unusedKeysNote(plan, COMMIT_PLAN_KEYS, 'the mod commits only; a push needs its own plan and ↑'),
+  }
+}
+
+/** A push plan read (remote: origin where none is named); refused, naming the key, where repo or branch is missing or not a text. */
+export function readPushPlan(text: string | undefined): PlanRead<PushPlan> {
+  const read = planObjectOf(text)
+  if (read === undefined || 'problems' in read) return read
+  const plan = read.object
+  const problems = ['repo', 'branch'].map(key => textProblemOf(plan, key)).filter((one): one is string => one !== undefined)
+  if (plan.remote !== undefined && textOf(plan.remote) === undefined) problems.push('"remote" is not a text')
+  if (problems.length > 0) return { problems }
+
+  return { plan: { repo: textOf(plan.repo) as string, branch: textOf(plan.branch) as string, remote: textOf(plan.remote) ?? 'origin' }, notes: unusedKeysNote(plan, PUSH_PLAN_KEYS, 'the mod pushes that branch to that remote only') }
+}
+
 /** A commit plan as the executor wrote it; undefined where it is broken, incomplete, or done already. */
 export function commitPlanOf(text: string | undefined): CommitPlan | undefined {
-  try {
-    const plan = JSON.parse(text ?? '') as Record<string, unknown>
-    if (plan.done !== undefined) return undefined
-    const author = (plan.author ?? {}) as Record<string, unknown>
-    const files = Array.isArray(plan.files) ? plan.files.flatMap(one => (textOf(one) === undefined ? [] : [textOf(one) as string])) : []
-    const [repo, branch, head, message, name, email] = [plan.repo, plan.branch, plan.head, plan.message, author.name, author.email].map(textOf)
-    if (repo === undefined || branch === undefined || head === undefined || message === undefined || name === undefined || email === undefined || files.length === 0) return undefined
+  const read = readCommitPlan(text)
 
-    return { repo, branch, head, files, message, author: { name, email } }
-  } catch {
-    return undefined
-  }
+  return read !== undefined && 'plan' in read ? read.plan : undefined
 }
 
 /** A push plan as the executor wrote it; undefined where it is broken, incomplete, or done already. */
 export function pushPlanOf(text: string | undefined): PushPlan | undefined {
-  try {
-    const plan = JSON.parse(text ?? '') as Record<string, unknown>
-    if (plan.done !== undefined) return undefined
-    const [repo, branch, remote] = [plan.repo, plan.branch, plan.remote ?? 'origin'].map(textOf)
+  const read = readPushPlan(text)
 
-    return repo === undefined || branch === undefined || remote === undefined ? undefined : { repo, branch, remote }
-  } catch {
-    return undefined
-  }
+  return read !== undefined && 'plan' in read ? read.plan : undefined
+}
+
+/** A planned path as git lists it: forward slashes, no leading ./ or trailing slash. */
+const gitPathOf = (file: string): string => file.replace(/\\/g, '/').replace(/^(\.\/)+/, '').replace(/\/+$/, '')
+
+/** Whether a path git listed falls under a planned path (that file, or a folder holding it); case ignored, as on Windows. */
+const isUnder = (listed: string, planned: string): boolean => {
+  const [path, spec] = [listed.toLowerCase(), gitPathOf(planned).toLowerCase()]
+
+  return spec === '' || spec === '.' || path === spec || path.startsWith(`${spec}/`)
 }
 
 /** Why a planned file may not be committed: not a path inside the repo, or a local-only kind (.env…). */
@@ -1920,17 +2012,35 @@ async function personSaysYes($: EngineInterface, question: string, yes: string, 
  */
 export async function commitByPlan($: EngineInterface, id: string, repos: readonly string[]): Promise<string | undefined> {
   const planPath = join(taskFolderOf(id), COMMIT_PLAN_FILE)
-  const plan = commitPlanOf(await readText($, planPath))
-  if (plan === undefined) return undefined
+  const read = readCommitPlan(await readText($, planPath))
+  if (read === undefined) return undefined
+  if ('problems' in read) return `${id}: not committed: ${COMMIT_PLAN_FILE} is wrong: ${read.problems.join('; ')}. Ask the executor for a new plan.`
+  const { plan, notes } = read
   const repo = repoOnLineOf(plan.repo, repos)
   if (repo === undefined) return `${id}: not committed: the plan names ${plan.repo}, which is not on the brief's Repo line (${repos.join(', ') || 'none'})`
   const branch = await gitLine($, repo, ['rev-parse', '--abbrev-ref', 'HEAD'])
   const head = await gitLine($, repo, ['rev-parse', 'HEAD'])
-  if (branch !== plan.branch || head !== plan.head) return `${id}: not committed: the repo moved since the plan (plan ${plan.branch} at ${plan.head.slice(0, 8)}, repo ${branch ?? '?'} at ${(head ?? '?').slice(0, 8)}). Ask the executor for a new plan.`
+  // A shortened head is taken where it starts the repo's HEAD.
+  if (branch !== plan.branch || head === undefined || !head.toLowerCase().startsWith(plan.head)) return `${id}: not committed: the repo moved since the plan (plan ${plan.branch} at ${plan.head.slice(0, 8)}, repo ${branch ?? '?'} at ${(head ?? '?').slice(0, 8)}). Ask the executor for a new plan.`
   const problems = plan.files.map(planFileProblemOf).filter((one): one is string => one !== undefined)
   if (problems.length > 0) return `${id}: not committed: ${problems.join('; ')}`
   const status = await git($, repo, ['status', '--porcelain=v1', '--untracked-files=all', '--', ...plan.files])
   if (status === undefined || status.code !== 0) return `${id}: not committed: git could not read ${repo}`
+  /**
+   * Where each planned path is: in the index or the working tree (git add
+   * takes it, a removal on disk included), else only in HEAD (a deletion
+   * staged by git rm: git add would fail on it, commit --only takes it from
+   * HEAD), else nowhere (refused). A path with wildcards is left to git.
+   */
+  const present = await git($, repo, ['ls-files', '-z', '--cached', '--others', '--', ...plan.files])
+  const committed = await git($, repo, ['ls-tree', '-r', '-z', '--name-only', 'HEAD', '--', ...plan.files])
+  if (present === undefined || present.code !== 0 || committed === undefined || committed.code !== 0) return `${id}: not committed: git could not read ${repo}`
+  const listOf = (out: string): string[] => out.split('\0').filter(one => one !== '')
+  const [here, inHead] = [listOf(present.out), listOf(committed.out)]
+  const isPattern = (file: string): boolean => /[*?[]/.test(file)
+  const toAdd = plan.files.filter(file => isPattern(file) || here.some(path => isUnder(path, file)))
+  const nowhere = plan.files.filter(file => !toAdd.includes(file) && !inHead.some(path => isUnder(path, file)))
+  if (nowhere.length > 0) return `${id}: not committed: not in HEAD, the index or the working tree: ${nowhere.join(', ')}`
   if (status.out.trim() === '') return `${id}: nothing to commit in the planned files`
   const author = `${plan.author.name} <${plan.author.email}>`
   const question = [
@@ -1943,11 +2053,14 @@ export async function commitByPlan($: EngineInterface, id: string, repos: readon
     ...plan.message.trim().split(/\r?\n/).map(line => `  ${line}`),
     '',
     `Author and committer: ${author}`,
+    ...notes,
     'Nothing is pushed.',
   ].join('\n')
   if (!(await personSaysYes($, question, 'Commit', 'Commit'))) return `${id}: not committed (your answer)`
-  const added = await git($, repo, ['add', '--', ...plan.files])
-  if (added === undefined || added.code !== 0) return `${id}: not committed: git add failed: ${firstLineOf(added?.err ?? '')}`
+  if (toAdd.length > 0) {
+    const added = await git($, repo, ['add', '--', ...toAdd])
+    if (added === undefined || added.code !== 0) return `${id}: not committed: git add failed: ${firstLineOf(added?.err ?? '')}`
+  }
   const identity = ['-c', `user.name=${plan.author.name}`, '-c', `user.email=${plan.author.email}`]
   const made = await git($, repo, [...identity, 'commit', '--only', '-F', '-', '--', ...plan.files], `${plan.message.trim()}\n`)
   if (made === undefined || made.code !== 0) return `${id}: not committed: git commit failed: ${firstLineOf(made?.err || made?.out || '')}`
@@ -1965,8 +2078,10 @@ export async function commitByPlan($: EngineInterface, id: string, repos: readon
  */
 export async function pushByPlan($: EngineInterface, id: string, repos: readonly string[]): Promise<string | undefined> {
   const planPath = join(taskFolderOf(id), PUSH_PLAN_FILE)
-  const plan = pushPlanOf(await readText($, planPath))
-  if (plan === undefined) return undefined
+  const read = readPushPlan(await readText($, planPath))
+  if (read === undefined) return undefined
+  if ('problems' in read) return `${id}: not pushed: ${PUSH_PLAN_FILE} is wrong: ${read.problems.join('; ')}. Ask the executor for a new plan.`
+  const { plan, notes } = read
   const repo = repoOnLineOf(plan.repo, repos)
   if (repo === undefined) return `${id}: not pushed: the plan names ${plan.repo}, which is not on the brief's Repo line (${repos.join(', ') || 'none'})`
   const branch = await gitLine($, repo, ['rev-parse', '--abbrev-ref', 'HEAD'])
@@ -1988,6 +2103,7 @@ export async function pushByPlan($: EngineInterface, id: string, repos: readonly
     tracked === undefined ? 'New on the remote; its last commits:' : 'Commits not on the remote yet:',
     ...commits.split(/\r?\n/).map(line => `  ${line}`),
     '',
+    ...notes,
     'Not forced.',
   ].join('\n')
   if (!(await personSaysYes($, question, 'Push', 'Push'))) return `${id}: not pushed (your answer)`
@@ -2676,7 +2792,7 @@ function executorPrompt(folder: string): string {
     '',
     '## When the manager asks you to commit (“Commit <id>”) or push (“Push <id>”)',
     "1. Prepare only, in the repo and branch the brief names; never run `git commit` or `git push` yourself, not even after a yes. The person's press on the task card's ✓ or ↑ runs it, through the dispatch mod.",
-    `2. Commit: check \`git status\`, choose the files and write the message; leave out files the rules say stay local, and name them. Write ${COMMIT_PLAN_FILE} in your task folder: {"repo": "<the repo, full path, one of those on the brief's Repo / worktree line>", "branch": "<current branch>", "head": "<full HEAD sha>", "files": ["<paths relative to the repo>"], "message": "<the whole message, with the attribution lines>", "author": {"name": "...", "email": "..."}} (the author per the person's rules for the repo's owner; it is used for author and committer).`,
+    `2. Commit: check \`git status\`, choose the files and write the message; leave out files the rules say stay local, and name them. Write ${COMMIT_PLAN_FILE} in your task folder: {"repo": "<the repo, full path, one of those on the brief's Repo / worktree line>", "branch": "<current branch>", "head": "<full HEAD sha>", "files": ["<paths relative to the repo>"], "message": "<the whole message, with the attribution lines>", "author": {"name": "...", "email": "..."}} (just these keys; the author per the person's rules for the repo's owner; it is used for author and committer). Deleted files go in "files" too, whether removed by git rm or on disk.`,
     `3. Push: write ${PUSH_PLAN_FILE} in your task folder: {"repo": "<full path, one of those on the brief's Repo / worktree line>", "branch": "<branch>", "remote": "<remote, e.g. origin>"}. In your summary: the commits not yet on the remote, the remote's owner (from its URL), and the GitHub account the push will use, checked against the person's rules in the brief (which account belongs to which owner).`,
     '4. Return NEEDS_INPUT with that summary and: "Press ✓ (or ↑) on the card to commit (or push)." The mod refuses a plan whose repo, branch or HEAD moved since; then write a new one. A commit is never followed by a push unless the person asks for that push too.',
     '5. A message "[<id>] committed <sha> …" or "[<id>] pushed …" tells you it was done: record it in progress.md. If the account is not the one the rules name, or the owner matches no rule: stop and ask, and write no push plan. Never switch accounts or change git or gh settings yourself.',

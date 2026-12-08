@@ -518,7 +518,7 @@ test('the manager is told to relay Commit and Push to the executor and wait for 
 })
 
 /** git in a repo as the commit and push by plan ask it: each call kept (argv, cwd, stdin). */
-function planGit(on: Parameters<TestBody>[1], state: { head: string; branch: string; ahead: number; changes: string[]; pushed: boolean }, calls: { argv: string[]; stdin?: string; cwd?: string }[], clean?: string): void {
+function planGit(on: Parameters<TestBody>[1], state: { head: string; branch: string; ahead: number; changes: string[]; pushed: boolean; staged?: string[]; removed?: string[] }, calls: { argv: string[]; stdin?: string; cwd?: string }[], clean?: string): void {
   on('process.run', (_, e) => {
     calls.push({ argv: [...e.argv], ...(e.init?.stdin === undefined ? {} : { stdin: e.init.stdin }), ...(e.init?.cwd === undefined ? {} : { cwd: e.init.cwd }) })
     // A repo with nothing to commit or push (the first of a brief's line, in the second-repo test).
@@ -529,11 +529,23 @@ function planGit(on: Parameters<TestBody>[1], state: { head: string; branch: str
     if (line === 'status --porcelain=v2 --branch') return ok([`# branch.oid ${state.head}`, `# branch.head ${state.branch}`, '# branch.upstream origin/main', `# branch.ab +${state.ahead} -0`, ...state.changes.map(path => `1 .M N... 100644 100644 100644 abc abc ${path}`), ''].join('\n'))
     if (line === 'rev-parse --abbrev-ref HEAD') return ok(`${state.branch}\n`)
     if (line === 'rev-parse HEAD') return ok(`${state.head}\n`)
-    if (line.startsWith('status --porcelain=v1')) return ok(state.changes.map(path => ` M ${path}`).join('\n'))
-    if (args[0] === 'add') return ok('')
+    // Changed files are in the index and on disk; `staged` were removed by git rm (in HEAD only), `removed` were deleted on disk (still in the index).
+    const [staged, removed] = [state.staged ?? [], state.removed ?? []]
+    const asked = args.slice(args.indexOf('--') + 1)
+    if (line.startsWith('status --porcelain=v1')) return ok([...state.changes.map(path => ` M ${path}`), ...staged.map(path => `D  ${path}`), ...removed.map(path => ` D ${path}`)].join('\n'))
+    if (args[0] === 'ls-files') return ok([...state.changes, ...removed].filter(path => asked.includes(path)).map(path => `${path}\0`).join(''))
+    if (args[0] === 'ls-tree') return ok([...state.changes, ...staged, ...removed].filter(path => asked.includes(path)).map(path => `${path}\0`).join(''))
+    if (args[0] === 'add') {
+      const missing = asked.find(path => ![...state.changes, ...removed].includes(path))
+      if (missing !== undefined) return { value: { exitCode: 128, stdout: '', stderr: `fatal: pathspec '${missing}' did not match any files`, isStdoutTruncated: false, isStderrTruncated: false } }
+
+      return ok('')
+    }
     if (args[0] === 'commit') {
       state.head = 'c0ffee1234567890c0ffee1234567890c0ffee12'
       state.changes = []
+      state.staged = []
+      state.removed = []
       state.ahead += 1
 
       return ok('')
@@ -715,6 +727,148 @@ test('a plan may name any repo on the brief\'s Repo line: the waiting plan light
   pane = await $.ui.mount(PANE)
   expect(gitKeys(await pane.findAll({ type: 'Button' }))).toEqual([])
   await pane.unmount()
+})
+
+test('a commit plan with deletions: one removed by git rm (HEAD only) is left out of git add and committed by commit --only, one removed on disk is added; a path nowhere is refused unasked', async ($, on) => {
+  const files = briefFiles()
+  const toasts: string[] = []
+  const asked: string[] = []
+  engine(on, files, 'C:\\Mgr', [], new Map(), [], toasts)
+  const state = { head: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', branch: 'main', ahead: 0, changes: ['src/app.ts'], pushed: false, staged: ['docker/ibuypower.key'], removed: ['docker/old.pem'] }
+  const calls: { argv: string[]; stdin?: string; cwd?: string }[] = []
+  planGit(on, state, calls)
+  on('prompt.fill', () => ({ isFilled: true }))
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+    asked.push(question)
+
+    return { result: { answers: { [question]: 'Commit' } } } as never
+  })
+  const plan = {
+    repo: 'C:\\Users\\Eric\\claude-code-hand-off',
+    branch: 'main',
+    head: state.head,
+    files: ['src/app.ts', 'docker/ibuypower.key', 'docker/old.pem'],
+    message: 'Take the keys out of the repo',
+    author: { name: 'EricChuang1019', email: 'eric@example.com' },
+  }
+  const planPath = 'C:\\Mgr\\tasks\\hand-off-repos\\commit-plan.json'
+  const press = async (): Promise<void> => {
+    await $.command.run({ command: 'dispatch', args: '', ...RUN })
+    await settled()
+    const pane = await $.ui.mount(PANE)
+    const before = toasts.length
+    await pane.press({ key: 'commit-hand-off-repos' })
+    for (let turn = 0; turn < 400 && toasts.length === before; turn++) await Promise.resolve()
+    await settled()
+    await pane.unmount()
+  }
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // A path in neither HEAD, the index nor the working tree: refused, nothing asked, nothing added.
+  files.set(planPath, JSON.stringify({ ...plan, files: [...plan.files, 'docker/nope.key'] }))
+  await press()
+  expect(toasts.at(-1)).toBe('hand-off-repos: not committed: not in HEAD, the index or the working tree: docker/nope.key')
+  expect(asked).toHaveLength(0)
+  expect(calls.some(one => one.argv[1] === 'add')).toBe(false)
+
+  // Both deletions shown and committed: git add skips the one git rm staged, commit --only names all three.
+  files.set(planPath, JSON.stringify(plan))
+  await press()
+  expect(asked[0]).toContain('D  docker/ibuypower.key')
+  expect(asked[0]).toContain(' D docker/old.pem')
+  expect(calls.find(one => one.argv[1] === 'add')?.argv).toEqual(['git', 'add', '--', 'src/app.ts', 'docker/old.pem'])
+  expect(calls.find(one => one.argv.includes('commit'))?.argv.slice(-4)).toEqual(['--', 'src/app.ts', 'docker/ibuypower.key', 'docker/old.pem'])
+  expect(toasts.at(-1)).toBe('hand-off-repos: committed c0ffee1')
+
+  // Only staged deletions: no git add at all.
+  calls.length = 0
+  state.staged = ['docker/ibuypower.key']
+  files.set(planPath, JSON.stringify({ ...plan, head: state.head, files: ['docker/ibuypower.key'] }))
+  await press()
+  expect(calls.some(one => one.argv[1] === 'add')).toBe(false)
+  expect(calls.find(one => one.argv.includes('commit'))?.argv.slice(-2)).toEqual(['--', 'docker/ibuypower.key'])
+  expect(toasts.at(-1)).toBe('hand-off-repos: committed c0ffee1')
+})
+
+test('a malformed plan lights the key and its press says what is wrong, naming the key; "Name <email>", a short head that starts HEAD and an equal committer are taken, other keys said in the question', async ($, on) => {
+  const files = briefFiles()
+  const toasts: string[] = []
+  const fills: string[] = []
+  const asked: string[] = []
+  engine(on, files, 'C:\\Mgr', [], new Map(), [], toasts)
+  const state = { head: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', branch: 'main', ahead: 0, changes: ['src/app.ts'], pushed: false }
+  const calls: { argv: string[]; stdin?: string; cwd?: string }[] = []
+  planGit(on, state, calls)
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+
+    return { isFilled: true }
+  })
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+    asked.push(question)
+
+    return { result: { answers: { [question]: 'Commit' } } } as never
+  })
+  const planPath = 'C:\\Mgr\\tasks\\hand-off-repos\\commit-plan.json'
+  const base = { repo: 'C:\\Users\\Eric\\claude-code-hand-off', branch: 'main', files: ['src/app.ts'], message: 'Fix it' }
+  const press = async (key = 'commit-hand-off-repos'): Promise<void> => {
+    await $.command.run({ command: 'dispatch', args: '', ...RUN })
+    await settled()
+    const pane = await $.ui.mount(PANE)
+    const before = toasts.length
+    await pane.press({ key })
+    for (let turn = 0; turn < 400 && toasts.length === before; turn++) await Promise.resolve()
+    await settled()
+    await pane.unmount()
+  }
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // Not JSON: said, nothing filled, nothing asked.
+  files.set(planPath, '{ "repo": ')
+  await press()
+  expect(toasts.at(-1)).toContain('hand-off-repos: not committed: commit-plan.json is wrong: not valid JSON')
+  // A bad author, a head that is no sha, a committer other than the author, files missing: each named.
+  files.set(planPath, JSON.stringify({ repo: base.repo, branch: 'main', message: 'Fix it', head: 'HEAD', author: 'just a name', committer: 'no email here' }))
+  await press()
+  const said = toasts.at(-1) ?? ''
+  expect(said).toContain('"head" is not a commit sha (7 to 40 hex digits): "HEAD"')
+  expect(said).toContain('"files" missing')
+  expect(said).toContain('"author" is neither {"name": "...", "email": "..."} nor "Name <email>"')
+  expect(said).toContain('"committer" is neither')
+  expect(said).toContain('Ask the executor for a new plan.')
+  expect(fills).toEqual([])
+  expect(asked).toHaveLength(0)
+  // A short head that does not start HEAD: the repo moved.
+  files.set(planPath, JSON.stringify({ ...base, head: 'bbbb1111b', author: 'newlife70723 <n@users.noreply.github.com>' }))
+  await press()
+  expect(toasts.at(-1)).toContain('not committed: the repo moved since the plan')
+  // A committer other than the author: refused.
+  files.set(planPath, JSON.stringify({ ...base, head: state.head, author: 'newlife70723 <n@users.noreply.github.com>', committer: { name: 'EricChuang1019', email: 'e@example.com' } }))
+  await press()
+  expect(toasts.at(-1)).toContain('"committer" differs from "author" (the mod commits with the author as committer too)')
+  expect(asked).toHaveLength(0)
+
+  // As IUW-2011 wrote it: author "Name <email>", a 9-digit head, an equal committer, and a push key: taken, the push key said.
+  files.set(planPath, JSON.stringify({ ...base, head: 'AAAA1111B', author: 'newlife70723 <n@users.noreply.github.com>', committer: 'newlife70723 <N@users.noreply.github.com>', push: false }))
+  await press()
+  expect(asked[0]).toContain('Author and committer: newlife70723 <n@users.noreply.github.com>')
+  expect(asked[0]).toContain('Not used from the plan: push (the mod commits only; a push needs its own plan and ↑)')
+  expect(calls.find(one => one.argv.includes('commit'))?.argv.slice(0, 5)).toEqual(['git', '-c', 'user.name=newlife70723', '-c', 'user.email=n@users.noreply.github.com'])
+  expect(toasts.at(-1)).toBe('hand-off-repos: committed c0ffee1')
+
+  // A push plan with no branch: said, naming the key.
+  files.set('C:\\Mgr\\tasks\\hand-off-repos\\push-plan.json', JSON.stringify({ repo: base.repo, remote: 'origin' }))
+  await press('push-hand-off-repos')
+  expect(toasts.at(-1)).toBe('hand-off-repos: not pushed: push-plan.json is wrong: "branch" missing. Ask the executor for a new plan.')
+  expect(state.pushed).toBe(false)
 })
 
 test('the executor\'s permission mode comes from executor-settings.json (defaultMode), auto without one; bypassPermissions is never passed on', async ($, on) => {
