@@ -488,6 +488,9 @@ async function publishMarks($: EngineInterface): Promise<void> {
 // gets a line in the manager folder's refs.md, and each report a "from" line
 // when the executor's turn ends.
 
+/** An error as one line for the pane. */
+const errorTextOf = (error: unknown): string => (error instanceof Error ? `${error.name}: ${error.message}` : String(error)).split(/\r?\n/)[0] ?? ''
+
 /** The $.store keys: the last number given, and the last number sent to each task (by its id in lower case). */
 const REF_COUNTER = 'ref-counter'
 const REF_SENT = 'ref-sent'
@@ -3200,6 +3203,8 @@ export const register: Register = on => {
     }
     const show = /^show\s+(.+)$/i.exec(args)
     if (show !== null) here.chosen = (show[1] ?? '').trim()
+    // /dispatch close: no card open (the way back where an open card cannot be drawn).
+    if (/^close$/i.test(args)) here.expanded = undefined
     here.board = await readBoard($, here.folder, here.chosen)
     // /dispatch reads git, the executors' context and whether hand-off is there again too.
     await checkContext($).catch(() => undefined)
@@ -3344,6 +3349,8 @@ export const register: Register = on => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    /** The pane's drawing: ≡ FOLDER, the counters and strip, NEW TASK and RESTORE, the cards. */
+    const drawPane = () => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const room = Math.max(24, (e.props as { bodyColumns?: number }).bodyColumns ?? WIDTH)
     /** A colored chip: dark ink on the color, a space each side. */
@@ -3385,8 +3392,8 @@ export const register: Register = on => {
       </Box>
     )
 
-    /** The work: tiles, the strip, the tasks, the one chosen. */
-    const workView = (width = room) => {
+    /** The work: tiles, the strip, then `between` (the NEW TASK and RESTORE keys), the tasks, the one chosen. */
+    const workView = (width = room, between?: ReturnType<typeof keyButton>) => {
       const { chosen, detail } = here.board
       const tasks = [...here.board.tasks].sort((a, b) => rankOf(a) - rankOf(b))
       const count = (kind: Look['kind']): number => tasks.filter(one => lookOf(one).kind === kind).length
@@ -3457,6 +3464,7 @@ export const register: Register = on => {
               ))}
             </Text>
           )}
+          {between}
           {tasks.length === 0 && (
             <Box marginTop={1}>
               <Text color={MUTED} wrap="wrap">
@@ -3466,6 +3474,8 @@ export const register: Register = on => {
           )}
           <Box flexDirection="column" marginTop={1}>
             {tasks.map(one => {
+              // A card that cannot be drawn shows its name and the error; it never blanks the pane.
+              try {
               const look = lookOf(one)
               const isOpen = one.id === openId
               // The card's chevron: opens this card (and closes any other), or closes it.
@@ -3635,14 +3645,14 @@ export const register: Register = on => {
                         {parts === undefined ? (
                           <Text color={AMBER}>not set up yet</Text>
                         ) : (
-                          <>
+                          <Box flexDirection="column">
                             <Text color={MUTED} wrap="truncate-middle">
                               {`notes ${parts.folder}`}
                             </Text>
                             <Text color={MUTED} wrap="wrap">
                               {`${parts.steps} · ${parts.commits} · ${parts.auto === undefined ? 'auto off' : `auto ${parts.auto}%`}`}
                             </Text>
-                          </>
+                          </Box>
                         )}
                         {keyButton(
                           `handoff-setup-${one.id}`,
@@ -3685,9 +3695,17 @@ export const register: Register = on => {
                   )}
                   {isOpen && detail !== undefined && detail.now !== '' && line('NOW', detail.now, CALM)}
                   {isOpen && detail !== undefined && detail.next[0] !== undefined && line('NEXT', detail.next[0], TRACK, MUTED)}
-                  {isOpen && detail?.questions.map((question, at) => line(at === 0 ? 'ASK' : '', `${at + 1}. ${question}`, AMBER, AMBER))}
+                  {isOpen && detail?.questions.map((question, at) => <Box key={`ask-${one.id}-${at}`}>{line(at === 0 ? 'ASK' : '', `${at + 1}. ${question}`, AMBER, AMBER)}</Box>)}
                 </Box>
               )
+              } catch (error) {
+                return (
+                  <Box key={`card-${one.id}`} borderStyle="round" borderColor={AMBER} flexDirection="column" paddingX={1}>
+                    <Text weight="bold">{one.id}</Text>
+                    <Text color={AMBER} wrap="wrap">{`This card could not be drawn: ${errorTextOf(error)}`}</Text>
+                  </Box>
+                )
+              }
             })}
           </Box>
         </Box>
@@ -3879,15 +3897,27 @@ export const register: Register = on => {
       </Box>
     )
 
-    return (
+    // The keys: one width for all three (the longest label and a cell each side), labels centred, no fill.
+    const keyCellsAll = Math.max(...[SETUP, NEW_TASK, RESTORE_KEY].map(one => one.trim().length)) + 2
+    // Where new task folders go, beside ≡ FOLDER (session mode, the folder box closed): one muted line, its end kept.
+    const rootCells = Math.max(8, room - keyCellsAll - 3)
+    const rootLine = here.mode === 'session' && !here.isFolderOpen && (
+      <Box flexDirection="column" flexShrink={1}>
+        <Text> </Text>
+        <Text color={here.taskRoot === undefined ? AMBER : MUTED} wrap="truncate-start">
+          {here.taskRoot === undefined ? 'tasks: not chosen yet (≡ FOLDER, tasks ✎)' : shortPathOf(here.taskRoot, rootCells)}
+        </Text>
+      </Box>
+    )
+    /**
+     * NEW TASK and RESTORE, under the status strip and above the cards, whole,
+     * in as many rows as the pane's width needs; then the snapshot list RESTORE opened.
+     */
+    const workKeys = (
       <Box flexDirection="column">
-        {askHandoff}
-        {/* The top keys, whole, in as many rows as the pane's width needs (each key is its label and a frame of one cell each side). */}
         {keyRowsOf(
           (() => {
-            // The top keys: one width for all (the longest label and a cell each side), labels centred, no fill.
             const keys: { key: string; name: string; text: string; tint: string; press: () => void }[] = [
-              { key: 'setup', name: 'Folders', text: SETUP, tint: CALM, press: toggleFolders },
               { key: 'new-task', name: 'New task', text: NEW_TASK, tint: GREEN, press: newTask },
               ...(here.mode === 'session'
                 ? [
@@ -3909,10 +3939,9 @@ export const register: Register = on => {
                   ]
                 : []),
             ]
-            const cells = Math.max(...keys.map(one => one.text.trim().length)) + 2
 
             return keys.map(one => {
-              const label = centredOf(one.text.trim(), cells)
+              const label = centredOf(one.text.trim(), keyCellsAll)
 
               return { label, draw: () => keyButton(one.key, one.name, label, one.tint, one.press, false) }
             })
@@ -3923,15 +3952,6 @@ export const register: Register = on => {
             {row.map(one => one.draw())}
           </Box>
         ))}
-        {/* ≡ FOLDER pressed: the manager folder and (session mode) the task root, each with its own ✎; long paths keep their end. */}
-        {here.isFolderOpen && (
-          <Box key="folder-box" flexDirection="column" borderStyle="round" borderColor={CALM} paddingX={1}>
-            {chip('FOLDER', CALM)}
-            {folderLine('manager', here.folder ?? '', 'folder-manager-edit', 'Change the manager folder', editManager)}
-            {here.mode === 'session' &&
-              folderLine('tasks', here.isPicking ? 'choosing…' : (here.taskRoot ?? 'not chosen yet'), 'folder-tasks-edit', 'Change where task folders go', tasksRoot)}
-          </Box>
-        )}
         {/* ≡ RESTORE pressed: the snapshots under the task root, newest first; one pressed is restored. */}
         {here.mode === 'session' && here.isRestoreOpen && here.restoreList.length > 0 && (
           <Box flexDirection="column" borderStyle="round" borderColor={CALM} paddingX={1}>
@@ -3945,12 +3965,24 @@ export const register: Register = on => {
             ))}
           </Box>
         )}
-        {/* Where new task folders go (session mode, the folder box closed): one muted line, its end kept. */}
-        {here.mode === 'session' && !here.isFolderOpen && (
-          <Box paddingLeft={1}>
-            <Text color={here.taskRoot === undefined ? AMBER : MUTED} wrap="truncate-start">
-              {here.taskRoot === undefined ? 'tasks: not chosen yet (≡ FOLDER, tasks ✎)' : shortPathOf(here.taskRoot, room - 1)}
-            </Text>
+      </Box>
+    )
+
+    // Top to bottom: ≡ FOLDER (the task root beside it, or its box), a note, the counters and the status strip, NEW TASK and RESTORE, the cards.
+    return (
+      <Box flexDirection="column">
+        {askHandoff}
+        <Box key="folder-row" flexDirection="row" columnGap={1}>
+          {keyButton('setup', 'Folders', centredOf(SETUP.trim(), keyCellsAll), CALM, toggleFolders, false)}
+          {rootLine}
+        </Box>
+        {/* ≡ FOLDER pressed: the manager folder and (session mode) the task root, each with its own ✎; long paths keep their end. */}
+        {here.isFolderOpen && (
+          <Box key="folder-box" flexDirection="column" borderStyle="round" borderColor={CALM} paddingX={1}>
+            {chip('FOLDER', CALM)}
+            {folderLine('manager', here.folder ?? '', 'folder-manager-edit', 'Change the manager folder', editManager)}
+            {here.mode === 'session' &&
+              folderLine('tasks', here.isPicking ? 'choosing…' : (here.taskRoot ?? 'not chosen yet'), 'folder-tasks-edit', 'Change where task folders go', tasksRoot)}
           </Box>
         )}
         {here.mode === 'session' && here.note !== '' && (
@@ -3960,8 +3992,29 @@ export const register: Register = on => {
             </Text>
           </Box>
         )}
-        <Box marginTop={1}>{workView()}</Box>
+        <Box marginTop={1}>{workView(room, workKeys)}</Box>
       </Box>
     )
+  }
+    // Whatever fails while drawing, the pane says so (and how to close an open card) instead of going blank.
+    try {
+      return drawPane()
+    } catch (error) {
+      const { Box, Text } = $.ui.resolve(e)
+
+      return (
+        <Box flexDirection="column" paddingX={1}>
+          <Text color={AMBER} weight="bold">
+            DISPATCH could not draw the pane
+          </Text>
+          <Text color={AMBER} wrap="wrap">
+            {errorTextOf(error)}
+          </Text>
+          <Text color={MUTED} wrap="wrap">
+            /dispatch close closes the open card; /dispatch draws the pane again.
+          </Text>
+        </Box>
+      )
+    }
   })
 }
