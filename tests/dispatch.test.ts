@@ -9,7 +9,7 @@ const PANE = {
   component: 'Pane',
   requestId: 'dispatch',
   viewport: { columns: 160, rows: 40 },
-  props: { title: 'DISPATCH', isFocused: false, bodyColumns: 49, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} },
+  props: { title: 'DISPATCH', isFocused: false, bodyColumns: 53, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} },
 } as const
 
 const TASKS = [
@@ -25,6 +25,9 @@ const TASKS = [
 const PROGRESS = ['# Progress: CA-graphmail', '', '## Now', 'Waiting for the time to rotate.', '', '## Next', '- Rotate the ClientSecret', '', '## Questions', '- Rotate now or on Friday?'].join('\n')
 
 type Files = Map<string, string>
+
+/** What the mod last asked $.ui.open for (the pane's size and background). */
+let lastOpen: Record<string, unknown> | undefined
 
 /** A task's edge colour as the mod works it out (from the id alone). */
 function edgeColourOf(id: string): string {
@@ -86,6 +89,7 @@ function engine(
   })
   on('ui.open', (_, e) => {
     opened.push(e.id)
+    lastOpen = { ...e }
 
     return { value: { isPlaced: true as const } }
   })
@@ -438,6 +442,32 @@ test('the git keys: pressable on a done task with work, dim on an open task, non
   // Git is read once, read-only, for the done task's repo alone.
   expect(calls).toEqual([['git', 'status', '--porcelain=v2', '--branch', 'C:\\Users\\Eric\\claude-code-hand-off']])
   await pane.unmount()
+})
+
+test('the git keys light on a task that needs you (the commit and push flow ends in NEEDS_INPUT), as on a done one; running or blocked keeps them dim', async ($, on) => {
+  const files = briefFiles()
+  const calls: string[][] = []
+  engine(on, files, 'C:\\Mgr')
+  git(on, { changes: ['hooks/register.tsx'], ahead: 2 }, calls)
+  const look = async (status: string): Promise<string[]> => {
+    files.set('C:\\Mgr\\tasks.md', TASKS.replace('| hand-off-repos | done |', `| hand-off-repos | ${status} |`))
+    await $.command.run({ command: 'dispatch', args: '', ...RUN })
+    await settled()
+    const pane = await $.ui.mount(PANE)
+    const keys = gitKeys(await pane.findAll({ type: 'Button' }))
+    await pane.unmount()
+
+    return keys
+  }
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  expect(await look('needs you')).toEqual(['commit-hand-off-repos', 'push-hand-off-repos'])
+  expect(await look('running')).toEqual([])
+  expect(await look('blocked')).toEqual([])
+  expect(await look('done')).toEqual(['commit-hand-off-repos', 'push-hand-off-repos'])
+  // Git is read for the repo of a task that is done or needs you, never of one running (IUW-2011-secrets).
+  expect(calls.every(one => one.at(-1) === 'C:\\Users\\Eric\\claude-code-hand-off')).toBe(true)
 })
 
 test('↑ is dim with nothing to push, ✓ with nothing to commit; a pressable ✓ puts "Commit <id>" in the prompt', async ($, on) => {
@@ -2222,7 +2252,8 @@ test('snapshot of a task with no repo: "none" recorded, the old Repo line kept a
   expect(said).toContain('hand-off/ (only the chosen note)')
   expect(said).toContain('drafts/big.txt (300 KB, too big)')
   expect(said).toContain('drafts/pic.png (binary)')
-  expect(runs.some(one => one.argv[0] === 'git')).toBe(false)
+  // The snapshot never asks git; the only git is the pane's own status read of CA-graphmail's repo (it needs you, so its keys may light).
+  expect(runs.filter(one => one.argv[0] === 'git').every(one => one.argv[1] === 'status' && one.cwd === 'E:\\wt\\CA-be')).toBe(true)
   const packed = files.get(snapshots()[0] ?? '') ?? ''
   expect(packed).toContain('- Repo / worktree: none\n- Branch: none\n- HEAD: none\n')
   expect(packed).toContain('- Repo / worktree: none\n- Repo notes (before the snapshot): none of its own; reads (only) E:\\wt\\IUW-2008 and C:\\Users\\Eric\\iBuypower.NextJS\n')
@@ -2237,7 +2268,8 @@ test('snapshot of a task with no repo: "none" recorded, the old Repo line kept a
   expect(files.get('E:\\Tasks\\jira-tidy\\hand-off\\2026-12-08-1209-jira-tidy.md')).toBe('TASK: jira-tidy\n')
   expect(files.has('E:\\Tasks\\jira-tidy\\ctx.json')).toBe(false)
   expect(files.has('E:\\Tasks\\jira-tidy\\drafts\\big.txt')).toBe(false)
-  expect(runs.some(one => one.argv[0] === 'git')).toBe(false)
+  // The snapshot never asks git; the only git is the pane's own status read of CA-graphmail's repo (it needs you, so its keys may light).
+  expect(runs.filter(one => one.argv[0] === 'git').every(one => one.argv[1] === 'status' && one.cwd === 'E:\\wt\\CA-be')).toBe(true)
   // Its executor: in the task folder, no --add-dir.
   await $.tool.call({ tool: 'mcp__dispatch__start_executor', task: 'jira-tidy', message: '[#5] go' } as never)
   const bg = runs.find(one => one.argv.includes('--bg'))
@@ -2269,15 +2301,17 @@ test('the panel top to bottom: ≡ FOLDER with the task root beside it, the coun
 
     return { rows, labels, order: order.filter((kind, at) => order.indexOf(kind) === at) }
   }
+  // The pane asks for 53 dock columns and a transparent background, so the dock under its frame shows the terminal's.
+  expect([lastOpen?.columns, lastOpen?.backgroundColor]).toEqual([53, 'transparent'])
   const narrow = await look(44)
   expect(narrow.order).toEqual(['folder', 'root', 'counters', 'strip', 'new', 'restore', 'card'])
   // NEW TASK and RESTORE, 12 cells each and their frames, with the gap: one row at 44.
   expect(narrow.rows).toBe(1)
   expect(narrow.labels.map(one => one.text)).toEqual(['  ≡ FOLDER  ', ' + NEW TASK ', ' ≡ RESTORE  '])
   expect(narrow.labels.map(one => one.backgroundColor)).toEqual([undefined, undefined, undefined])
-  // Narrower, whole keys go to the next row: both fit 30 cells, one a row at 24.
-  expect((await look(30)).rows).toBe(1)
-  expect((await look(24)).rows).toBe(2)
+  // Narrower, whole keys go to the next row: inside the pane's frame (4 cells) both fit 33 columns, one a row at 32.
+  expect((await look(33)).rows).toBe(1)
+  expect((await look(32)).rows).toBe(2)
 })
 
 test('≡ FOLDER opens a box with the manager folder and the task root, each with ✎ (tasks ✎ chooses the root); pressed again it closes; 📸 sits on each card row', async ($, on) => {
@@ -2779,6 +2813,9 @@ test('🗑 on each card row, far right: dim while delete would be refused; press
   let pane = await $.ui.mount(PANE)
   expect(await pane.findAll({ type: 'Button', key: 'delete-CA-graphmail' })).toHaveLength(0)
   expect(await pane.findAll({ type: 'Button', key: 'delete-hand-off-repos' })).toHaveLength(1)
+  // Refused: blank cells, no dot. The whole pane sits in one rounded frame of its own.
+  expect(await pane.findAll({ type: 'Text', text: /^ ·/ })).toEqual([])
+  expect((await pane.find({ type: 'Box', key: 'pane-frame' }))?.props.borderStyle).toBe('round')
   const row = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
   const at = row.findIndex(text => text.startsWith('hand-off'))
   expect(row.slice(at + 3, at + 8)).toEqual([' 📸 ', '   ', '   ', ' ', ' 🗑 '])

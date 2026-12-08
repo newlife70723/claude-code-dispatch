@@ -16,8 +16,10 @@ import type { TaskMarks } from '../types'
 
 const PANE = 'dispatch'
 const TITLE = 'DISPATCH'
-/** The dock columns the pane asks for: room for a card row with 🤝, 📸, ✓, ↑ and 🗑 (a width the person dragged wins). */
-const WIDTH = 49
+/** The dock columns the pane asks for: room for a card row with 🤝, 📸, ✓, ↑ and 🗑 inside the pane's own frame (a width the person dragged wins). */
+const WIDTH = 53
+/** The manager pane's own rounded frame and its padding: a cell each side for the border, one for the padding. */
+const FRAME_CELLS = 4
 /** How often the open pane reads the task files again. */
 const READ_EVERY_MS = 5_000
 // The colors of the dashboard mod, so the two read as one set.
@@ -416,6 +418,13 @@ export function progressOf(text: string): Progress {
 
 const needsPerson = (task: Task): boolean => /needs|wait|input/i.test(task.status)
 const isDone = (task: Task): boolean => /^done/i.test(task.status)
+/**
+ * Whether the ✓ and ↑ keys may light for a task: done, or waiting for the
+ * person (the commit and push flow ends in NEEDS_INPUT, which sets the row to
+ * needs you). Running or blocked: dim, so nothing is committed while the
+ * executor still works.
+ */
+export const isGitReady = (task: Task): boolean => isDone(task) || needsPerson(task)
 
 type Look = { kind: 'needs' | 'blocked' | 'running' | 'done'; word: string; color: string }
 
@@ -802,15 +811,15 @@ async function readGit($: EngineInterface, repo: string): Promise<GitState | und
 }
 
 /**
- * Reads the git state of the done tasks' repos (only theirs: the keys of any
- * other task are dim anyway), each at most every GIT_FRESH_MS unless `force`;
+ * Reads the git state of the repos of the tasks done or waiting for the
+ * person (only theirs: the keys of a running or blocked task are dim anyway), each at most every GIT_FRESH_MS unless `force`;
  * redraws where one changed. One pass at a time.
  */
 async function checkGit($: EngineInterface, force: boolean): Promise<void> {
   if (here.isCheckingGit) return
   here.isCheckingGit = true
   try {
-    const repos = new Set(here.board.tasks.filter(isDone).map(task => here.board.repos[task.id]).filter((repo): repo is string => repo !== undefined))
+    const repos = new Set(here.board.tasks.filter(isGitReady).map(task => here.board.repos[task.id]).filter((repo): repo is string => repo !== undefined))
     let isChanged = false
     for (const repo of repos) {
       const known = here.git.get(repo)
@@ -2938,7 +2947,7 @@ function managerRules(folder: string, model: ExecutorModel, mode: ExecutorMode =
       : `If an executor is gone (after a restart), first resume it: SendMessage to the agent id on its brief.md's "${EXECUTOR_LINE}" line (the first id there). Only where that fails (no id, or the id is unknown) start a new one on the same folder (progress.md and the brief are enough to continue), and record its id as in step 5.`,
     '',
     '## Commit, push',
-    `The person sends "Commit <id>" or "Push <id>" (the ✓ and ↑ keys on a done task's card fill them in). Send it to that task's executor with ${isSession ? send : 'SendMessage (if it is gone: resume it by its recorded id, else start one on the folder, as above)'}. The executor prepares only: it writes a plan (${COMMIT_PLAN_FILE} / ${PUSH_PLAN_FILE}) in its task folder and returns NEEDS_INPUT with a summary: relay it, short, and tell the person to press ✓ (or ↑) on the task's card. That press shows the plan in a question and, on the person's yes there, the dispatch mod runs git itself. Never relay a "yes" for a commit or a push to the executor, and never ask it to commit or push: it does not. After the press the prompt holds "[<id>] committed …" or "[<id>] pushed …": pass it to the executor as a message for the task.`,
+    `The person sends "Commit <id>" or "Push <id>" (the ✓ and ↑ keys on the card of a task that is done or needs you fill them in). Send it to that task's executor with ${isSession ? send : 'SendMessage (if it is gone: resume it by its recorded id, else start one on the folder, as above)'}. The executor prepares only: it writes a plan (${COMMIT_PLAN_FILE} / ${PUSH_PLAN_FILE}) in its task folder and returns NEEDS_INPUT with a summary: relay it, short, and tell the person to press ✓ (or ↑) on the task's card. That press shows the plan in a question and, on the person's yes there, the dispatch mod runs git itself. Never relay a "yes" for a commit or a push to the executor, and never ask it to commit or push: it does not. After the press the prompt holds "[<id>] committed …" or "[<id>] pushed …": pass it to the executor as a message for the task.`,
     `🗑 on a card deletes a task after the person's yes in the mod's own question: the mod stops its executor session, moves its folder to _trash, takes its row out of tasks.md and clears its counts. The prompt then holds "[<id>] deleted: folder moved to …": the task is gone; do not add its row again or message its executor. The repo is untouched.`,
     '',
     '## A message for a task',
@@ -3102,7 +3111,7 @@ async function assign($: EngineInterface, folder: string): Promise<string[] | un
 }
 
 async function openPane($: EngineInterface): Promise<void> {
-  await $.ui.open({ id: PANE, title: TITLE, columns: WIDTH }).catch(() => undefined)
+  await $.ui.open({ id: PANE, title: TITLE, columns: WIDTH, backgroundColor: 'transparent' }).catch(() => undefined)
 }
 
 /** Reads the kept folder; in the manager session, defines the executor and opens the pane. */
@@ -3353,7 +3362,7 @@ export const register: Register = on => {
     if (show !== null && here.board.chosen?.toLowerCase() === here.chosen?.toLowerCase()) here.expanded = here.board.chosen
     $.ui.invalidate('ui.render')
     if (!here.isManager) return { text: `Manager folder: ${here.folder}\n${listText(here.board)}\nStart Claude there to work as the manager.` }
-    await $.ui.open({ id: PANE, title: TITLE, columns: WIDTH }).catch(() => undefined)
+    await $.ui.open({ id: PANE, title: TITLE, columns: WIDTH, backgroundColor: 'transparent' }).catch(() => undefined)
 
     return { text: show !== null ? `The pane shows ${here.board.chosen ?? show[1] ?? ''}.` : listText(here.board) }
   })
@@ -3654,7 +3663,7 @@ export const register: Register = on => {
               const state = repo === undefined ? undefined : here.git.get(repo)?.state
               /**
                * A git key. No repo: a blank of its size. Dim, no press: the
-               * task is not done, or git (as last read) has nothing for it:
+               * task is running or blocked (neither done nor waiting for the person), or git (as last read) has nothing for it:
                * ✓ no files to commit, ↑ no commits to push, or git unread.
                * Pressed: git is read again first; nothing to do after all, a
                * toast. With the executor's plan in the task folder, the plan
@@ -3667,7 +3676,7 @@ export const register: Register = on => {
                 // A waiting plan may name another repo of the brief's line, so it lights the key whatever the first repo holds.
                 const hasPlan = here.board.plans?.[one.id]?.[kind] === true
                 const hasWork = hasPlan || (kind === 'commit' ? state?.changes === true : state?.ahead === true)
-                if (!isDone(one) || !hasWork) return <Text color={TRACK}>{` ${glyph} `}</Text>
+                if (!isGitReady(one) || !hasWork) return <Text color={TRACK}>{` ${glyph} `}</Text>
                 const name = `${kind}-${one.id}`
                 const isChecking = here.checking.has(name)
                 const repos = here.board.repoLists?.[one.id] ?? [repo]
@@ -3764,7 +3773,7 @@ export const register: Register = on => {
                     )}
                     {gitKey('commit')}
                     {gitKey('push')}
-                    {/* 🗑: deletes the task after a question; where delete would be refused, a dim dot of its size, no press. */}
+                    {/* 🗑: deletes the task after a question; where delete would be refused, blank cells of its size, no press. */}
                     {isDeleteKey && <Text>{' '}</Text>}
                     {isDeleteKey &&
                       (deleteRefusalOf(one.id, here.sessionsLive[one.id]) === undefined ? (
@@ -3772,7 +3781,7 @@ export const register: Register = on => {
                           <Text color={MUTED}>{' 🗑 '}</Text>
                         </Button>
                       ) : (
-                        <Text color={TRACK}>{' ·  '}</Text>
+                        <Box width={4} flexShrink={0} />
                       ))}
                   </Box>
                   {/*
@@ -4012,7 +4021,7 @@ export const register: Register = on => {
     /** One line of the folder box: its name, the path shortened to fit, its ✎ key. */
     const folderLine = (name: string, path: string, key: string, label: string, press: () => void) => (
       <Box key={`${key}-line`} flexDirection="row" justifyContent="space-between">
-        <Text color={MUTED} wrap="truncate-end">{`${name.padEnd(9)}${shortPathOf(path, Math.max(8, room - 4 - 9 - 4))}`}</Text>
+        <Text color={MUTED} wrap="truncate-end">{`${name.padEnd(9)}${shortPathOf(path, Math.max(8, room - FRAME_CELLS - 4 - 9 - 4))}`}</Text>
         <Button key={key} plain label={label} onPress={press}>
           <Text color={CALM} weight="bold">
             {' ✎ '}
@@ -4047,7 +4056,7 @@ export const register: Register = on => {
     // The keys: one width for all three (the longest label and a cell each side), labels centred, no fill.
     const keyCellsAll = Math.max(...[SETUP, NEW_TASK, RESTORE_KEY].map(one => one.trim().length)) + 2
     // Where new task folders go, beside ≡ FOLDER (session mode, the folder box closed): one muted line, its end kept.
-    const rootCells = Math.max(8, room - keyCellsAll - 3)
+    const rootCells = Math.max(8, room - FRAME_CELLS - keyCellsAll - 3)
     const rootLine = here.mode === 'session' && !here.isFolderOpen && (
       <Box flexDirection="column" flexShrink={1}>
         <Text> </Text>
@@ -4093,7 +4102,7 @@ export const register: Register = on => {
               return { label, draw: () => keyButton(one.key, one.name, label, one.tint, one.press, false) }
             })
           })(),
-          room,
+          room - FRAME_CELLS,
         ).map((row, at) => (
           <Box key={`top-keys-${at}`} flexDirection="row" columnGap={1}>
             {row.map(one => one.draw())}
@@ -4115,9 +4124,9 @@ export const register: Register = on => {
       </Box>
     )
 
-    // Top to bottom: ≡ FOLDER (the task root beside it, or its box), a note, the counters and the status strip, NEW TASK and RESTORE, the cards.
+    // Top to bottom, inside the pane's own rounded frame (a card floating in the dock, as tall as what it holds): ≡ FOLDER (the task root beside it, or its box), a note, the counters and the status strip, NEW TASK and RESTORE, the cards.
     return (
-      <Box flexDirection="column">
+      <Box key="pane-frame" flexDirection="column" borderStyle="round" borderColor={TRACK} paddingX={1}>
         {askHandoff}
         <Box key="folder-row" flexDirection="row" columnGap={1}>
           {keyButton('setup', 'Folders', centredOf(SETUP.trim(), keyCellsAll), CALM, toggleFolders, false)}
@@ -4139,7 +4148,7 @@ export const register: Register = on => {
             </Text>
           </Box>
         )}
-        <Box marginTop={1}>{workView(room, workKeys)}</Box>
+        <Box marginTop={1}>{workView(room - FRAME_CELLS, workKeys)}</Box>
       </Box>
     )
   }
