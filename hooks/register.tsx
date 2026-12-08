@@ -100,6 +100,10 @@ type Board = {
   sessions: Record<string, string>
   /** Each task's folder: under the manager's tasks folder (older tasks), else under a task root. */
   dirs: Record<string, string>
+  /** Every repo each task's brief names on its "Repo / worktree:" line (the first is `repos`'). */
+  repoLists?: Record<string, string[]>
+  /** Which plans (commit-plan.json, push-plan.json) wait in each task's folder, not done yet. */
+  plans?: Record<string, { commit: boolean; push: boolean }>
 }
 
 // The module's own state: rebuilt on reload from the files.
@@ -690,6 +694,8 @@ async function readBoard($: EngineInterface, folder: string, chosen: string | un
   const executors: Record<string, string> = {}
   const agentIds: Record<string, string[]> = {}
   const sessions: Record<string, string> = {}
+  const repoLists: Record<string, string[]> = {}
+  const plans: Record<string, { commit: boolean; push: boolean }> = {}
   for (const one of tasks) {
     const brief = (await readText($, join(dirs[one.id] ?? '', 'brief.md'))) ?? ''
     const repo = repoOf(brief)
@@ -702,9 +708,14 @@ async function readBoard($: EngineInterface, folder: string, chosen: string | un
     if (session !== undefined) sessions[one.id] = session.resume
     const kept = lastCtxOf((await readText($, join(dirs[one.id] ?? '', CTX_FILE))) ?? '')
     if (kept !== undefined) lastCtx[one.id] = kept
+    const all = reposOf(brief)
+    if (all.length > 0) repoLists[one.id] = all
+    const commit = commitPlanOf(await readText($, join(dirs[one.id] ?? '', COMMIT_PLAN_FILE))) !== undefined
+    const push = pushPlanOf(await readText($, join(dirs[one.id] ?? '', PUSH_PLAN_FILE))) !== undefined
+    if (commit || push) plans[one.id] = { commit, push }
   }
 
-  return { tasks, chosen: task?.id, detail: text === undefined ? undefined : progressOf(text), repos, lastCtx, executors, agentIds, sessions, dirs }
+  return { tasks, chosen: task?.id, detail: text === undefined ? undefined : progressOf(text), repos, lastCtx, executors, agentIds, sessions, dirs, repoLists, plans }
 }
 
 /**
@@ -1883,6 +1894,9 @@ export function remoteOwnerOf(url: string): string | undefined {
   return /^(?:[a-z+]+:\/\/(?:[^@/]+@)?[^/]+\/|[^@\s]+@[^:]+:)([^/]+)\//i.exec(url.trim())?.[1]
 }
 
+/** The repo of the brief's Repo line a plan names (matched ignoring case, slash direction and a trailing slash), as the line writes it. */
+export const repoOnLineOf = (planned: string, repos: readonly string[]): string | undefined => repos.find(one => keyOf(one) === keyOf(planned))
+
 /** git in `repo`: its answer, or undefined where it could not run. */
 async function git($: EngineInterface, repo: string, args: string[], stdin?: string): Promise<{ code: number; out: string; err: string } | undefined> {
   const ran = await $.process.run(['git', ...args], { cwd: repo, timeoutMs: 60_000, ...(stdin === undefined ? {} : { stdin }) }).catch(() => undefined)
@@ -1904,11 +1918,12 @@ async function personSaysYes($: EngineInterface, question: string, yes: string, 
  * person's yes commits exactly those files with that message and author.
  * Answers what to tell the person (a toast); undefined where there is no plan.
  */
-export async function commitByPlan($: EngineInterface, id: string, repo: string): Promise<string | undefined> {
+export async function commitByPlan($: EngineInterface, id: string, repos: readonly string[]): Promise<string | undefined> {
   const planPath = join(taskFolderOf(id), COMMIT_PLAN_FILE)
   const plan = commitPlanOf(await readText($, planPath))
   if (plan === undefined) return undefined
-  if (keyOf(plan.repo) !== keyOf(repo)) return `${id}: not committed: the plan names ${plan.repo}, the brief ${repo}`
+  const repo = repoOnLineOf(plan.repo, repos)
+  if (repo === undefined) return `${id}: not committed: the plan names ${plan.repo}, which is not on the brief's Repo line (${repos.join(', ') || 'none'})`
   const branch = await gitLine($, repo, ['rev-parse', '--abbrev-ref', 'HEAD'])
   const head = await gitLine($, repo, ['rev-parse', 'HEAD'])
   if (branch !== plan.branch || head !== plan.head) return `${id}: not committed: the repo moved since the plan (plan ${plan.branch} at ${plan.head.slice(0, 8)}, repo ${branch ?? '?'} at ${(head ?? '?').slice(0, 8)}). Ask the executor for a new plan.`
@@ -1948,11 +1963,12 @@ export async function commitByPlan($: EngineInterface, id: string, repo: string)
  * account git would use and the commits, and on the person's yes pushes that
  * branch to that remote (never forced). Undefined where there is no plan.
  */
-export async function pushByPlan($: EngineInterface, id: string, repo: string): Promise<string | undefined> {
+export async function pushByPlan($: EngineInterface, id: string, repos: readonly string[]): Promise<string | undefined> {
   const planPath = join(taskFolderOf(id), PUSH_PLAN_FILE)
   const plan = pushPlanOf(await readText($, planPath))
   if (plan === undefined) return undefined
-  if (keyOf(plan.repo) !== keyOf(repo)) return `${id}: not pushed: the plan names ${plan.repo}, the brief ${repo}`
+  const repo = repoOnLineOf(plan.repo, repos)
+  if (repo === undefined) return `${id}: not pushed: the plan names ${plan.repo}, which is not on the brief's Repo line (${repos.join(', ') || 'none'})`
   const branch = await gitLine($, repo, ['rev-parse', '--abbrev-ref', 'HEAD'])
   if (branch !== plan.branch) return `${id}: not pushed: the plan pushes ${plan.branch}, the repo is on ${branch ?? '?'}`
   const url = await gitLine($, repo, ['remote', 'get-url', plan.remote])
@@ -2660,8 +2676,8 @@ function executorPrompt(folder: string): string {
     '',
     '## When the manager asks you to commit (“Commit <id>”) or push (“Push <id>”)',
     "1. Prepare only, in the repo and branch the brief names; never run `git commit` or `git push` yourself, not even after a yes. The person's press on the task card's ✓ or ↑ runs it, through the dispatch mod.",
-    `2. Commit: check \`git status\`, choose the files and write the message; leave out files the rules say stay local, and name them. Write ${COMMIT_PLAN_FILE} in your task folder: {"repo": "<the brief's repo, full path>", "branch": "<current branch>", "head": "<full HEAD sha>", "files": ["<paths relative to the repo>"], "message": "<the whole message, with the attribution lines>", "author": {"name": "...", "email": "..."}} (the author per the person's rules for the repo's owner; it is used for author and committer).`,
-    `3. Push: write ${PUSH_PLAN_FILE} in your task folder: {"repo": "<full path>", "branch": "<branch>", "remote": "<remote, e.g. origin>"}. In your summary: the commits not yet on the remote, the remote's owner (from its URL), and the GitHub account the push will use, checked against the person's rules in the brief (which account belongs to which owner).`,
+    `2. Commit: check \`git status\`, choose the files and write the message; leave out files the rules say stay local, and name them. Write ${COMMIT_PLAN_FILE} in your task folder: {"repo": "<the repo, full path, one of those on the brief's Repo / worktree line>", "branch": "<current branch>", "head": "<full HEAD sha>", "files": ["<paths relative to the repo>"], "message": "<the whole message, with the attribution lines>", "author": {"name": "...", "email": "..."}} (the author per the person's rules for the repo's owner; it is used for author and committer).`,
+    `3. Push: write ${PUSH_PLAN_FILE} in your task folder: {"repo": "<full path, one of those on the brief's Repo / worktree line>", "branch": "<branch>", "remote": "<remote, e.g. origin>"}. In your summary: the commits not yet on the remote, the remote's owner (from its URL), and the GitHub account the push will use, checked against the person's rules in the brief (which account belongs to which owner).`,
     '4. Return NEEDS_INPUT with that summary and: "Press ✓ (or ↑) on the card to commit (or push)." The mod refuses a plan whose repo, branch or HEAD moved since; then write a new one. A commit is never followed by a push unless the person asks for that push too.',
     '5. A message "[<id>] committed <sha> …" or "[<id>] pushed …" tells you it was done: record it in progress.md. If the account is not the one the rules name, or the owner matches no rule: stop and ask, and write no push plan. Never switch accounts or change git or gh settings yourself.',
     '',
@@ -3324,27 +3340,32 @@ export const register: Register = on => {
               const gitKey = (kind: 'commit' | 'push') => {
                 const glyph = kind === 'commit' ? COMMIT_GLYPH : PUSH_GLYPH
                 if (repo === undefined) return <Text>{' '.repeat(keyCells)}</Text>
-                const hasWork = kind === 'commit' ? state?.changes === true : state?.ahead === true
+                // A waiting plan may name another repo of the brief's line, so it lights the key whatever the first repo holds.
+                const hasPlan = here.board.plans?.[one.id]?.[kind] === true
+                const hasWork = hasPlan || (kind === 'commit' ? state?.changes === true : state?.ahead === true)
                 if (!isDone(one) || !hasWork) return <Text color={TRACK}>{` ${glyph} `}</Text>
                 const name = `${kind}-${one.id}`
                 const isChecking = here.checking.has(name)
+                const repos = here.board.repoLists?.[one.id] ?? [repo]
                 const press = (): void => {
                   if (here.checking.has(name)) return
                   here.checking.add(name)
                   $.ui.invalidate('ui.render')
                   void (async (): Promise<void> => {
-                    const fresh = await readGit($, repo).catch(() => undefined)
-                    here.git.set(repo, { state: fresh, at: Date.now() })
-                    here.checking.delete(name)
-                    $.ui.invalidate('ui.render')
-                    const has = fresh === undefined ? undefined : kind === 'commit' ? fresh.changes : fresh.ahead
-                    if (has === undefined) $.ui.toast(`${one.id}: git could not read ${repo}`)
-                    if (has === false) $.ui.toast(`${one.id}: nothing to ${kind}`)
-                    if (has !== true) return
+                    if (!hasPlan) {
+                      const fresh = await readGit($, repo).catch(() => undefined)
+                      here.git.set(repo, { state: fresh, at: Date.now() })
+                      here.checking.delete(name)
+                      $.ui.invalidate('ui.render')
+                      const has = fresh === undefined ? undefined : kind === 'commit' ? fresh.changes : fresh.ahead
+                      if (has === undefined) $.ui.toast(`${one.id}: git could not read ${repo}`)
+                      if (has === false) $.ui.toast(`${one.id}: nothing to ${kind}`)
+                      if (has !== true) return
+                    }
                     // A plan from the executor: the mod shows it and, on the person's yes, runs git. None: the request goes to the prompt.
                     here.checking.add(name)
                     $.ui.invalidate('ui.render')
-                    const done = await (kind === 'commit' ? commitByPlan($, one.id, repo) : pushByPlan($, one.id, repo)).catch(error => `${one.id}: ${kind} stopped: ${String(error)}`)
+                    const done = await (kind === 'commit' ? commitByPlan($, one.id, repos) : pushByPlan($, one.id, repos)).catch(error => `${one.id}: ${kind} stopped: ${String(error)}`)
                     here.checking.delete(name)
                     if (done === undefined) {
                       $.ui.invalidate('ui.render')
@@ -3354,6 +3375,8 @@ export const register: Register = on => {
                     }
                     $.ui.toast(done)
                     here.git.set(repo, { state: await readGit($, repo).catch(() => undefined), at: Date.now() })
+                    // The plan is marked done now: the key follows git again.
+                    if (here.folder !== undefined) here.board = await readBoard($, here.folder, here.chosen)
                     $.ui.invalidate('ui.render')
                   })()
                 }

@@ -518,9 +518,11 @@ test('the manager is told to relay Commit and Push to the executor and wait for 
 })
 
 /** git in a repo as the commit and push by plan ask it: each call kept (argv, cwd, stdin). */
-function planGit(on: Parameters<TestBody>[1], state: { head: string; branch: string; ahead: number; changes: string[]; pushed: boolean }, calls: { argv: string[]; stdin?: string }[]): void {
+function planGit(on: Parameters<TestBody>[1], state: { head: string; branch: string; ahead: number; changes: string[]; pushed: boolean }, calls: { argv: string[]; stdin?: string; cwd?: string }[], clean?: string): void {
   on('process.run', (_, e) => {
-    calls.push({ argv: [...e.argv], ...(e.init?.stdin === undefined ? {} : { stdin: e.init.stdin }) })
+    calls.push({ argv: [...e.argv], ...(e.init?.stdin === undefined ? {} : { stdin: e.init.stdin }), ...(e.init?.cwd === undefined ? {} : { cwd: e.init.cwd }) })
+    // A repo with nothing to commit or push (the first of a brief's line, in the second-repo test).
+    if (clean !== undefined && e.init?.cwd === clean) return { value: { exitCode: 0, stdout: '# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     const args = e.argv.slice(1).filter((one, at, all) => one !== '-c' && all[at - 1] !== '-c')
     const line = args.join(' ')
@@ -648,6 +650,71 @@ test('✓ and ↑ with the executor\'s plan: the plan is shown in a question; on
   expect(calls.find(one => one.argv[1] === 'push')?.argv).toEqual(['git', 'push', 'origin', 'main'])
   expect(state.pushed).toBe(true)
   expect(fills.at(-1)).toBe('[hand-off-repos] pushed main to origin (by ↑)')
+})
+
+test('a plan may name any repo on the brief\'s Repo line: the waiting plan lights ✓ though the first repo is clean, and git runs in the named repo; a repo not on the line is refused', async ($, on) => {
+  const files = briefFiles()
+  files.set('C:\\Mgr\\tasks\\hand-off-repos\\brief.md', '# hand-off-repos\n\n- Repo / worktree: C:\\Users\\Eric\\claude-code-hand-off, E:\\claude-tools\\claude-code-app-look\n- Branch: main\n')
+  const toasts: string[] = []
+  const asked: string[] = []
+  engine(on, files, 'C:\\Mgr', [], new Map(), [], toasts)
+  const state = { head: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', branch: 'main', ahead: 0, changes: ['hooks/register.tsx'], pushed: false }
+  const calls: { argv: string[]; stdin?: string; cwd?: string }[] = []
+  planGit(on, state, calls, 'C:\\Users\\Eric\\claude-code-hand-off')
+  on('prompt.fill', () => ({ isFilled: true }))
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+    asked.push(question)
+
+    return { result: { answers: { [question]: 'Commit' } } } as never
+  })
+  const plan = {
+    repo: 'e:/claude-tools/claude-code-app-look/',
+    branch: 'main',
+    head: state.head,
+    files: ['hooks/register.tsx'],
+    message: "Tag lines in the theme's blue",
+    author: { name: 'newlife70723', email: 'newlife70723@users.noreply.github.com' },
+  }
+  const planPath = 'C:\\Mgr\\tasks\\hand-off-repos\\commit-plan.json'
+  const press = async (): Promise<void> => {
+    await $.command.run({ command: 'dispatch', args: '', ...RUN })
+    await settled()
+    const pane = await $.ui.mount(PANE)
+    const before = toasts.length
+    await pane.press({ key: 'commit-hand-off-repos' })
+    for (let turn = 0; turn < 400 && toasts.length === before; turn++) await Promise.resolve()
+    await settled()
+    await pane.unmount()
+  }
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // No plan, first repo clean: ✓ dim.
+  let pane = await $.ui.mount(PANE)
+  expect(gitKeys(await pane.findAll({ type: 'Button' }))).toEqual([])
+  await pane.unmount()
+
+  // A plan naming a repo that is not on the line: the key lights, the press refuses, nothing asked.
+  files.set(planPath, JSON.stringify({ ...plan, repo: 'E:\\other\\repo' }))
+  await press()
+  expect(toasts.at(-1)).toBe('hand-off-repos: not committed: the plan names E:\\other\\repo, which is not on the brief\'s Repo line (C:\\Users\\Eric\\claude-code-hand-off, E:\\claude-tools\\claude-code-app-look)')
+  expect(asked).toHaveLength(0)
+
+  // The second repo of the line (written with other case and slashes): asked, and git runs there.
+  files.set(planPath, JSON.stringify(plan))
+  await press()
+  expect(asked[0]).toContain('Commit in E:\\claude-tools\\claude-code-app-look (main)?')
+  const commit = calls.find(one => one.argv.includes('commit'))
+  expect(commit?.cwd).toBe('E:\\claude-tools\\claude-code-app-look')
+  expect(calls.find(one => one.argv[1] === 'add')?.cwd).toBe('E:\\claude-tools\\claude-code-app-look')
+  expect(toasts.at(-1)).toBe('hand-off-repos: committed c0ffee1')
+  // The plan is done: the key follows the first repo again (clean: dim).
+  pane = await $.ui.mount(PANE)
+  expect(gitKeys(await pane.findAll({ type: 'Button' }))).toEqual([])
+  await pane.unmount()
 })
 
 test('the executor\'s permission mode comes from executor-settings.json (defaultMode), auto without one; bypassPermissions is never passed on', async ($, on) => {
