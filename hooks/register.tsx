@@ -1465,6 +1465,21 @@ async function pluginDirArgs($: EngineInterface): Promise<string[]> {
   return ['--plugin-dir', root.replace(/\//g, '\\')]
 }
 
+/** The modes an executor may be started in; bypassPermissions is never passed on. */
+const EXECUTOR_PERMISSION_MODES = ['auto', 'default', 'acceptEdits', 'plan', 'dontAsk'] as const
+const DEFAULT_PERMISSION_MODE = 'auto'
+
+/** The executor's mode, from `permissions.defaultMode` in executor-settings.json; auto where none (or one not allowed) is set. */
+export function permissionModeOf(settingsText: string | undefined): string {
+  try {
+    const mode = (JSON.parse(settingsText ?? '{}') as { permissions?: { defaultMode?: unknown } }).permissions?.defaultMode
+
+    return typeof mode === 'string' && (EXECUTOR_PERMISSION_MODES as readonly string[]).includes(mode) ? mode : DEFAULT_PERMISSION_MODE
+  } catch {
+    return DEFAULT_PERMISSION_MODE
+  }
+}
+
 /** The executor's model as `claude --model` takes it; nothing for inherit (the CLI's own). */
 const modelArgs = (): string[] => (here.model === 'inherit' ? [] : ['--model', here.model])
 
@@ -1495,7 +1510,7 @@ async function startExecutor($: EngineInterface, id: string, message: string): P
       '--name',
       name,
       '--permission-mode',
-      'auto',
+      permissionModeOf(await readText($, join(here.folder, ...EXECUTOR_SETTINGS_FILE))),
       ...(await pluginDirArgs($)),
       '--settings',
       join(here.folder, ...EXECUTOR_SETTINGS_FILE),
@@ -1809,6 +1824,165 @@ async function gitLine($: EngineInterface, repo: string, args: string[]): Promis
   return line === '' ? undefined : line
 }
 
+// ---- commit and push, run by the mod on the person's press ----------------
+//
+// An executor never commits or pushes: on "Commit <id>" / "Push <id>" it
+// writes a plan into its task folder. The card's ✓ / ↑ key, with a plan
+// there, shows it in the question dialog; on the person's yes the mod runs git
+// itself (no model between the yes and git). A used plan is marked done.
+
+const COMMIT_PLAN_FILE = 'commit-plan.json'
+const PUSH_PLAN_FILE = 'push-plan.json'
+
+export type CommitPlan = { repo: string; branch: string; head: string; files: string[]; message: string; author: { name: string; email: string } }
+export type PushPlan = { repo: string; branch: string; remote: string }
+
+const textOf = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined)
+
+/** A commit plan as the executor wrote it; undefined where it is broken, incomplete, or done already. */
+export function commitPlanOf(text: string | undefined): CommitPlan | undefined {
+  try {
+    const plan = JSON.parse(text ?? '') as Record<string, unknown>
+    if (plan.done !== undefined) return undefined
+    const author = (plan.author ?? {}) as Record<string, unknown>
+    const files = Array.isArray(plan.files) ? plan.files.flatMap(one => (textOf(one) === undefined ? [] : [textOf(one) as string])) : []
+    const [repo, branch, head, message, name, email] = [plan.repo, plan.branch, plan.head, plan.message, author.name, author.email].map(textOf)
+    if (repo === undefined || branch === undefined || head === undefined || message === undefined || name === undefined || email === undefined || files.length === 0) return undefined
+
+    return { repo, branch, head, files, message, author: { name, email } }
+  } catch {
+    return undefined
+  }
+}
+
+/** A push plan as the executor wrote it; undefined where it is broken, incomplete, or done already. */
+export function pushPlanOf(text: string | undefined): PushPlan | undefined {
+  try {
+    const plan = JSON.parse(text ?? '') as Record<string, unknown>
+    if (plan.done !== undefined) return undefined
+    const [repo, branch, remote] = [plan.repo, plan.branch, plan.remote ?? 'origin'].map(textOf)
+
+    return repo === undefined || branch === undefined || remote === undefined ? undefined : { repo, branch, remote }
+  } catch {
+    return undefined
+  }
+}
+
+/** Why a planned file may not be committed: not a path inside the repo, or a local-only kind (.env…). */
+export function planFileProblemOf(file: string): string | undefined {
+  if (isFullPath(file) || /^[A-Za-z]:/.test(file)) return `${file}: a full path (the plan names files relative to the repo)`
+  if (file.split(/[\\/]/).some(part => part === '..')) return `${file}: outside the repo`
+  if (file.startsWith('-')) return `${file}: not a file name`
+  if (/(^|[\\/])\.env(\.[^\\/]*)?$/i.test(file)) return `${file}: a local-only file (.env)`
+
+  return undefined
+}
+
+/** The owner in a GitHub-like remote URL (https://host/<owner>/… or git@host:<owner>/…), undefined where none. */
+export function remoteOwnerOf(url: string): string | undefined {
+  return /^(?:[a-z+]+:\/\/(?:[^@/]+@)?[^/]+\/|[^@\s]+@[^:]+:)([^/]+)\//i.exec(url.trim())?.[1]
+}
+
+/** git in `repo`: its answer, or undefined where it could not run. */
+async function git($: EngineInterface, repo: string, args: string[], stdin?: string): Promise<{ code: number; out: string; err: string } | undefined> {
+  const ran = await $.process.run(['git', ...args], { cwd: repo, timeoutMs: 60_000, ...(stdin === undefined ? {} : { stdin }) }).catch(() => undefined)
+
+  return ran === undefined ? undefined : { code: ran.exitCode, out: ran.stdout, err: ran.stderr }
+}
+
+const firstLineOf = (text: string): string => text.trim().split(/\r?\n/)[0]?.trim() ?? ''
+
+/** Asks the person; true only on the yes label (a dismissed dialog is a no). */
+async function personSaysYes($: EngineInterface, question: string, yes: string, header: string): Promise<boolean> {
+  const answer = await $.ui.ask(question, { options: [yes, 'Not now'], header }).catch(() => undefined)
+
+  return answer === yes
+}
+
+/**
+ * ✓ with a commit plan: checks it against the repo, shows it, and on the
+ * person's yes commits exactly those files with that message and author.
+ * Answers what to tell the person (a toast); undefined where there is no plan.
+ */
+export async function commitByPlan($: EngineInterface, id: string, repo: string): Promise<string | undefined> {
+  const planPath = join(taskFolderOf(id), COMMIT_PLAN_FILE)
+  const plan = commitPlanOf(await readText($, planPath))
+  if (plan === undefined) return undefined
+  if (keyOf(plan.repo) !== keyOf(repo)) return `${id}: not committed: the plan names ${plan.repo}, the brief ${repo}`
+  const branch = await gitLine($, repo, ['rev-parse', '--abbrev-ref', 'HEAD'])
+  const head = await gitLine($, repo, ['rev-parse', 'HEAD'])
+  if (branch !== plan.branch || head !== plan.head) return `${id}: not committed: the repo moved since the plan (plan ${plan.branch} at ${plan.head.slice(0, 8)}, repo ${branch ?? '?'} at ${(head ?? '?').slice(0, 8)}). Ask the executor for a new plan.`
+  const problems = plan.files.map(planFileProblemOf).filter((one): one is string => one !== undefined)
+  if (problems.length > 0) return `${id}: not committed: ${problems.join('; ')}`
+  const status = await git($, repo, ['status', '--porcelain=v1', '--untracked-files=all', '--', ...plan.files])
+  if (status === undefined || status.code !== 0) return `${id}: not committed: git could not read ${repo}`
+  if (status.out.trim() === '') return `${id}: nothing to commit in the planned files`
+  const author = `${plan.author.name} <${plan.author.email}>`
+  const question = [
+    `Commit in ${repo} (${plan.branch})?`,
+    '',
+    'Files:',
+    ...status.out.trimEnd().split(/\r?\n/).map(line => `  ${line}`),
+    '',
+    'Message:',
+    ...plan.message.trim().split(/\r?\n/).map(line => `  ${line}`),
+    '',
+    `Author and committer: ${author}`,
+    'Nothing is pushed.',
+  ].join('\n')
+  if (!(await personSaysYes($, question, 'Commit', 'Commit'))) return `${id}: not committed (your answer)`
+  const added = await git($, repo, ['add', '--', ...plan.files])
+  if (added === undefined || added.code !== 0) return `${id}: not committed: git add failed: ${firstLineOf(added?.err ?? '')}`
+  const identity = ['-c', `user.name=${plan.author.name}`, '-c', `user.email=${plan.author.email}`]
+  const made = await git($, repo, [...identity, 'commit', '--only', '-F', '-', '--', ...plan.files], `${plan.message.trim()}\n`)
+  if (made === undefined || made.code !== 0) return `${id}: not committed: git commit failed: ${firstLineOf(made?.err || made?.out || '')}`
+  const sha = (await gitLine($, repo, ['rev-parse', 'HEAD'])) ?? '?'
+  await $.fs.write(planPath, `${JSON.stringify({ done: sha, at: new Date().toISOString(), plan }, null, 2)}\n`).catch(() => undefined)
+  await $.prompt.fill({ text: `[${id}] committed ${sha.slice(0, 7)} "${firstLineOf(plan.message)}" (by ✓, not pushed)` }).catch(() => undefined)
+
+  return `${id}: committed ${sha.slice(0, 7)}`
+}
+
+/**
+ * ↑ with a push plan: checks the branch, shows the remote, its owner, the
+ * account git would use and the commits, and on the person's yes pushes that
+ * branch to that remote (never forced). Undefined where there is no plan.
+ */
+export async function pushByPlan($: EngineInterface, id: string, repo: string): Promise<string | undefined> {
+  const planPath = join(taskFolderOf(id), PUSH_PLAN_FILE)
+  const plan = pushPlanOf(await readText($, planPath))
+  if (plan === undefined) return undefined
+  if (keyOf(plan.repo) !== keyOf(repo)) return `${id}: not pushed: the plan names ${plan.repo}, the brief ${repo}`
+  const branch = await gitLine($, repo, ['rev-parse', '--abbrev-ref', 'HEAD'])
+  if (branch !== plan.branch) return `${id}: not pushed: the plan pushes ${plan.branch}, the repo is on ${branch ?? '?'}`
+  const url = await gitLine($, repo, ['remote', 'get-url', plan.remote])
+  if (url === undefined) return `${id}: not pushed: no remote ${plan.remote} in ${repo}`
+  const tracked = await gitLine($, repo, ['rev-parse', '--verify', '--quiet', `refs/remotes/${plan.remote}/${plan.branch}`])
+  const log = await git($, repo, ['log', '--oneline', '-20', tracked === undefined ? 'HEAD' : `${plan.remote}/${plan.branch}..HEAD`])
+  const commits = (log?.out ?? '').trim()
+  if (tracked !== undefined && commits === '') return `${id}: nothing to push`
+  const account = await gitLine($, repo, ['config', '--get-urlmatch', 'credential.username', url])
+  const question = [
+    `Push ${plan.branch} of ${repo}?`,
+    '',
+    `Remote: ${plan.remote} ${url}`,
+    `Owner: ${remoteOwnerOf(url) ?? '(not found in the URL)'}`,
+    `Account (git config): ${account ?? '(none set; the credential helper decides)'}`,
+    '',
+    tracked === undefined ? 'New on the remote; its last commits:' : 'Commits not on the remote yet:',
+    ...commits.split(/\r?\n/).map(line => `  ${line}`),
+    '',
+    'Not forced.',
+  ].join('\n')
+  if (!(await personSaysYes($, question, 'Push', 'Push'))) return `${id}: not pushed (your answer)`
+  const pushed = await git($, repo, ['push', plan.remote, plan.branch])
+  if (pushed === undefined || pushed.code !== 0) return `${id}: not pushed: git push failed: ${firstLineOf(pushed?.err || pushed?.out || '')}`
+  await $.fs.write(planPath, `${JSON.stringify({ done: true, at: new Date().toISOString(), plan }, null, 2)}\n`).catch(() => undefined)
+  await $.prompt.fill({ text: `[${id}] pushed ${plan.branch} to ${plan.remote} (by ↑)` }).catch(() => undefined)
+
+  return `${id}: pushed ${plan.branch} to ${plan.remote}`
+}
+
 /** The newest .md in `folder` (a task's hand-off folder), undefined where none. */
 async function newestNoteIn($: EngineInterface, folder: string): Promise<string | undefined> {
   const entries = await $.fs.list(folder).catch(() => [])
@@ -1818,7 +1992,7 @@ async function newestNoteIn($: EngineInterface, folder: string): Promise<string 
 }
 
 /** The task folder's own files a snapshot carries anyway (brief.md, progress.md) or leaves out as the mod's runtime files. */
-const RUNTIME_FILES: Record<string, string> = { 'ctx.json': 'runtime', 'reports.jsonl': 'runtime', [GIVEN_FILE]: 'runtime', 'CLAUDE.md': 'written by the mod at each start' }
+const RUNTIME_FILES: Record<string, string> = { 'ctx.json': 'runtime', 'reports.jsonl': 'runtime', [GIVEN_FILE]: 'runtime', [COMMIT_PLAN_FILE]: 'a plan for this HEAD only', [PUSH_PLAN_FILE]: 'a plan for this HEAD only', 'CLAUDE.md': 'written by the mod at each start' }
 /** A file bigger than this is left out of a snapshot. */
 const SNAPSHOT_FILE_MAX = 256 * 1024
 const BINARY_NAME = /\.(?:png|jpe?g|gif|bmp|ico|webp|pdf|zip|7z|gz|tgz|rar|exe|dll|so|dylib|bin|db|sqlite|pyc|class|jar|woff2?|ttf|otf|mp[34]|mov|avi|wav)$/i
@@ -2438,7 +2612,7 @@ function managerRules(folder: string, model: ExecutorModel, mode: ExecutorMode =
       : `If an executor is gone (after a restart), first resume it: SendMessage to the agent id on its brief.md's "${EXECUTOR_LINE}" line (the first id there). Only where that fails (no id, or the id is unknown) start a new one on the same folder (progress.md and the brief are enough to continue), and record its id as in step 5.`,
     '',
     '## Commit, push',
-    `The person sends "Commit <id>" or "Push <id>" (the ✓ and ↑ keys on a done task's card fill them in). Send it to that task's executor with ${isSession ? send : 'SendMessage (if it is gone: resume it by its recorded id, else start one on the folder, as above)'}. The executor prepares and returns NEEDS_INPUT with a summary: relay it, short. Only when the person answers yes to that summary, tell the executor to go on. Never let a commit or a push happen without that yes.`,
+    `The person sends "Commit <id>" or "Push <id>" (the ✓ and ↑ keys on a done task's card fill them in). Send it to that task's executor with ${isSession ? send : 'SendMessage (if it is gone: resume it by its recorded id, else start one on the folder, as above)'}. The executor prepares only: it writes a plan (${COMMIT_PLAN_FILE} / ${PUSH_PLAN_FILE}) in its task folder and returns NEEDS_INPUT with a summary: relay it, short, and tell the person to press ✓ (or ↑) on the task's card. That press shows the plan in a question and, on the person's yes there, the dispatch mod runs git itself. Never relay a "yes" for a commit or a push to the executor, and never ask it to commit or push: it does not. After the press the prompt holds "[<id>] committed …" or "[<id>] pushed …": pass it to the executor as a message for the task.`,
     '',
     '## A message for a task',
     `A message that starts with "[<id>]" or "[<id>][<n>]" (pressing a task's name on its card, or a tag line in the conversation, puts that in front of the prompt) is for that task. Admin work (see Admin work and task work) you answer yourself, and note it in the task's progress.md where it changes something. Task work: send the rest to its executor with ${isSession ? `${send} (it wakes a stopped one; where the task has none, start one with the message)` : 'SendMessage (if it is gone: resume it by its recorded id; if that fails, start a new one on the folder with the message, and record its id as in step 5)'}. Update the row (status, waiting on, updated). An id that names no task: ask the person which task they mean.`,
@@ -2485,10 +2659,11 @@ function executorPrompt(folder: string): string {
     'Never guess a decision the person should make.',
     '',
     '## When the manager asks you to commit (“Commit <id>”) or push (“Push <id>”)',
-    "1. Prepare only, in the repo and branch the brief names. Commit: `git status`, the files to commit, and a commit message; leave out files the rules say stay local, and name them. Push: the branch, the commits not yet on the remote, the remote's owner (from its URL), and the GitHub account the push will use, checked against the person's rules in the brief (which account belongs to which owner).",
-    '2. Return NEEDS_INPUT with that summary and the question "Commit?" or "Push?". Commit or push nothing yet.',
-    "3. Only after the person's yes (the manager relays it): do exactly what you showed, then return DONE with the commit or the branch pushed. That yes is the permission for this once, whatever the brief's Allowed line says. A commit is never followed by a push unless the person asks for that push too.",
-    '4. If the account is not the one the rules name, or the owner matches no rule: stop and ask. Never switch accounts or change git or gh settings yourself.',
+    "1. Prepare only, in the repo and branch the brief names; never run `git commit` or `git push` yourself, not even after a yes. The person's press on the task card's ✓ or ↑ runs it, through the dispatch mod.",
+    `2. Commit: check \`git status\`, choose the files and write the message; leave out files the rules say stay local, and name them. Write ${COMMIT_PLAN_FILE} in your task folder: {"repo": "<the brief's repo, full path>", "branch": "<current branch>", "head": "<full HEAD sha>", "files": ["<paths relative to the repo>"], "message": "<the whole message, with the attribution lines>", "author": {"name": "...", "email": "..."}} (the author per the person's rules for the repo's owner; it is used for author and committer).`,
+    `3. Push: write ${PUSH_PLAN_FILE} in your task folder: {"repo": "<full path>", "branch": "<branch>", "remote": "<remote, e.g. origin>"}. In your summary: the commits not yet on the remote, the remote's owner (from its URL), and the GitHub account the push will use, checked against the person's rules in the brief (which account belongs to which owner).`,
+    '4. Return NEEDS_INPUT with that summary and: "Press ✓ (or ↑) on the card to commit (or push)." The mod refuses a plan whose repo, branch or HEAD moved since; then write a new one. A commit is never followed by a push unless the person asks for that push too.',
+    '5. A message "[<id>] committed <sha> …" or "[<id>] pushed …" tells you it was done: record it in progress.md. If the account is not the one the rules name, or the owner matches no rule: stop and ask, and write no push plan. Never switch accounts or change git or gh settings yourself.',
     '',
     '## When the manager asks you to hand off (“Hand off <id>”)',
     '1. Stop the task work where it stands, and update progress.md.',
@@ -3142,7 +3317,9 @@ export const register: Register = on => {
                * task is not done, or git (as last read) has nothing for it:
                * ✓ no files to commit, ↑ no commits to push, or git unread.
                * Pressed: git is read again first; nothing to do after all, a
-               * toast; else the request waits in the prompt for the person.
+               * toast. With the executor's plan in the task folder, the plan
+               * is shown in a question and, on the person's yes, git runs;
+               * without one, the request waits in the prompt for the person.
                */
               const gitKey = (kind: 'commit' | 'push') => {
                 const glyph = kind === 'commit' ? COMMIT_GLYPH : PUSH_GLYPH
@@ -3155,7 +3332,7 @@ export const register: Register = on => {
                   if (here.checking.has(name)) return
                   here.checking.add(name)
                   $.ui.invalidate('ui.render')
-                  void (async () => {
+                  void (async (): Promise<void> => {
                     const fresh = await readGit($, repo).catch(() => undefined)
                     here.git.set(repo, { state: fresh, at: Date.now() })
                     here.checking.delete(name)
@@ -3163,7 +3340,21 @@ export const register: Register = on => {
                     const has = fresh === undefined ? undefined : kind === 'commit' ? fresh.changes : fresh.ahead
                     if (has === undefined) $.ui.toast(`${one.id}: git could not read ${repo}`)
                     if (has === false) $.ui.toast(`${one.id}: nothing to ${kind}`)
-                    if (has === true) await $.prompt.fill({ text: kind === 'commit' ? commitText(one.id) : pushText(one.id) }).catch(() => undefined)
+                    if (has !== true) return
+                    // A plan from the executor: the mod shows it and, on the person's yes, runs git. None: the request goes to the prompt.
+                    here.checking.add(name)
+                    $.ui.invalidate('ui.render')
+                    const done = await (kind === 'commit' ? commitByPlan($, one.id, repo) : pushByPlan($, one.id, repo)).catch(error => `${one.id}: ${kind} stopped: ${String(error)}`)
+                    here.checking.delete(name)
+                    if (done === undefined) {
+                      $.ui.invalidate('ui.render')
+                      await $.prompt.fill({ text: kind === 'commit' ? commitText(one.id) : pushText(one.id) }).catch(() => undefined)
+
+                      return
+                    }
+                    $.ui.toast(done)
+                    here.git.set(repo, { state: await readGit($, repo).catch(() => undefined), at: Date.now() })
+                    $.ui.invalidate('ui.render')
                   })()
                 }
 

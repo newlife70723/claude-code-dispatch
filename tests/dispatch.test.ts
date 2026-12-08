@@ -513,7 +513,165 @@ test('the manager is told to relay Commit and Push to the executor and wait for 
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
   expect(rules).toContain('"Commit <id>" or "Push <id>"')
-  expect(rules).toContain('Never let a commit or a push happen without that yes.')
+  expect(rules).toContain('tell the person to press ✓ (or ↑) on the task\'s card')
+  expect(rules).toContain('Never relay a "yes" for a commit or a push to the executor')
+})
+
+/** git in a repo as the commit and push by plan ask it: each call kept (argv, cwd, stdin). */
+function planGit(on: Parameters<TestBody>[1], state: { head: string; branch: string; ahead: number; changes: string[]; pushed: boolean }, calls: { argv: string[]; stdin?: string }[]): void {
+  on('process.run', (_, e) => {
+    calls.push({ argv: [...e.argv], ...(e.init?.stdin === undefined ? {} : { stdin: e.init.stdin }) })
+    const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    const args = e.argv.slice(1).filter((one, at, all) => one !== '-c' && all[at - 1] !== '-c')
+    const line = args.join(' ')
+    if (line === 'status --porcelain=v2 --branch') return ok([`# branch.oid ${state.head}`, `# branch.head ${state.branch}`, '# branch.upstream origin/main', `# branch.ab +${state.ahead} -0`, ...state.changes.map(path => `1 .M N... 100644 100644 100644 abc abc ${path}`), ''].join('\n'))
+    if (line === 'rev-parse --abbrev-ref HEAD') return ok(`${state.branch}\n`)
+    if (line === 'rev-parse HEAD') return ok(`${state.head}\n`)
+    if (line.startsWith('status --porcelain=v1')) return ok(state.changes.map(path => ` M ${path}`).join('\n'))
+    if (args[0] === 'add') return ok('')
+    if (args[0] === 'commit') {
+      state.head = 'c0ffee1234567890c0ffee1234567890c0ffee12'
+      state.changes = []
+      state.ahead += 1
+
+      return ok('')
+    }
+    if (line === 'remote get-url origin') return ok('https://github.com/newlife70723/claude-code-hand-off.git\n')
+    if (line.startsWith('rev-parse --verify --quiet')) return ok('abc\n')
+    if (args[0] === 'log') return ok(`${state.head.slice(0, 7)} Reports-given count\n`)
+    if (args[0] === 'config') return ok('newlife70723\n')
+    if (args[0] === 'push') {
+      state.pushed = true
+      state.ahead = 0
+
+      return ok('')
+    }
+
+    return { value: { exitCode: 1, stdout: '', stderr: `unexpected git ${line}`, isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+}
+
+test('✓ and ↑ with the executor\'s plan: the plan is shown in a question; on yes the mod commits or pushes exactly that, else nothing; a moved repo or a bad file is refused', async ($, on) => {
+  const files = briefFiles()
+  const toasts: string[] = []
+  const fills: string[] = []
+  const asked: { question: string; options: unknown }[] = []
+  let answer = 'Commit'
+  engine(on, files, 'C:\\Mgr', [], new Map(), [], toasts)
+  const state = { head: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', branch: 'main', ahead: 0, changes: ['hooks/register.tsx', 'README.md'], pushed: false }
+  const calls: { argv: string[]; stdin?: string }[] = []
+  planGit(on, state, calls)
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+
+    return { isFilled: true }
+  })
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string; options: unknown }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const one = input.questions?.[0]
+    asked.push({ question: one?.question ?? '', options: one?.options })
+
+    return { result: { answers: { [one?.question ?? '']: answer } } } as never
+  })
+  const plan = {
+    repo: 'C:\\Users\\Eric\\claude-code-hand-off',
+    branch: 'main',
+    head: state.head,
+    files: ['hooks/register.tsx', 'README.md'],
+    message: 'Reports-given count\n\nCo-Authored-By: Claude <noreply@anthropic.com>',
+    author: { name: 'newlife70723', email: 'newlife70723@users.noreply.github.com' },
+  }
+  const planPath = 'C:\\Mgr\\tasks\\hand-off-repos\\commit-plan.json'
+  const press = async (key: string): Promise<void> => {
+    const pane = await $.ui.mount(PANE)
+    const before = toasts.length + fills.length
+    await pane.press({ key })
+    for (let turn = 0; turn < 400 && toasts.length + fills.length === before; turn++) await Promise.resolve()
+    await settled()
+    await pane.unmount()
+  }
+  const gitRuns = (): string[] => calls.map(one => one.argv.filter((part, at, all) => part !== '-c' && all[at - 1] !== '-c').slice(1, 2).join(''))
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // No plan: as before, the request goes to the prompt.
+  await press('commit-hand-off-repos')
+  expect(fills).toEqual(['Commit hand-off-repos'])
+  expect(asked).toHaveLength(0)
+
+  // A plan whose HEAD moved since: refused, nothing asked, nothing run.
+  files.set(planPath, JSON.stringify({ ...plan, head: '9999999999999999999999999999999999999999' }))
+  await press('commit-hand-off-repos')
+  expect(toasts.at(-1)).toContain('hand-off-repos: not committed: the repo moved since the plan')
+  expect(asked).toHaveLength(0)
+  // A file outside the repo, or a .env file: refused.
+  files.set(planPath, JSON.stringify({ ...plan, files: ['..\\other\\x.ts', '.env.local'] }))
+  await press('commit-hand-off-repos')
+  expect(toasts.at(-1)).toContain('..\\other\\x.ts: outside the repo')
+  expect(toasts.at(-1)).toContain('.env.local: a local-only file (.env)')
+  expect(asked).toHaveLength(0)
+
+  // The person says no: nothing is committed.
+  files.set(planPath, JSON.stringify(plan))
+  answer = 'Not now'
+  await press('commit-hand-off-repos')
+  expect(asked).toHaveLength(1)
+  expect(asked[0]?.question).toContain('Commit in C:\\Users\\Eric\\claude-code-hand-off (main)?')
+  expect(asked[0]?.question).toContain(' M hooks/register.tsx')
+  expect(asked[0]?.question).toContain('Reports-given count')
+  expect(asked[0]?.question).toContain('Author and committer: newlife70723 <newlife70723@users.noreply.github.com>')
+  expect(toasts.at(-1)).toBe('hand-off-repos: not committed (your answer)')
+  expect(gitRuns()).not.toContain('commit')
+
+  // Yes: exactly those files, that message on stdin, that author and committer; the plan is marked done.
+  answer = 'Commit'
+  await press('commit-hand-off-repos')
+  const commit = calls.find(one => one.argv.includes('commit'))
+  expect(commit?.argv).toEqual(['git', '-c', 'user.name=newlife70723', '-c', 'user.email=newlife70723@users.noreply.github.com', 'commit', '--only', '-F', '-', '--', 'hooks/register.tsx', 'README.md'])
+  expect(commit?.stdin).toBe(`${plan.message}\n`)
+  expect(calls.find(one => one.argv[1] === 'add')?.argv).toEqual(['git', 'add', '--', 'hooks/register.tsx', 'README.md'])
+  expect(toasts.at(-1)).toBe('hand-off-repos: committed c0ffee1')
+  expect(fills.at(-1)).toBe('[hand-off-repos] committed c0ffee1 "Reports-given count" (by ✓, not pushed)')
+  expect(JSON.parse(files.get(planPath) ?? '{}').done).toBe('c0ffee1234567890c0ffee1234567890c0ffee12')
+  expect(gitRuns()).not.toContain('push')
+
+  // ↑ with a push plan: remote, owner, account and commits shown; yes pushes that branch, never forced.
+  files.set('C:\\Mgr\\tasks\\hand-off-repos\\push-plan.json', JSON.stringify({ repo: plan.repo, branch: 'main', remote: 'origin' }))
+  answer = 'Push'
+  await press('push-hand-off-repos')
+  const question = asked.at(-1)?.question ?? ''
+  expect(question).toContain('Push main of C:\\Users\\Eric\\claude-code-hand-off?')
+  expect(question).toContain('Remote: origin https://github.com/newlife70723/claude-code-hand-off.git')
+  expect(question).toContain('Owner: newlife70723')
+  expect(question).toContain('Account (git config): newlife70723')
+  expect(calls.find(one => one.argv[1] === 'push')?.argv).toEqual(['git', 'push', 'origin', 'main'])
+  expect(state.pushed).toBe(true)
+  expect(fills.at(-1)).toBe('[hand-off-repos] pushed main to origin (by ↑)')
+})
+
+test('the executor\'s permission mode comes from executor-settings.json (defaultMode), auto without one; bypassPermissions is never passed on', async ($, on) => {
+  const files = sessionFiles()
+  const { runs } = sessionEngine(on, 'C:\\Mgr', files)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const modeOf = (): string | undefined => {
+    const argv = runs.filter(run => run.argv.includes('--bg')).at(-1)?.argv ?? []
+
+    return argv[argv.indexOf('--permission-mode') + 1]
+  }
+  await $.tool.call({ tool: 'mcp__dispatch__start_executor', task: 'CA-graphmail', message: '[#5] go' } as never)
+  expect(modeOf()).toBe('auto')
+  const settingsPath = 'C:\\Mgr\\.dispatch\\executor-settings.json'
+  for (const [mode, expected] of [['acceptEdits', 'acceptEdits'], ['bypassPermissions', 'auto'], ['default', 'default']] as const) {
+    const settings = JSON.parse(files.get(settingsPath) ?? '{}') as { permissions: Record<string, unknown> }
+    settings.permissions.defaultMode = mode
+    files.set(settingsPath, JSON.stringify(settings))
+    await $.tool.call({ tool: 'mcp__dispatch__stop_executor', task: 'CA-graphmail' } as never)
+    await $.tool.call({ tool: 'mcp__dispatch__start_executor', task: 'CA-graphmail', message: '[#6] go' } as never)
+    expect(modeOf()).toBe(expected)
+  }
+  expect((JSON.parse(files.get(settingsPath) ?? '{}') as { permissions: Record<string, unknown> }).permissions.defaultMode).toBe('default')
 })
 
 test("a live executor's context fill shows on its task's card; a finished one, or one not seen, shows none", async ($, on) => {
