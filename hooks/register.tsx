@@ -138,6 +138,14 @@ const here = {
   selfCtx: undefined as number | undefined,
   /** True while reports are being passed into the manager (one pass at a time). */
   isDelivering: false,
+  /** Per task (id in lower case): reports written in reports.jsonl and not given to the manager yet, as the last pass counted. */
+  unsent: {} as Record<string, number>,
+  /** Per task: the count given in this run, a floor where the store and reports-given.json could not be written. */
+  givenFloor: {} as Record<string, number>,
+  /** Why the last hand-over failed (a hook dropped the prompt, or the submit failed); undefined once one goes through. */
+  deliveryProblem: undefined as string | undefined,
+  /** After a failed hand-over, no new try before this time (ms), so a hook that drops it is not asked every few seconds. */
+  retryAt: 0,
   /** The marks last kept in $.state for a transcript mod, as JSON text; '' before the first. */
   marks: '',
   chosen: undefined as string | undefined,
@@ -2553,11 +2561,34 @@ export function reportsOf(text: string): { at: string; answer: string }[] {
 /** What the manager reads for one report. */
 export const reportTextOf = (id: string, answer: string): string => `[dispatch] Report from ${id} (its executor session):\n\n${answer.trim() === '' ? '(an empty final message)' : answer.trim()}`
 
+/** After a failed hand-over, the wait before the next try. */
+const RETRY_MS = 30_000
+
+/**
+ * Hands one prompt to the session: undefined where it entered (or was queued
+ * behind the running turn), else why not (a hook dropped it, or it failed).
+ */
+async function handOver($: EngineInterface, text: string): Promise<string | undefined> {
+  try {
+    const result = await $.prompt.submit({ text })
+
+    return result?.drop === undefined ? undefined : `dropped by a hook: ${firstLineOf(String(result.drop))}`
+  } catch (error) {
+    return `not submitted: ${firstLineOf(error instanceof Error ? error.message : String(error))}`
+  }
+}
+
 /**
  * In the manager: the reports the executor sessions wrote since the last
  * look, each passed in as a prompt of its own (it waits while a turn runs),
  * with its "from" line in refs.md. A report written while the manager was
  * closed is passed in at its next start.
+ *
+ * A report counts as given only once the prompt entered: a prompt a hook
+ * drops (the hand-off setup holds the keys, say) or a submit that fails stops
+ * the pass, nothing counted, and the next pass (the refresh tick, a start,
+ * /dispatch) tries again from that report, after RETRY_MS. What waits is
+ * counted per task for the cards.
  */
 async function deliverReports($: EngineInterface): Promise<void> {
   if (!here.isManager || here.mode !== 'session' || here.folder === undefined || here.isDelivering) return
@@ -2565,6 +2596,12 @@ async function deliverReports($: EngineInterface): Promise<void> {
   try {
     const value = await $.store.get(DELIVERED).catch(() => undefined)
     const given = typeof value === 'object' && value !== null ? { ...(value as Record<string, number>) } : {}
+    const unsent: Record<string, number> = {}
+    // The engine's clock (Date.now where it cannot answer), for the wait after a failed hand-over.
+    const told = await $.clock.now().catch(() => undefined)
+    const now = typeof told === 'number' && Number.isFinite(told) ? told : Date.now()
+    let isStopped = now < here.retryAt
+    let isAllGiven = true
     for (const task of here.board.tasks) {
       const folder = taskFolderOf(task.id)
       const text = await readText($, join(folder, REPORTS_FILE))
@@ -2575,21 +2612,42 @@ async function deliverReports($: EngineInterface): Promise<void> {
       const givenPath = join(folder, GIVEN_FILE)
       const kept = givenFileCountOf(await readText($, givenPath))
       const stored = typeof given[key] === 'number' ? given[key] : undefined
-      let count = givenCountOf(stored, kept, reports.length)
+      // What this run gave counts too where neither place could be written (never above the lines: a replaced file starts over).
+      const floor = here.givenFloor[key] ?? 0
+      let count = Math.max(givenCountOf(stored, kept, reports.length), floor <= reports.length ? floor : 0)
       const keep = async (): Promise<void> => {
         given[key] = count
-        await $.store.set(DELIVERED, given)
-        await $.fs.write(givenPath, `${JSON.stringify({ count })}\n`)
+        const isStored = await $.store.set(DELIVERED, given).then(() => true, () => false)
+        const isWritten = await $.fs.write(givenPath, `${JSON.stringify({ count })}\n`).then(() => true, () => false)
+        // Kept in memory only while a place could not be written, so a report given is not given again.
+        if (isStored && isWritten) delete here.givenFloor[key]
+        else here.givenFloor[key] = count
       }
       if (stored !== count || kept !== count) await keep()
-      for (const report of reports.slice(count)) {
-        await $.prompt.submit({ text: reportTextOf(task.id, report.answer) })
+      for (const report of isStopped ? [] : reports.slice(count)) {
+        const problem = await handOver($, reportTextOf(task.id, report.answer))
+        if (problem !== undefined) {
+          // Not given: not counted. Nothing more this pass (the order stays); the next pass after RETRY_MS tries this report again.
+          here.deliveryProblem = problem
+          here.retryAt = now + RETRY_MS
+          isStopped = true
+          break
+        }
         count += 1
         await keep()
         const status = /^\s*STATUS:\s*([A-Z_]+)/m.exec(report.answer)?.[1]
         const number = status === undefined ? undefined : (reportNumberOf(report.answer) ?? (await sentRefs($))[key])
-        if (status !== undefined && number !== undefined) await inRefTurn(() => writeRefLine($, refLineOf(number, new Date(), `from ${task.id}`, `report ${status}`)))
+        if (status !== undefined && number !== undefined) await inRefTurn(() => writeRefLine($, refLineOf(number, new Date(), `from ${task.id}`, `report ${status}`))).catch(() => undefined)
       }
+      if (reports.length > count) {
+        unsent[key] = reports.length - count
+        isAllGiven = false
+      }
+    }
+    if (isAllGiven) here.deliveryProblem = undefined
+    if (JSON.stringify(unsent) !== JSON.stringify(here.unsent)) {
+      here.unsent = unsent
+      $.ui.invalidate('ui.render')
     }
   } finally {
     here.isDelivering = false
@@ -3368,6 +3426,9 @@ export const register: Register = on => {
       const swatchCells = 2
       const idCells = Math.max(8, innerCells - lightCells - swatchCells - ctxCells - chevronCells - 2 * keyCells - handoffCells - snapshotCells)
       const ctxText = (id: string) => {
+        // Reports written and not given to the manager yet: said in place of the fill, in amber, until they are.
+        const unsent = here.unsent[id.toLowerCase()] ?? 0
+        if (unsent > 0) return <Text color={AMBER}>{`${unsent} unsent`.padStart(ctxCells)}</Text>
         const live = here.ctx[id]
         const kept = here.board.lastCtx[id]
         const fill = live ?? kept
@@ -3609,6 +3670,12 @@ export const register: Register = on => {
                   {isOpen && here.board.sessions[one.id] !== undefined && (
                     <Text color={MUTED} wrap="wrap">
                       {`session ${(here.board.sessions[one.id] ?? '').slice(0, 8)} · ${sessionStateOf(here.sessionsLive[one.id])}`}
+                    </Text>
+                  )}
+                  {/* Reports not given to the manager yet: how many, why the last try failed, and that it is tried again. */}
+                  {isOpen && (here.unsent[one.id.toLowerCase()] ?? 0) > 0 && (
+                    <Text color={AMBER} wrap="wrap">
+                      {`${here.unsent[one.id.toLowerCase()] ?? 0} report(s) not given to the manager yet${here.deliveryProblem === undefined ? '' : ` (last try ${here.deliveryProblem})`}; tried again every ${RETRY_MS / 1000} s`}
                     </Text>
                   )}
                   {isOpen && detail === undefined && (

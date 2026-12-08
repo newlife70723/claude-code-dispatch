@@ -1788,7 +1788,7 @@ const CA_SESSION = '1a2b3c4d-1111-2222-3333-444455556666'
  * sessions (`claude agents --json`), `--bg` starting or waking one, `stop`
  * ending one; sends, prompts, registered tools and commands are kept.
  */
-function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string; env?: Record<string, string>; git?: { branch: string; head: string } } = {}) {
+function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string; env?: Record<string, string>; git?: { branch: string; head: string }; drops?: string[] } = {}) {
   const store = options.store ?? new Map<string, unknown>()
   if (!store.has('executor-mode')) store.set('executor-mode', 'session')
   engine(on, files, root, [], store, [], [], [], [], options.env)
@@ -1839,6 +1839,9 @@ function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, 
     return { value: { tool: `mcp__dispatch__${e.name}` } }
   })
   on('prompt.submit', (_, e) => {
+    // A hook beneath that drops the next reports (the hand-off setup holding the keys), one per entry.
+    const drop = e.text.startsWith('[dispatch] Report from') ? options.drops?.shift() : undefined
+    if (drop !== undefined) return { drop }
     prompts.push({ text: e.text, context: e.context ?? [] })
 
     return { text: e.text, context: e.context ?? [] }
@@ -2534,6 +2537,63 @@ test('the manager is given each new report of an executor session once, with its
   await pane.unmount()
   // The count is kept beside reports.jsonl too.
   expect(JSON.parse(files.get('C:\\Mgr\\tasks\\CA-graphmail\\reports-given.json') ?? '{}')).toEqual({ count: 2 })
+})
+
+test('a report a hook drops is not counted: the card says it waits and why, the next pass after the wait gives it once, then the count moves', async ($, on) => {
+  const files = sessionFiles()
+  const reportsPath = 'C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl'
+  const givenPath = 'C:\\Mgr\\tasks\\CA-graphmail\\reports-given.json'
+  const row = (n: number): string => JSON.stringify({ at: '2026-12-08T06:57:30Z', session: CA_SESSION, answer: `STATUS: NEEDS_INPUT #${n}\nSummary: ${n}.` })
+  files.set(reportsPath, `${row(480)}\n`)
+  files.set(givenPath, '{"count":1}')
+  const store = new Map<string, unknown>([['delivered-reports', { 'ca-graphmail': 1 }]])
+  const drops = ['The hand-off setup is open: it has the keys until Save or Cancel.']
+  const { prompts } = sessionEngine(on, 'C:\\Mgr', files, { store, drops })
+  const given = (): string[] => prompts.filter(one => one.text.startsWith('[dispatch] Report from')).map(one => one.text.split('\n')[2] ?? '')
+  // A look as at a start or a tick (the reports are passed in as prompts of their own, outside a command).
+  const look = async (): Promise<void> => {
+    await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+    await settled()
+  }
+  // The engine's clock, moved by the test.
+  let now = 1_000_000
+  on('clock.now', () => ({ value: now }))
+  {
+    await look()
+
+    // #481 is written while a hook drops prompts: not given, not counted.
+    files.set(reportsPath, `${row(480)}\n${row(481)}\n`)
+    await look()
+    expect(given()).toEqual([])
+    expect(drops).toEqual([])
+    expect(JSON.parse(files.get(givenPath) ?? '{}')).toEqual({ count: 1 })
+    expect(store.get('delivered-reports')).toEqual({ 'ca-graphmail': 1 })
+    // The card says it in place of the fill; open, it says why and that it is tried again.
+    await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
+    const pane = await $.ui.mount(PANE)
+    expect((await pane.findAll({ type: 'Text', text: /1 unsent/ })).length).toBeGreaterThan(0)
+    const why = (await pane.findAll({ type: 'Text', text: /not given to the manager yet/ })).map(one => one.text)
+    expect(why[0]).toContain('1 report(s) not given to the manager yet (last try dropped by a hook: The hand-off setup is open')
+    expect(why[0]).toContain('tried again every 30 s')
+    await pane.unmount()
+
+    // Within the wait: not tried again (the hook is not asked every few seconds).
+    now += 10_000
+    await look()
+    expect(given()).toEqual([])
+  }
+  now += 21_000
+
+  // After the wait: given once, counted in both places, the sign gone.
+  await look()
+  expect(given()).toEqual(['STATUS: NEEDS_INPUT #481'])
+  expect(JSON.parse(files.get(givenPath) ?? '{}')).toEqual({ count: 2 })
+  expect(store.get('delivered-reports')).toEqual({ 'ca-graphmail': 2 })
+  await look()
+  expect(given()).toEqual(['STATUS: NEEDS_INPUT #481'])
+  const pane = await $.ui.mount(PANE)
+  expect(await pane.findAll({ type: 'Text', text: /unsent|not given to the manager/ })).toEqual([])
+  await pane.unmount()
 })
 
 test('the count of given reports is kept in the store and in the task folder; the larger trusted one wins and goes back to both; a count above the lines is not trusted', async ($, on) => {
