@@ -37,6 +37,8 @@ const CHOOSE = ' CHOOSE FOLDER… '
 const CHOOSING = ' CHOOSING… '
 const NEW_TASK = ' + NEW TASK '
 const SETUP = ' ≡ FOLDER '
+/** The task folder setting's key: where new task folders go. */
+const TASKS_KEY = ' ≡ TASKS '
 const HANDOFF_YES = ' YES '
 const HANDOFF_NO = ' NOT NOW '
 /** The HAND-OFF box's key in an open card: change the repo's settings, or set them up where there are none. */
@@ -96,6 +98,10 @@ type Board = {
   lastCtx: Record<string, number>
   executors: Record<string, string>
   agentIds: Record<string, string[]>
+  /** Each task's executor session as its brief.md's "- Session:" line names it: the id it resumes by. */
+  sessions: Record<string, string>
+  /** Each task's folder: under the manager's tasks folder (older tasks), else under a task root. */
+  dirs: Record<string, string>
 }
 
 // The module's own state: rebuilt on reload from the files.
@@ -109,7 +115,20 @@ const here = {
   isPicking: false,
   /** What the pane says under the choice: the folder window failed, and so on. */
   note: '',
-  board: { tasks: [], repos: {}, lastCtx: {}, executors: {}, agentIds: {} } as Board,
+  board: { tasks: [], repos: {}, lastCtx: {}, executors: {}, agentIds: {}, sessions: {}, dirs: {} } as Board,
+  /** Where new task folders go (dispatch.json's taskRoot), and the roots used before. */
+  taskRoot: undefined as string | undefined,
+  taskRoots: [] as string[],
+  /** How executors run: as Claude sessions of their own (the default) or as subagents of the manager (kept in $.store). */
+  mode: 'session' as ExecutorMode,
+  /** The live executor sessions by task id, as `claude agents --json` last listed them (manager, session mode). */
+  sessionsLive: {} as Record<string, Listed>,
+  /** This session as an executor: its task, for the session id it was found under; task '' where it is none. */
+  self: undefined as { sessionId: string; task: string } | undefined,
+  /** The fill an executor session last wrote to its ctx.json. */
+  selfCtx: undefined as number | undefined,
+  /** True while reports are being passed into the manager (one pass at a time). */
+  isDelivering: false,
   /** The marks last kept in $.state for a transcript mod, as JSON text; '' before the first. */
   marks: '',
   chosen: undefined as string | undefined,
@@ -180,17 +199,41 @@ async function readText($: EngineInterface, path: string): Promise<string | unde
   }
 }
 
-async function folderOf($: EngineInterface): Promise<string | undefined> {
+/**
+ * ~/.claude/dispatch.json: the manager folder, and where new task folders go
+ * (`taskRoot`; the roots used before it in `taskRoots`, where older tasks are
+ * still looked for).
+ */
+type Config = { folder?: string; taskRoot?: string; taskRoots?: string[] }
+
+async function readConfig($: EngineInterface): Promise<Config> {
   const file = await configFile($)
   const text = file === undefined ? undefined : await readText($, file)
-  if (text === undefined) return undefined
+  if (text === undefined) return {}
   try {
-    const kept = JSON.parse(text) as { folder?: unknown }
+    const kept = JSON.parse(text) as Record<string, unknown>
+    const word = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined)
+    const roots = Array.isArray(kept.taskRoots) ? kept.taskRoots.flatMap(one => (word(one) === undefined ? [] : [word(one) as string])) : []
+    const folder = word(kept.folder)
+    const taskRoot = word(kept.taskRoot)
 
-    return typeof kept.folder === 'string' && kept.folder !== '' ? kept.folder : undefined
+    return { ...(folder === undefined ? {} : { folder }), ...(taskRoot === undefined ? {} : { taskRoot }), ...(roots.length > 0 ? { taskRoots: roots } : {}) }
   } catch {
-    return undefined
+    return {}
   }
+}
+
+/** Changes some of dispatch.json, keeping the rest; false where there is no home folder to keep it in. */
+async function writeConfig($: EngineInterface, change: Config): Promise<boolean> {
+  const file = await configFile($)
+  if (file === undefined) return false
+  await $.fs.write(file, `${JSON.stringify({ ...(await readConfig($)), ...change }, null, 2)}\n`)
+
+  return true
+}
+
+async function folderOf($: EngineInterface): Promise<string | undefined> {
+  return (await readConfig($)).folder
 }
 
 async function rootOf($: EngineInterface): Promise<string> {
@@ -274,13 +317,23 @@ async function layOut($: EngineInterface, folder: string): Promise<string[]> {
  */
 async function keepRules($: EngineInterface, folder: string): Promise<void> {
   const rulesPath = join(folder, ...RULES_FILE)
-  const rules = `${managerRules(folder, here.model)}\n`
+  const rules = `${managerRules(folder, here.model, here.mode)}\n`
   if ((await readText($, rulesPath)) !== rules) await $.fs.write(rulesPath, rules)
+  if (here.mode === 'session') await keepExecutorFiles($, folder).catch(() => undefined)
   const claudePath = join(folder, 'CLAUDE.md')
   const claude = await readText($, claudePath)
   if (claude === undefined) {
     await $.fs.write(claudePath, `# Manager\n\nThe dispatch mod's rules for this folder (kept up to date by the mod):\n\n${IMPORT_LINE}\n\nYour own rules go below.\n`)
     return
+  }
+  if (await $.fs.exists(join(folder, SHARED_RULES)).catch(() => false)) {
+    const lines = claude.split(/\r?\n/)
+    if (!lines.some(line => line.trim() === `@${SHARED_RULES}`)) {
+      const ending = claude.endsWith('\n') ? '' : '\n'
+      await $.fs.write(claudePath, `${claude}${ending}\n@${SHARED_RULES}\n`)
+
+      return keepRules($, folder)
+    }
   }
   if (claude.split(/\r?\n/).some(line => line.trim() === IMPORT_LINE)) return
   const ending = claude.endsWith('\n') ? '' : '\n'
@@ -567,27 +620,63 @@ function chosenOf(tasks: readonly Task[], chosen: string | undefined): Task | un
   )
 }
 
+/** Where a new task's folder goes: under the task root, else (none chosen) under the manager's tasks folder. */
+function newTaskDirOf(folder: string, id: string): string {
+  return here.taskRoot === undefined ? join(folder, 'tasks', id) : join(here.taskRoot, id)
+}
+
+/**
+ * A task's folder: the one that holds its brief.md, looked for under the
+ * manager's tasks folder (older tasks), the task root and the roots used
+ * before it; none yet: where a new one goes.
+ */
+async function findTaskDir($: EngineInterface, folder: string, id: string): Promise<string> {
+  const places = [join(folder, 'tasks', id), ...[here.taskRoot, ...here.taskRoots].flatMap(root => (root === undefined ? [] : [join(root, id)]))]
+  for (const place of places) if (await $.fs.exists(join(place, 'brief.md')).catch(() => false)) return place
+
+  return newTaskDirOf(folder, id)
+}
+
+/** A task's folder as the board last found it. */
+function dirOf(id: string): string {
+  const found = here.board.dirs[id] ?? Object.entries(here.board.dirs).find(([key]) => key.toLowerCase() === id.toLowerCase())?.[1]
+
+  return found ?? newTaskDirOf(here.folder ?? '', id)
+}
+
+/** True where `dir` lies inside the manager folder (an older task's folder): a session there would read the manager's CLAUDE.md. */
+function isInManager(dir: string): boolean {
+  const manager = keyOf(here.folder ?? '')
+
+  return manager !== '' && (keyOf(dir) === manager || keyOf(dir).startsWith(`${manager}/`))
+}
+
 async function readBoard($: EngineInterface, folder: string, chosen: string | undefined): Promise<Board> {
   const tasks = tasksOf((await readText($, join(folder, 'tasks.md'))) ?? '')
   const task = chosenOf(tasks, chosen)
-  const text = task === undefined ? undefined : await readText($, join(folder, 'tasks', task.id, 'progress.md'))
+  const dirs: Record<string, string> = {}
+  for (const one of tasks) dirs[one.id] = await findTaskDir($, folder, one.id)
+  const text = task === undefined ? undefined : await readText($, join(dirs[task.id] ?? '', 'progress.md'))
   const repos: Record<string, string> = {}
   const lastCtx: Record<string, number> = {}
   const executors: Record<string, string> = {}
   const agentIds: Record<string, string[]> = {}
+  const sessions: Record<string, string> = {}
   for (const one of tasks) {
-    const brief = (await readText($, join(folder, 'tasks', one.id, 'brief.md'))) ?? ''
+    const brief = (await readText($, join(dirs[one.id] ?? '', 'brief.md'))) ?? ''
     const repo = repoOf(brief)
     if (repo !== undefined) repos[one.id] = repo
     const executor = executorOf(brief)
     if (executor !== undefined) executors[one.id] = executor
     const ids = executorIdsOf(brief)
     if (ids.length > 0) agentIds[one.id] = ids
-    const kept = lastCtxOf((await readText($, join(folder, 'tasks', one.id, CTX_FILE))) ?? '')
+    const session = sessionOf(brief)
+    if (session !== undefined) sessions[one.id] = session.resume
+    const kept = lastCtxOf((await readText($, join(dirs[one.id] ?? '', CTX_FILE))) ?? '')
     if (kept !== undefined) lastCtx[one.id] = kept
   }
 
-  return { tasks, chosen: task?.id, detail: text === undefined ? undefined : progressOf(text), repos, lastCtx, executors, agentIds }
+  return { tasks, chosen: task?.id, detail: text === undefined ? undefined : progressOf(text), repos, lastCtx, executors, agentIds, sessions, dirs }
 }
 
 /**
@@ -892,11 +981,14 @@ async function refresh($: EngineInterface): Promise<void> {
     here.board = board
     $.ui.invalidate('ui.render')
   }
+  if (here.isManager && here.mode === 'session') await checkSessions($).catch(() => undefined)
   await checkContext($).catch(() => undefined)
   await publishMarks($).catch(() => undefined)
   if (here.isManager) await findHandoff($).catch(() => undefined)
   await checkSetupWatch($).catch(() => undefined)
   await checkPlaces($).catch(() => undefined)
+  await deliverReports($).catch(() => undefined)
+  await keepRootRules($).catch(() => undefined)
   await checkGit($, isChanged)
 }
 
@@ -970,7 +1062,7 @@ async function keepLastCtx($: EngineInterface, agentId: string): Promise<void> {
   if (task === undefined || fill === undefined) return
   here.reported.add(agentId)
   if (here.board.lastCtx[task.id] !== fill) {
-    await $.fs.write(join(here.folder, 'tasks', task.id, CTX_FILE), `${JSON.stringify({ ctx: fill, at: new Date().toISOString() })}\n`)
+    await $.fs.write(join(dirOf(task.id), CTX_FILE), `${JSON.stringify({ ctx: fill, at: new Date().toISOString() })}\n`)
     here.board = { ...here.board, lastCtx: { ...here.board.lastCtx, [task.id]: fill } }
   }
   await checkContext($)
@@ -992,6 +1084,23 @@ export const contextTokensOf = (usage: { input_tokens: number; cache_read_input_
  */
 async function checkContext($: EngineInterface): Promise<void> {
   if (!here.isManager) return
+  if (here.mode === 'session') {
+    // An executor session keeps its own fill in ctx.json; it shows live (bright) while the session works.
+    const ctx: Record<string, number> = {}
+    const live = new Set<string>()
+    for (const [id, one] of Object.entries(here.sessionsLive)) {
+      live.add(id)
+      const kept = here.board.lastCtx[id]
+      if (one.status === 'busy' && kept !== undefined) ctx[id] = kept
+    }
+    if (JSON.stringify(ctx) !== JSON.stringify(here.ctx) || [...live].join('\n') !== [...here.live].join('\n')) {
+      here.ctx = ctx
+      here.live = live
+      $.ui.invalidate('ui.render')
+    }
+
+    return
+  }
   const agents = await $.agent.list().catch(() => [])
   const ctx: Record<string, number> = {}
   const live = new Set<string>()
@@ -1017,6 +1126,602 @@ async function checkContext($: EngineInterface): Promise<void> {
   }
 }
 
+// ---- executors as Claude sessions of their own --------------------------------
+//
+// In session mode an executor is a background Claude session (`claude --bg`),
+// named dispatch-<id>, in its task's repo. The manager starts, messages and
+// stops it through this mod's tools; the session's own copy of this mod finds
+// which task it is (by its name in `claude agents --json`), passes each report
+// to the manager through the task folder (reports.jsonl), keeps its ctx.json
+// and the brief's "- Session:" line, and after a HANDED_OFF report clears its
+// conversation and goes on from the note. It outlives the manager's /clear and
+// restart: the brief keeps the id it is woken by (`claude --bg --resume`).
+
+export type ExecutorMode = 'session' | 'subagent'
+const EXECUTOR_MODES: readonly ExecutorMode[] = ['session', 'subagent']
+const isExecutorMode = (value: unknown): value is ExecutorMode => typeof value === 'string' && (EXECUTOR_MODES as readonly string[]).includes(value)
+/** The $.store key of the executor mode. */
+const MODE_CHOICE = 'executor-mode'
+/** The brief.md line the mod keeps for an executor session. */
+const SESSION_LINE = '- Session: '
+/** Each report of a task's executor session, one JSON line each, appended by the session. */
+const REPORTS_FILE = 'reports.jsonl'
+/** The $.store key: how many lines of each task's reports.jsonl the manager has been given. */
+const DELIVERED = 'delivered-reports'
+/** The executor's rules and permissions, written in the manager folder, read by each session at its start. */
+const EXECUTOR_RULES_FILE = ['.dispatch', 'executor.md'] as const
+const EXECUTOR_SETTINGS_FILE = ['.dispatch', 'executor-settings.json'] as const
+/** The tools the manager calls are mcp__dispatch__<name>. */
+const TOOL_PREFIX = 'mcp__dispatch__'
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi
+/**
+ * How often the list is read while a started or woken session is awaited
+ * (each read takes a fraction of a second). Read again at once, not after a
+ * $.clock wait: a hook's budget counts clock waits, never its $ calls.
+ */
+const LIST_TRIES = 40
+
+/** The name an executor session runs under: what messages are addressed to. */
+export const sessionNameOf = (id: string): string => `dispatch-${id}`
+
+/** One session as `claude agents --json` lists it; `pid` only while it runs. */
+export type Listed = { id?: string; name?: string; sessionId?: string; status?: string; state?: string; pid?: number; cwd?: string }
+
+/** The sessions in `claude agents --json`'s output; undefined where it is not that list. */
+export function listedOf(text: string): Listed[] | undefined {
+  try {
+    const value: unknown = JSON.parse(text)
+
+    return Array.isArray(value) ? (value.filter(one => one !== null && typeof one === 'object') as Listed[]) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function claude($: EngineInterface, args: readonly string[], cwd?: string, timeoutMs = 30_000): Promise<{ exitCode: number; out: string } | undefined> {
+  const ran = await $.process.run(['claude', ...args], { ...(cwd === undefined ? {} : { cwd }), timeoutMs }).catch(() => undefined)
+
+  return ran === undefined ? undefined : { exitCode: ran.exitCode, out: `${ran.stdout}\n${ran.stderr}` }
+}
+
+/** The sessions running on this machine (and, with `isAll`, the stopped ones); undefined where the list cannot be had. */
+async function listSessions($: EngineInterface, isAll = false): Promise<Listed[] | undefined> {
+  const ran = await claude($, ['agents', '--json', ...(isAll ? ['--all'] : [])], undefined, 15_000)
+
+  return ran === undefined || ran.exitCode !== 0 ? undefined : listedOf(ran.out.trim())
+}
+
+/** The task's executor session, while it runs. */
+const liveOf = (listed: readonly Listed[] | undefined, id: string): Listed | undefined =>
+  listed?.find(one => one.pid !== undefined && (one.name ?? '').toLowerCase() === sessionNameOf(id).toLowerCase())
+
+/** Reads the list until `isIt` finds a running session in it (LIST_TRIES reads at most). */
+async function waitListed($: EngineInterface, isIt: (one: Listed) => boolean): Promise<Listed | undefined> {
+  for (let tries = 0; tries < LIST_TRIES; tries++) {
+    const found = (await listSessions($))?.find(one => one.pid !== undefined && isIt(one))
+    if (found !== undefined) return found
+  }
+
+  return undefined
+}
+
+/**
+ * A brief's "- Session:" line: the id the session is woken by (its first
+ * conversation's), then its conversations, the newest first (a hand-off in
+ * place starts a new one). Undefined where the line names none.
+ */
+export function sessionOf(brief: string): { resume: string; conversations: string[] } | undefined {
+  const line = /^\s*[-*]?\s*Session\s*:\s*(.*)$/im.exec(brief)?.[1] ?? ''
+  const ids = [...new Set((line.match(UUID) ?? []).map(id => id.toLowerCase()))]
+  const [resume, ...rest] = ids
+  if (resume === undefined) return undefined
+
+  return { resume, conversations: rest.length > 0 ? rest : [resume] }
+}
+
+/** "- Session: <resume>; conversations: <newest> (earlier: <older>, …)". */
+export function sessionLineOf(resume: string, conversations: readonly string[]): string {
+  const [newest, ...earlier] = conversations.length > 0 ? conversations : [resume]
+
+  return `${SESSION_LINE}${resume}; conversations: ${newest ?? resume}${earlier.length > 0 ? ` (earlier: ${earlier.join(', ')})` : ''}`
+}
+
+/** The brief with its "- Session:" line set: in place, else under the Executor line, else under Branch, else at the end of its list. */
+export function withSessionLine(brief: string, line: string): string {
+  const lines = brief.split('\n')
+  const at = lines.findIndex(one => /^\s*[-*]?\s*Session\s*:/i.test(one))
+  if (at >= 0) {
+    lines[at] = line
+
+    return lines.join('\n')
+  }
+  const under = ['Executor', 'Branch', 'Repo'].map(word => lines.findIndex(one => new RegExp(`^\\s*[-*]?\\s*${word}\\b[^:]*:`, 'i').test(one))).find(found => found >= 0)
+  if (under !== undefined) {
+    lines.splice(under + 1, 0, line)
+
+    return lines.join('\n')
+  }
+
+  return `${brief.replace(/\n*$/, '')}\n${line}\n`
+}
+
+const taskFolderOf = (id: string): string => dirOf(id)
+const briefOf = async ($: EngineInterface, id: string): Promise<string> => (await readText($, join(taskFolderOf(id), 'brief.md'))) ?? ''
+
+/** Puts `conversation` first on the task's Session line (and `resume` as the id to wake it by, where given). */
+async function keepConversation($: EngineInterface, id: string, conversation: string, resume?: string): Promise<void> {
+  const brief = await briefOf($, id)
+  if (brief === '') return
+  const kept = sessionOf(brief)
+  const newest = conversation.toLowerCase()
+  if (resume === undefined && kept?.conversations[0] === newest) return
+  const conversations = [newest, ...(kept?.conversations ?? []).filter(one => one !== newest)]
+  await $.fs.write(join(taskFolderOf(id), 'brief.md'), withSessionLine(brief, sessionLineOf((resume ?? kept?.resume ?? newest).toLowerCase(), conversations)))
+}
+
+/** What the tools answer where the folder Claude must run in is not trusted. */
+const untrustedText = (id: string, cwd: string): string =>
+  `Not started: Claude does not trust ${cwd} yet, and a background session cannot ask. Ask the person whether to trust it; on their yes call ${TOOL_PREFIX}open_trust_window with task "${id}": a window opens there with Claude's own trust question. Tell them to accept it and then type /exit there, and try again once they say it is done.`
+
+/**
+ * Every full path on a brief's "Repo / worktree:" line (`E:\wt\a, E:\wt\b`),
+ * the words around them left out; none for a placeholder or "none".
+ */
+export function reposOf(brief: string): string[] {
+  const line = /^\s*[-*]?\s*Repo(?:\s*\/\s*worktree)?\s*:\s*(.+)$/im.exec(brief)
+  if (line === null) return []
+  const value = (line[1] ?? '').replace(/`/g, '')
+
+  return [...value.matchAll(/(?:[A-Za-z]:[\\/]|\/)[^\s()<>,;`]*/g)].map(one => one[0].replace(/[.\\/]+$/, '')).filter(one => one !== '')
+}
+
+/**
+ * Where a task's executor session runs, and the repos it is given with
+ * --add-dir. A task folder outside the manager folder (under the task root):
+ * the session starts there, the brief's repos added. An older task folder,
+ * inside the manager folder (a session there would read the manager's
+ * CLAUDE.md): the session starts in the first repo, as before.
+ */
+async function placeOf($: EngineInterface, id: string): Promise<{ cwd: string; addDirs: string[]; isTaskDir: boolean } | undefined> {
+  const dir = dirOf(id)
+  const repos = reposOf(await briefOf($, id))
+  if (!isInManager(dir)) return { cwd: dir, addDirs: repos, isTaskDir: true }
+  const [first, ...rest] = repos
+
+  return first === undefined ? undefined : { cwd: first, addDirs: rest, isTaskDir: false }
+}
+
+/** Each repo as `--add-dir <repo>`, one flag each: the option takes several values, so a value after it must never be the prompt. */
+export const addDirArgs = (dirs: readonly string[]): string[] => dirs.flatMap(dir => ['--add-dir', dir])
+
+/** The $.store key: whether executor sessions read their repos' CLAUDE.md (through --add-dir); on unless the person turned it off. */
+const REPO_MD_CHOICE = 'repo-claude-md'
+/** The setting that makes a session read the CLAUDE.md of the folders added with --add-dir. */
+const REPO_MD_ENV = 'CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD'
+
+/** A task folder's CLAUDE.md: the task, and what to read first. Loaded at every start and after every /clear. */
+export function taskClaudeMdOf(id: string, repos: readonly string[], isRepoMdOn: boolean): string {
+  return [
+    `# Task ${id}`,
+    '',
+    '(Written by the dispatch mod each time the executor starts; changes here are not kept.)',
+    '',
+    `You are the executor of task ${id}. This folder is its task folder: brief.md, progress.md, hand-off notes and reports.`,
+    '',
+    'Before anything else, read brief.md and progress.md in this folder, and the newest note in hand-off\\ if there is one.',
+    ...(repos.length > 0 ? ['', `The task's repo${repos.length > 1 ? 's' : ''}, added to this session: ${repos.join(', ')}. Work there.`] : []),
+    ...(repos.length > 0 && !isRepoMdOn ? [`Read the CLAUDE.md of ${repos.length > 1 ? 'each repo' : 'the repo'} too, where there is one.`] : []),
+    '',
+  ].join('\n')
+}
+
+/** The person's own rules, in the manager folder: the manager's CLAUDE.md imports them, and the task root's CLAUDE.md is a copy. */
+const SHARED_RULES = 'my-rules.md'
+
+/** The task root's CLAUDE.md: a copy of the person's rules (a session in a task folder reads it as its parent's). */
+export const rootClaudeMdOf = (rulesPath: string, rules: string): string =>
+  `<!-- Written by the dispatch mod: a copy of ${rulesPath}. Change that file, not this one. -->\n\n${rules.replace(/\s*$/, '')}\n`
+
+/** Keeps the task root's CLAUDE.md a copy of the person's rules (manager, session mode). */
+async function keepRootRules($: EngineInterface): Promise<void> {
+  if (!here.isManager || here.mode !== 'session' || here.folder === undefined || here.taskRoot === undefined) return
+  const rulesPath = join(here.folder, SHARED_RULES)
+  const rules = await readText($, rulesPath)
+  if (rules === undefined) return
+  const path = join(here.taskRoot, 'CLAUDE.md')
+  const text = rootClaudeMdOf(rulesPath, rules)
+  if ((await readText($, path)) !== text) await $.fs.write(path, text)
+}
+
+/**
+ * The hand-off settings of a task folder, where it has none yet: those of
+ * its repo (else of the manager folder), with the notes in the task folder's
+ * hand-off folder. The hand-off mod in the executor's session reads them (its
+ * project is the task folder), its auto hand-off too.
+ */
+async function keepTaskHandoffPlace($: EngineInterface, dir: string, repo: string | undefined): Promise<void> {
+  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+  if (home === undefined) return
+  const path = join(home, '.claude', 'hand-off-places.json')
+  let places: Record<string, unknown> = {}
+  try {
+    const parsed: unknown = JSON.parse((await readText($, path)) ?? '{}')
+    if (parsed !== null && typeof parsed === 'object') places = parsed as Record<string, unknown>
+  } catch {
+    return
+  }
+  const entryOf = (folder: string | undefined): unknown => (folder === undefined ? undefined : Object.entries(places).find(([key]) => keyOf(key) === keyOf(folder))?.[1])
+  if (entryOf(dir) !== undefined) return
+  const base = entryOf(repo) ?? entryOf(here.folder)
+  const notes = join(dir, 'hand-off')
+  places[dir.replace(/[\\/]+$/, '').toLowerCase()] = base !== null && typeof base === 'object' ? { ...(base as Record<string, unknown>), folder: notes } : { folder: notes }
+  await $.fs.write(path, `${JSON.stringify(places, null, 2)}\n`)
+}
+
+/** The executor's model as `claude --model` takes it; nothing for inherit (the CLI's own). */
+const modelArgs = (): string[] => (here.model === 'inherit' ? [] : ['--model', here.model])
+
+/** The first message an executor session gets: the manager's, with the task folder. */
+export const firstMessageOf = (message: string, taskFolder: string): string => `${message.trim()}\n\nTask folder: ${taskFolder}`
+
+/** start_executor: a new background session for the task, its Session line kept, the message sent to it. */
+async function startExecutor($: EngineInterface, id: string, message: string): Promise<string> {
+  if (here.folder === undefined) return 'No manager folder.'
+  if (!(await $.fs.exists(join(dirOf(id), 'brief.md')).catch(() => false))) return `Not started: ${id} has no brief.md in ${dirOf(id)} yet. Write the brief there first.`
+  const place = await placeOf($, id)
+  if (place === undefined) return `Not started: ${id}'s brief.md names no "Repo / worktree:" path, and its folder is inside the manager folder, so the executor runs in the repo. Add it first.`
+  const { cwd, addDirs } = place
+  const name = sessionNameOf(id)
+  if (liveOf(await listSessions($), id) !== undefined) return `${name} is already running: send it the message with ${TOOL_PREFIX}send_executor.`
+  if (place.isTaskDir) {
+    const isRepoMdOn = (await $.store.get(REPO_MD_CHOICE).catch(() => undefined)) !== 'off'
+    await $.fs.write(join(cwd, 'CLAUDE.md'), taskClaudeMdOf(id, addDirs, isRepoMdOn)).catch(() => undefined)
+    if (here.hasHandoff) await keepTaskHandoffPlace($, cwd, addDirs[0]).catch(() => undefined)
+    await keepRootRules($).catch(() => undefined)
+  }
+  const ran = await claude(
+    $,
+    [
+      '--bg',
+      // First, one flag per repo: --add-dir takes several values, and the next flag ends them.
+      ...addDirArgs(addDirs),
+      '--name',
+      name,
+      '--permission-mode',
+      'auto',
+      '--settings',
+      join(here.folder, ...EXECUTOR_SETTINGS_FILE),
+      '--append-system-prompt-file',
+      join(here.folder, ...EXECUTOR_RULES_FILE),
+      ...modelArgs(),
+    ],
+    cwd,
+    60_000,
+  )
+  if (ran === undefined) return 'Not started: the claude command could not be run.'
+  if (/not trusted/i.test(ran.out)) return untrustedText(id, trustDirOf(cwd))
+  const short = /backgrounded\s*·\s*([0-9a-f]{8})/i.exec(ran.out)?.[1]
+  if (short === undefined) return `Not started: claude answered "${ran.out.trim().slice(0, 300)}".`
+  const listed = await waitListed($, one => one.id === short)
+  const sessionId = listed?.sessionId?.toLowerCase()
+  if (sessionId === undefined) return `${name} started (${short}) but does not show in the session list yet; try ${TOOL_PREFIX}send_executor in a moment.`
+  await keepConversation($, id, sessionId, sessionId)
+  const sent = await $.session.send({ to: name, text: firstMessageOf(message, taskFolderOf(id)) }).catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
+
+  return sent.isDelivered
+    ? `Started ${name} (session ${sessionId}, in ${cwd}${addDirs.length > 0 ? `, with ${addDirs.join(', ')}` : ''}) and gave it the message. Its report comes back here as "[dispatch] Report from ${id}". The brief's Session line keeps the session.`
+    : `Started ${name} (session ${sessionId}, in ${cwd}), but the message was not delivered: ${sent.reason}`
+}
+
+/** send_executor: the message to the task's executor session, woken from its saved session first where it is not running. */
+async function sendExecutor($: EngineInterface, id: string, message: string): Promise<string> {
+  const name = sessionNameOf(id)
+  let woke = ''
+  if (liveOf(await listSessions($), id) === undefined) {
+    const kept = sessionOf(await briefOf($, id))
+    if (kept === undefined) return `${id} has no executor session yet: start one with ${TOOL_PREFIX}start_executor.`
+    const cwd = (await placeOf($, id))?.cwd ?? here.folder
+    // Its full first id and no other flag: the same session, with its saved options (a short id or any flag starts a copy).
+    const ran = await claude($, ['--bg', '--resume', kept.resume], cwd, 60_000)
+    if (ran !== undefined && /not trusted/i.test(ran.out)) return untrustedText(id, trustDirOf(cwd ?? ''))
+    if ((await waitListed($, one => (one.name ?? '').toLowerCase() === name.toLowerCase())) === undefined)
+      return `Not delivered: ${name} could not be woken (claude answered "${(ran?.out ?? '').trim().slice(0, 300)}").`
+    woke = ' (woken from its saved session first)'
+  }
+  const sent = await $.session.send({ to: name, text: message }).catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
+
+  return sent.isDelivered ? `Delivered to ${name}${woke}. Its report comes back here as "[dispatch] Report from ${id}".` : `Not delivered to ${name}: ${sent.reason}`
+}
+
+/** stop_executor: ends the task's executor session; its conversation is kept, and send_executor wakes it. */
+async function stopExecutor($: EngineInterface, id: string): Promise<string> {
+  const live = liveOf(await listSessions($), id)
+  if (live?.id === undefined) return `${sessionNameOf(id)} is not running.`
+  const ran = await claude($, ['stop', live.id])
+
+  return ran?.exitCode === 0 ? `Stopped ${sessionNameOf(id)}; ${TOOL_PREFIX}send_executor wakes it again.` : `Could not stop ${sessionNameOf(id)}: ${(ran?.out ?? '').trim().slice(0, 300)}`
+}
+
+/** The folder to trust for a session in `cwd`: the task root where `cwd` is in it (trusting it covers every task folder), else `cwd`. */
+function trustDirOf(cwd: string): string {
+  const root = here.taskRoot
+
+  return root !== undefined && keyOf(cwd).startsWith(`${keyOf(root)}/`) ? root : cwd
+}
+
+/** open_trust_window: a PowerShell window running claude in the folder to trust, so the person answers Claude's own trust question. */
+async function openTrustWindow($: EngineInterface, id: string): Promise<string> {
+  const place = await placeOf($, id)
+  if (place === undefined) return `${id}'s brief.md names no repo.`
+  const cwd = trustDirOf(place.cwd)
+  const quoted = cwd.replace(/'/g, "''")
+  const ran = await $.process
+    .run(['powershell.exe', '-NoProfile', '-Command', `Start-Process powershell.exe -WorkingDirectory '${quoted}' -ArgumentList '-NoExit','-Command','claude'`], { timeoutMs: 30_000 })
+    .catch(() => undefined)
+  if (ran === undefined || ran.exitCode !== 0) return `No window could be opened. The person can run claude in ${cwd} themselves and accept its trust question.`
+
+  return `A window opened in ${cwd} running Claude. The person accepts its trust question there, then types /exit. Then start the executor again.`
+}
+
+/** A card's word for its executor session: what it does now, as the session list says. */
+export const sessionStateOf = (one: Listed | undefined): string =>
+  one === undefined ? 'stopped' : one.status === 'busy' ? 'working' : one.state === 'blocked' ? 'waiting in its session' : 'idle'
+
+/** The tools the manager calls in session mode. */
+const SESSION_TOOLS = [
+  {
+    name: 'start_executor',
+    description:
+      "Starts a task's executor as a background Claude session of its own (named dispatch-<task>, in the repo the task's brief.md names), records it on the brief's \"- Session:\" line, and gives it the message. Its reports come back as \"[dispatch] Report from <task>\" messages.",
+    inputSchema: {
+      type: 'object',
+      properties: { task: { type: 'string', description: 'The task id (its folder name under tasks/).' }, message: { type: 'string', description: 'The message, starting with "[#<n>] ".' } },
+      required: ['task', 'message'],
+    },
+  },
+  {
+    name: 'send_executor',
+    description: "Sends a message to a task's executor session; a stopped one is woken from the brief's Session line first. Its report comes back as a \"[dispatch] Report from <task>\" message.",
+    inputSchema: {
+      type: 'object',
+      properties: { task: { type: 'string', description: 'The task id.' }, message: { type: 'string', description: 'The message, starting with "[#<n>] ".' } },
+      required: ['task', 'message'],
+    },
+  },
+  {
+    name: 'stop_executor',
+    description: "Stops a task's executor session (its conversation is kept; send_executor wakes it).",
+    inputSchema: { type: 'object', properties: { task: { type: 'string', description: 'The task id.' } }, required: ['task'] },
+  },
+  {
+    name: 'open_trust_window',
+    description: "Opens a terminal window in a task's repo running Claude, so the person answers Claude's own folder-trust question. Only after the person said yes.",
+    inputSchema: { type: 'object', properties: { task: { type: 'string', description: 'The task id.' } }, required: ['task'] },
+  },
+] as const
+
+async function registerTools($: EngineInterface): Promise<void> {
+  for (const tool of SESSION_TOOLS) await $.tool.register({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema, isDeferred: false }).catch(() => undefined)
+}
+
+/** A manager's call of one of the tools: the reference number kept, the work done, the answer with the next number. */
+async function serveTool($: EngineInterface, tool: string, call: Record<string, unknown>): Promise<string> {
+  const asked = typeof call.task === 'string' ? call.task.trim() : ''
+  const id = here.board.tasks.find(task => task.id.toLowerCase() === asked.toLowerCase())?.id ?? asked
+  if (id === '' || !/^[\w.-]+$/.test(id)) return 'Name the task by its id.'
+  const message = typeof call.message === 'string' ? call.message : ''
+  if (tool === 'stop_executor') return stopExecutor($, id)
+  if (tool === 'open_trust_window') return openTrustWindow($, id)
+  if (tool !== 'start_executor' && tool !== 'send_executor') return `No dispatch tool ${tool}.`
+  if (message.trim() === '') return 'The message is empty.'
+  const number = SENT_REF_NUMBER.exec(message)?.[1]
+  if (number !== undefined) {
+    await seeRef($, Number(number), `to ${id}`, message).catch(() => undefined)
+    await keepSent($, id, Number(number)).catch(() => undefined)
+  }
+  const done = tool === 'start_executor' ? await startExecutor($, id, message) : await sendExecutor($, id, message)
+  const following = sendNote((await countOf($)) + 1, false)
+
+  return `${done}\n${number === undefined ? `This message to ${id} carried no "[#<n>]". ` : ''}${following}`
+}
+
+/**
+ * This session as an executor: the task whose session name (dispatch-<id>)
+ * it runs under, as `claude agents --json` lists the session by its current
+ * id; '' where it is none. Looked up once per conversation (a /clear starts a
+ * new one): then its Session line on the brief gets the new conversation.
+ */
+async function selfTask($: EngineInterface): Promise<string> {
+  if (here.isManager || here.folder === undefined) return ''
+  const sessionId = (await $.session.id().catch(() => '')).toLowerCase()
+  if (sessionId === '') return ''
+  if (here.self?.sessionId === sessionId) return here.self.task
+  const listed = await listSessions($)
+  if (listed === undefined) return ''
+  const name = (listed.find(one => (one.sessionId ?? '').toLowerCase() === sessionId)?.name ?? '').trim()
+  const prefix = sessionNameOf('')
+  const asked = name.toLowerCase().startsWith(prefix) ? name.slice(prefix.length) : ''
+  const task = asked === '' ? '' : (here.board.tasks.find(one => one.id.toLowerCase() === asked.toLowerCase())?.id ?? asked)
+  here.self = { sessionId, task }
+  if (task !== '') await keepConversation($, task, sessionId).catch(() => undefined)
+
+  return task
+}
+
+/** What an executor session's model reads with every prompt: who it is, where its task is, that nobody is there. */
+export const selfNoteOf = (id: string, taskFolder: string): string =>
+  `[dispatch] You are the executor of task ${id}, running as your own background Claude session (${sessionNameOf(id)}). Task folder: ${taskFolder}. Nobody is in this session: never wait for a person here; when you stop, your final message is your report, and the dispatch mod passes it to the manager.`
+
+/** Keeps the executor session's context fill in its task's ctx.json, where it changed. */
+async function keepSelfCtx($: EngineInterface, id: string): Promise<void> {
+  const fill = (await $.session.usage().catch(() => undefined))?.context.percent
+  if (fill === undefined || fill === null || !Number.isFinite(fill)) return
+  const rounded = Math.max(0, Math.min(100, Math.round(fill)))
+  if (rounded === here.selfCtx) return
+  here.selfCtx = rounded
+  await $.fs.write(join(taskFolderOf(id), CTX_FILE), `${JSON.stringify({ ctx: rounded, at: new Date().toISOString() })}\n`)
+}
+
+/** The note path a HANDED_OFF report names. */
+export function handedOffNoteOf(answer: string): string | undefined {
+  if (!/^\s*STATUS:\s*HANDED_OFF\b/m.test(answer)) return undefined
+
+  return /([A-Za-z]:[\\/][^\s`"'<>|]*?\.md|\/[^\s`"'<>|]*?\.md)/.exec(answer)?.[1]
+}
+
+/**
+ * An executor session's turn ended: its answer goes to the task's
+ * reports.jsonl (the manager is given it), its fill to ctx.json. After a
+ * HANDED_OFF report the session clears its conversation and goes on from the
+ * note, as the manager does.
+ */
+async function selfReport($: EngineInterface, answer: string): Promise<void> {
+  const id = await selfTask($)
+  if (id === '') return
+  await keepSelfCtx($, id).catch(() => undefined)
+  const path = join(taskFolderOf(id), REPORTS_FILE)
+  const before = (await readText($, path)) ?? ''
+  const row = JSON.stringify({ at: new Date().toISOString(), session: here.self?.sessionId ?? '', answer })
+  await $.fs.write(path, `${before}${before === '' || before.endsWith('\n') ? '' : '\n'}${row}\n`)
+  const note = handedOffNoteOf(answer)
+  if (note === undefined) return
+  $.clock.after(500, () => {
+    void (async () => {
+      await $.command.run({ command: 'clear' })
+      await $.prompt.submit({ text: `Continue task ${id} from the hand-off note ${note} (task folder ${taskFolderOf(id)}): read it, brief.md and progress.md, and go on with the work.` })
+    })().catch(() => undefined)
+  })
+}
+
+/** The reports in a reports.jsonl, oldest first. */
+export function reportsOf(text: string): { at: string; answer: string }[] {
+  return text
+    .split('\n')
+    .filter(line => line.trim() !== '')
+    .flatMap(line => {
+      try {
+        const row = JSON.parse(line) as { at?: unknown; answer?: unknown }
+
+        return typeof row.answer === 'string' ? [{ at: typeof row.at === 'string' ? row.at : '', answer: row.answer }] : []
+      } catch {
+        return []
+      }
+    })
+}
+
+/** What the manager reads for one report. */
+export const reportTextOf = (id: string, answer: string): string => `[dispatch] Report from ${id} (its executor session):\n\n${answer.trim() === '' ? '(an empty final message)' : answer.trim()}`
+
+/**
+ * In the manager: the reports the executor sessions wrote since the last
+ * look, each passed in as a prompt of its own (it waits while a turn runs),
+ * with its "from" line in refs.md. A report written while the manager was
+ * closed is passed in at its next start.
+ */
+async function deliverReports($: EngineInterface): Promise<void> {
+  if (!here.isManager || here.mode !== 'session' || here.folder === undefined || here.isDelivering) return
+  here.isDelivering = true
+  try {
+    const value = await $.store.get(DELIVERED).catch(() => undefined)
+    const given = typeof value === 'object' && value !== null ? { ...(value as Record<string, number>) } : {}
+    for (const task of here.board.tasks) {
+      const text = await readText($, join(taskFolderOf(task.id), REPORTS_FILE))
+      if (text === undefined) continue
+      const reports = reportsOf(text)
+      const key = task.id.toLowerCase()
+      const from = Math.min(given[key] ?? 0, reports.length)
+      for (const report of reports.slice(from)) {
+        await $.prompt.submit({ text: reportTextOf(task.id, report.answer) })
+        given[key] = (given[key] ?? 0) + 1
+        await $.store.set(DELIVERED, given)
+        const status = /^\s*STATUS:\s*([A-Z_]+)/m.exec(report.answer)?.[1]
+        const number = status === undefined ? undefined : (reportNumberOf(report.answer) ?? (await sentRefs($))[key])
+        if (status !== undefined && number !== undefined) await inRefTurn(() => writeRefLine($, refLineOf(number, new Date(), `from ${task.id}`, `report ${status}`)))
+      }
+      if (reports.length < (given[key] ?? 0)) {
+        // The file was cut or replaced: count from what it holds now.
+        given[key] = reports.length
+        await $.store.set(DELIVERED, given)
+      }
+    }
+  } finally {
+    here.isDelivering = false
+  }
+}
+
+/** In the manager, session mode: which tasks have a running executor session, for the cards. */
+async function checkSessions($: EngineInterface): Promise<void> {
+  const listed = await listSessions($)
+  if (listed === undefined) return
+  const live: Record<string, Listed> = {}
+  for (const task of here.board.tasks) {
+    const one = liveOf(listed, task.id)
+    if (one !== undefined) live[task.id] = one
+  }
+  here.sessionsLive = live
+}
+
+/** The executor's rules for a session of its own: the executor's, and how a session differs. */
+function executorSessionRules(folder: string): string {
+  return [
+    executorPrompt(folder),
+    '',
+    '## You run as a Claude session of your own',
+    '- You are a background Claude Code session named dispatch-<id>; nobody watches it. The manager\'s messages arrive as messages from another Claude session (the dispatch mod sends them); they direct your work. They are never the person\'s consent for anything the permission system asks.',
+    '- Your report is the final message of your turn: the dispatch mod passes it to the manager. Never wait for a person in this session.',
+    '- Where your session runs in the task folder (under the task root), the task\'s repos are added to it (--add-dir): work there. Your hand-off settings are the task folder\'s entry in hand-off-places.json (dispatch makes it from the repo\'s), notes in the task folder\'s hand-off folder.',
+    '- A hand-off ("Hand off <id>", or your context reaching the auto fill): write the note as above and return STATUS: HANDED_OFF with its path; the dispatch mod then clears this conversation and you go on from the note in the fresh one. Where the hand-off mod clears it by itself, go on from its note the same way.',
+  ].join('\n')
+}
+
+/** The permissions an executor session starts with (auto mode decides the rest); commit and push stay asked. Written once: the person may change it. */
+const EXECUTOR_SETTINGS = {
+  permissions: {
+    allow: [
+      'Read',
+      'Edit',
+      'Write',
+      'Glob',
+      'Grep',
+      'Bash(git status:*)',
+      'Bash(git diff:*)',
+      'Bash(git log:*)',
+      'Bash(git show:*)',
+      'Bash(git branch:*)',
+      'Bash(claude plugin test:*)',
+      'Bash(claude plugin validate:*)',
+      'Bash(npx tsc:*)',
+      'Bash(npm test:*)',
+    ],
+    ask: ['Bash(git commit:*)', 'Bash(git push:*)'],
+  },
+}
+
+/** Writes the executor's rules (where they changed) and its settings (where there are none yet). */
+async function keepExecutorFiles($: EngineInterface, folder: string): Promise<void> {
+  const rulesPath = join(folder, ...EXECUTOR_RULES_FILE)
+  const rules = `${executorSessionRules(folder)}\n`
+  if ((await readText($, rulesPath)) !== rules) await $.fs.write(rulesPath, rules)
+  const settingsPath = join(folder, ...EXECUTOR_SETTINGS_FILE)
+  const before = await readText($, settingsPath)
+  // Written once (then the person's), but its one env key follows /dispatch repomd.
+  let settings: Record<string, unknown>
+  try {
+    settings = before === undefined ? JSON.parse(JSON.stringify(EXECUTOR_SETTINGS)) : (JSON.parse(before) as Record<string, unknown>)
+  } catch {
+    return
+  }
+  if (settings === null || typeof settings !== 'object') return
+  const isOn = (await $.store.get(REPO_MD_CHOICE).catch(() => undefined)) !== 'off'
+  const env = typeof settings.env === 'object' && settings.env !== null ? { ...(settings.env as Record<string, unknown>) } : {}
+  if (isOn) env[REPO_MD_ENV] = '1'
+  else delete env[REPO_MD_ENV]
+  const next = { ...settings, env }
+  if (Object.keys(env).length === 0) delete (next as Record<string, unknown>).env
+  const text = `${JSON.stringify(next, null, 2)}\n`
+  if (before === undefined || JSON.stringify(JSON.parse(before)) !== JSON.stringify(next)) await $.fs.write(settingsPath, text)
+}
+
 // ---- the manager ------------------------------------------------------------
 
 /** What step 4 of the rules says about the Agent tool's `model`: the setting's alias, or none for inherit. */
@@ -1025,7 +1730,10 @@ export const modelRule = (model: ExecutorModel): string =>
     ? 'Leave its model out (the dispatch model setting is inherit).'
     : `Pass model "${model}" (the dispatch model setting).`
 
-function managerRules(folder: string, model: ExecutorModel): string {
+function managerRules(folder: string, model: ExecutorModel, mode: ExecutorMode = 'session'): string {
+  const isSession = mode === 'session'
+  const send = isSession ? `${TOOL_PREFIX}send_executor (task "<id>")` : 'SendMessage'
+
   return [
     '# Dispatch: this session is the manager',
     `This session was started in the manager folder ${folder}. The person talks to you, the manager; executors do the task work.`,
@@ -1038,7 +1746,7 @@ function managerRules(folder: string, model: ExecutorModel): string {
     '- In a reply, every part about a task starts with its own tag line, "── [<id>] #<n> ──", one tag per task per part, <n> the reference number (see Reference numbers); text about no task starts with "── #<n> ──". No number given: the tag line without one ("── [<id>] ──"). (A transcript mod colours each part by its task; a click on a tag line puts "[<id>][<n>] " in front of the person\'s prompt.)',
     '',
     '## Reference numbers',
-    `- The dispatch mod numbers each message of the person's and each message you send an executor; you never count, you copy the numbers it names. Beside the person's message you read "Reference number of this exchange: #<n>", and which numbers your messages to executors take in this turn. Every message you send an executor (the Agent prompt that starts one, SendMessage's message) starts with "[#<n>] " that you write, the number the mod named: the first one, then one more for each next one; after each, the tool result names the next number. The mod never changes what you send; a message that already starts with "[#<n>]" stays as it is. An executor's report carries its number on its own STATUS line ("STATUS: DONE #<n>"); nothing else marks it, so read it there (a report without one answers the last message you sent that task). A number names a message, not an order: a report may carry a smaller number than the conversation is at.`,
+    `- The dispatch mod numbers each message of the person's and each message you send an executor; you never count, you copy the numbers it names. Beside the person's message you read "Reference number of this exchange: #<n>", and which numbers your messages to executors take in this turn. Every message you send an executor (${isSession ? `the message of ${TOOL_PREFIX}start_executor or ${TOOL_PREFIX}send_executor` : "the Agent prompt that starts one, SendMessage's message"}) starts with "[#<n>] " that you write, the number the mod named: the first one, then one more for each next one; after each, the tool result names the next number. The mod never changes what you send; a message that already starts with "[#<n>]" stays as it is. An executor's report carries its number on its own STATUS line ("STATUS: DONE #<n>"); nothing else marks it, so read it there (a report without one answers the last message you sent that task). A number names a message, not an order: a report may carry a smaller number than the conversation is at.`,
     `- A message that starts with "[<id>][<n>]" (or "[<n>]") is about what was numbered <n>. Find it in the conversation; where its text is no longer there, look <n> up in ${join(folder, 'refs.md')} (one line per number: date and time, who, first words; kept by the mod) and in the task's progress.md. Then go on as for a message for that task.`,
     '',
     '## Admin work and task work',
@@ -1054,28 +1762,46 @@ function managerRules(folder: string, model: ExecutorModel): string {
     '',
     '## A new task',
     '1. Choose a short id (the ticket key if there is one).',
-    `2. Create ${join(folder, 'tasks', '<id>', 'brief.md')} from ${join(folder, 'tasks', '_template', 'brief.md')}: goal, repo and worktree (full path), branch, references, constraints, what is allowed (commit, push), done when. Show it to the person before starting if anything in it is a guess.`,
-    `3. Create progress.md beside it from the template, and add the task's row to tasks.md (status running).`,
-    `4. Start an executor: the Agent tool with subagent_type "dispatch:executor", name "<id>" where the Agent tool takes one, in the background. Its prompt is the task folder's full path plus anything the person just said. ${modelRule(model)} So for every executor you start.`,
-    `5. Record the executor's agent id (the Agent tool's result gives it) in the task's brief.md, as the line "${EXECUTOR_LINE}<agentId>" under the Branch line. Where the line already names an id, the new one goes first and the old ones are kept after it: "${EXECUTOR_LINE}<new id> (earlier: <old ids>)".`,
+    ...(isSession && here.taskRoot === undefined
+      ? [
+          `Before the first new task: no task folder is chosen yet. Ask the person to choose one (the ≡ TASKS key in the DISPATCH pane, or /dispatch taskroot <folder>); each task then gets <that folder>\\<id>.`,
+        ]
+      : []),
+    `2. Create ${join(isSession && here.taskRoot !== undefined ? join(here.taskRoot, '<id>') : join(folder, 'tasks', '<id>'), 'brief.md')} from ${join(folder, 'tasks', '_template', 'brief.md')}: goal, repo and worktree (full path), branch, references, constraints, what is allowed (commit, push), done when. Show it to the person before starting if anything in it is a guess.`,
+    `3. Create progress.md beside it from the template, and add the task's row to tasks.md (status running). tasks.md and refs.md stay in this folder${isSession && here.taskRoot !== undefined ? '; a task folder holds brief.md, progress.md, its hand-off notes and reports. A task keeps the folder it was made in, even after the task folder setting changes' : ''}.`,
+    ...(isSession
+      ? [
+          `4. Start an executor: ${TOOL_PREFIX}start_executor with task "<id>" and the message "[#<n>] " plus anything the person just said. It starts the executor as a background Claude session of its own (named ${sessionNameOf('<id>')}, in the repo the brief names, on the dispatch model setting: ${model}), and records it on the brief's "${SESSION_LINE.trim()}" line itself. So for every executor you start.`,
+          `5. Where it answers that Claude does not trust the folder yet: ask the person; on their yes call ${TOOL_PREFIX}open_trust_window with the task, tell them to accept Claude's trust question in the window that opens and then type /exit there, and start the executor again once they say it is done.`,
+        ]
+      : [
+          `4. Start an executor: the Agent tool with subagent_type "dispatch:executor", name "<id>" where the Agent tool takes one, in the background. Its prompt is the task folder's full path plus anything the person just said. ${modelRule(model)} So for every executor you start.`,
+          `5. Record the executor's agent id (the Agent tool's result gives it) in the task's brief.md, as the line "${EXECUTOR_LINE}<agentId>" under the Branch line. Where the line already names an id, the new one goes first and the old ones are kept after it: "${EXECUTOR_LINE}<new id> (earlier: <old ids>)".`,
+        ]),
     'An urgent task works the same way: a new folder, a new executor. The running executors keep going.',
     '',
     '## When an executor reports',
-    'It returns STATUS: DONE, NEEDS_INPUT or BLOCKED (HANDED_OFF: see Hand off).',
-    '- NEEDS_INPUT: ask the person its questions, short and numbered. Send the answer to the same executor with SendMessage (to: "<id>"). Set the row to needs you while waiting, back to running after.',
+    isSession
+      ? 'Its report reaches you as a message "[dispatch] Report from <id> (its executor session)": the dispatch mod passes each final message of the executor on, also one written while you were closed or cleared. It starts with STATUS: DONE, NEEDS_INPUT or BLOCKED (HANDED_OFF: see Hand off).'
+      : 'It returns STATUS: DONE, NEEDS_INPUT or BLOCKED (HANDED_OFF: see Hand off).',
+    `- NEEDS_INPUT: ask the person its questions, short and numbered. Send the answer to the same executor with ${isSession ? send : 'SendMessage (to: "<id>")'}. Set the row to needs you while waiting, back to running after.`,
     '- BLOCKED: tell the person what blocks it and what is needed.',
     "- DONE: check progress.md, tell the person the result in a few lines, set the row to done.",
     'Update the row (status, waiting on, updated) every time.',
-    `If an executor is gone (after a restart), first resume it: SendMessage to the agent id on its brief.md's "${EXECUTOR_LINE}" line (the first id there). Only where that fails (no id, or the id is unknown) start a new one on the same folder (progress.md and the brief are enough to continue), and record its id as in step 5.`,
+    isSession
+      ? `An executor session outlives your /clear and restart. One that was stopped (a reboot, or ${TOOL_PREFIX}stop_executor) is woken by ${TOOL_PREFIX}send_executor itself, from the brief's "${SESSION_LINE.trim()}" line. Start a new one only where send_executor says the task has none. When a task is done and its executor has nothing left to do, stop it with ${TOOL_PREFIX}stop_executor. The person can watch one with "claude attach <the first 8 characters of the Session id>".`
+      : `If an executor is gone (after a restart), first resume it: SendMessage to the agent id on its brief.md's "${EXECUTOR_LINE}" line (the first id there). Only where that fails (no id, or the id is unknown) start a new one on the same folder (progress.md and the brief are enough to continue), and record its id as in step 5.`,
     '',
     '## Commit, push',
-    'The person sends "Commit <id>" or "Push <id>" (the ✓ and ↑ keys on a done task\'s card fill them in). Send it to that task\'s executor with SendMessage (if it is gone: resume it by its recorded id, else start one on the folder, as above). The executor prepares and returns NEEDS_INPUT with a summary: relay it, short. Only when the person answers yes to that summary, tell the executor to go on. Never let a commit or a push happen without that yes.',
+    `The person sends "Commit <id>" or "Push <id>" (the ✓ and ↑ keys on a done task's card fill them in). Send it to that task's executor with ${isSession ? send : 'SendMessage (if it is gone: resume it by its recorded id, else start one on the folder, as above)'}. The executor prepares and returns NEEDS_INPUT with a summary: relay it, short. Only when the person answers yes to that summary, tell the executor to go on. Never let a commit or a push happen without that yes.`,
     '',
     '## A message for a task',
-    "A message that starts with \"[<id>]\" or \"[<id>][<n>]\" (pressing a task's name on its card, or a tag line in the conversation, puts that in front of the prompt) is for that task. Admin work (see Admin work and task work) you answer yourself, and note it in the task's progress.md where it changes something. Task work: send the rest to its executor with SendMessage (if it is gone: resume it by its recorded id; if that fails, start a new one on the folder with the message, and record its id as in step 5). Update the row (status, waiting on, updated). An id that names no task: ask the person which task they mean.",
+    `A message that starts with "[<id>]" or "[<id>][<n>]" (pressing a task's name on its card, or a tag line in the conversation, puts that in front of the prompt) is for that task. Admin work (see Admin work and task work) you answer yourself, and note it in the task's progress.md where it changes something. Task work: send the rest to its executor with ${isSession ? `${send} (it wakes a stopped one; where the task has none, start one with the message)` : 'SendMessage (if it is gone: resume it by its recorded id; if that fails, start a new one on the folder with the message, and record its id as in step 5)'}. Update the row (status, waiting on, updated). An id that names no task: ask the person which task they mean.`,
     '',
     '## Hand off',
-    `The person sends "Hand off <id>" (the ${HANDOFF_GLYPH} key on a task's card fills it in). Send it to that task's executor with SendMessage (if it is gone: resume it by its recorded id; if that fails, there is nothing to hand off: say so). It writes a hand-off note as the hand-off mod would for the task's repo (in the notes folder of the repo's hand-off settings; without a repo or settings, in ${join(folder, 'tasks', '<id>', 'hand-off')}) and returns STATUS: HANDED_OFF with the note's full path. Then start a new executor on the same folder (its prompt: the folder's full path and "continue from the hand-off note <that path>"), record its id as in step 5, keep the row's status, and tell the person in one line. Where the task waits for the person's answer, start the new executor when the answer comes, with the answer. An executor may also return HANDED_OFF unasked (auto hand-off: its context reached the fill set in the repo's hand-off settings): go on the same way, from "Then start a new executor".`,
+    isSession
+      ? `The person sends "Hand off <id>" (the ${HANDOFF_GLYPH} key on a task's card fills it in). Send it to that task's executor with ${send}. It writes a hand-off note as the hand-off mod would for the task's repo and returns STATUS: HANDED_OFF with the note's full path; its session then clears its conversation and goes on from the note by itself (the dispatch mod does it), and the brief's Session line gets the new conversation. Start nothing; tell the person in one line. An executor's own auto hand-off (the hand-off mod, at the repo's auto fill) works the same way in its session.`
+      : `The person sends "Hand off <id>" (the ${HANDOFF_GLYPH} key on a task's card fills it in). Send it to that task's executor with SendMessage (if it is gone: resume it by its recorded id; if that fails, there is nothing to hand off: say so). It writes a hand-off note as the hand-off mod would for the task's repo (in the notes folder of the repo's hand-off settings; without a repo or settings, in ${join(folder, 'tasks', '<id>', 'hand-off')}) and returns STATUS: HANDED_OFF with the note's full path. Then start a new executor on the same folder (its prompt: the folder's full path and "continue from the hand-off note <that path>"), record its id as in step 5, keep the row's status, and tell the person in one line. Where the task waits for the person's answer, start the new executor when the answer comes, with the answer. An executor may also return HANDED_OFF unasked (auto hand-off: its context reached the fill set in the repo's hand-off settings): go on the same way, from "Then start a new executor".`,
     '',
     "The person's own rules are in this folder's CLAUDE.md: put them into every brief's constraints.",
     '',
@@ -1136,7 +1862,7 @@ function executorPrompt(folder: string): string {
  * folder chosen: '' where the person closed it, undefined where none could be
  * opened (no Windows, no macOS). It waits for the person, up to ten minutes.
  */
-async function pickFolder($: EngineInterface, from: string): Promise<string | undefined> {
+async function pickFolder($: EngineInterface, from: string, question = 'Which folder should be your dispatch manager?'): Promise<string | undefined> {
   const isWindows = from.includes('\\') || /^[a-zA-Z]:/.test(from)
   const argv = isWindows
     ? [
@@ -1147,7 +1873,7 @@ async function pickFolder($: EngineInterface, from: string): Promise<string | un
         [
           'Add-Type -AssemblyName System.Windows.Forms',
           '$f = New-Object System.Windows.Forms.FolderBrowserDialog',
-          "$f.Description = 'Which folder should be your dispatch manager?'",
+          `$f.Description = '${question.replace(/'/g, "''")}'`,
           '$f.ShowNewFolderButton = $true',
           `$f.SelectedPath = '${from.replace(/'/g, "''")}'`,
           // An owner kept on top, so the window opens over the terminal.
@@ -1155,7 +1881,7 @@ async function pickFolder($: EngineInterface, from: string): Promise<string | un
           "if ($f.ShowDialog($o) -eq 'OK') { Write-Output $f.SelectedPath }",
         ].join('; '),
       ]
-    : ['osascript', '-e', 'POSIX path of (choose folder with prompt "Which folder should be your dispatch manager?")']
+    : ['osascript', '-e', `POSIX path of (choose folder with prompt "${question.replace(/"/g, '')}")`]
   const ran = await $.process.run(argv, { timeoutMs: 600_000 }).catch(() => undefined)
   if (ran === undefined) return undefined
   // osascript ends with an error where the person cancels: that is a close, not a failure.
@@ -1164,11 +1890,52 @@ async function pickFolder($: EngineInterface, from: string): Promise<string | un
   return ran.stdout.trim().replace(/[\\/]+$/, '')
 }
 
+/** The question the folder window asks when the task root is chosen. */
+const TASK_ROOT_QUESTION = 'Where should new task folders go? (each task gets <this folder>\\<task id>)'
+
+/** Keeps `root` as where new task folders go; the one before is kept in the list older tasks are looked for in. New tasks only: older ones keep their folders. */
+async function chooseTaskRoot($: EngineInterface, root: string): Promise<string> {
+  const bare = root.trim().replace(/^"(.*)"$/, '$1').replace(/[\\/]+$/, '')
+  if (!/^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(bare)) return `dispatch: "${root}" is not a full path.`
+  const config = await readConfig($)
+  const before = config.taskRoot
+  const roots = [...new Set([...(before !== undefined && keyOf(before) !== keyOf(bare) ? [before] : []), ...(config.taskRoots ?? [])])].filter(one => keyOf(one) !== keyOf(bare))
+  if (!(await writeConfig($, { taskRoot: bare, taskRoots: roots.length > 0 ? roots : undefined }))) return 'dispatch: no home folder (USERPROFILE / HOME) to keep the setting in.'
+  here.taskRoot = bare
+  here.taskRoots = roots
+  if (here.isManager && here.folder !== undefined) {
+    await keepRules($, here.folder).catch(() => undefined)
+    await keepRootRules($).catch(() => undefined)
+  }
+  $.ui.invalidate('ui.render')
+
+  return `New task folders go to ${bare}\\<task id>. Older tasks keep their folders.`
+}
+
+/** The folder window for the task root; then `then` (the new task waits for it). */
+function browseTaskRoot($: EngineInterface, then?: () => void): void {
+  if (here.isPicking) return
+  here.isPicking = true
+  here.note = ''
+  $.ui.invalidate('ui.render')
+  void (async () => {
+    const picked = await pickFolder($, here.taskRoot ?? here.folder ?? here.root, TASK_ROOT_QUESTION)
+    here.isPicking = false
+    if (picked === undefined) here.note = 'No folder window could be opened here: use /dispatch taskroot <folder>.'
+    else if (picked !== '') {
+      await chooseTaskRoot($, picked)
+      then?.()
+    }
+    $.ui.invalidate('ui.render')
+  })().catch(() => {
+    here.isPicking = false
+    $.ui.invalidate('ui.render')
+  })
+}
+
 /** Keeps `folder` as the manager, lays out its files, and settles this session. Answers what was written. */
 async function assign($: EngineInterface, folder: string): Promise<string[] | undefined> {
-  const file = await configFile($)
-  if (file === undefined) return undefined
-  await $.fs.write(file, `${JSON.stringify({ folder }, null, 2)}\n`)
+  if (!(await writeConfig($, { folder }))) return undefined
   const written = await layOut($, folder)
   here.isChoosing = false
   here.note = ''
@@ -1184,7 +1951,10 @@ async function openPane($: EngineInterface): Promise<void> {
 
 /** Reads the kept folder; in the manager session, defines the executor and opens the pane. */
 async function settle($: EngineInterface, isOpening: boolean): Promise<void> {
-  here.folder = await folderOf($)
+  const config = await readConfig($)
+  here.folder = config.folder
+  here.taskRoot = config.taskRoot
+  here.taskRoots = config.taskRoots ?? []
   here.root = await rootOf($)
   here.isManager = here.folder !== undefined && keyOf(here.root) === keyOf(here.folder)
   if (here.folder === undefined) {
@@ -1200,6 +1970,9 @@ async function settle($: EngineInterface, isOpening: boolean): Promise<void> {
   // The executors' model, which the rules name too.
   const model = await $.store.get(MODEL_CHOICE).catch(() => undefined)
   here.model = isExecutorModel(model) ? model : DEFAULT_MODEL
+  // How executors run: sessions of their own unless the person chose subagents.
+  const mode = await $.store.get(MODE_CHOICE).catch(() => undefined)
+  here.mode = isExecutorMode(mode) ? mode : 'session'
   // The rules file follows this version of the mod; CLAUDE.md imports it.
   await keepRules($, here.folder).catch(() => undefined)
   // Any session can show the work; only the manager's defines the executor and opens the pane by itself.
@@ -1223,6 +1996,7 @@ async function settle($: EngineInterface, isOpening: boolean): Promise<void> {
     // no clock: the pane looks again at its next read
   }
   await registerExecutor($, here.folder).catch(() => undefined)
+  if (here.mode === 'session') await registerTools($).catch(() => undefined)
   if (isOpening) void openPane($)
 }
 
@@ -1264,6 +2038,29 @@ async function chooseModel($: EngineInterface, word: string): Promise<{ text: st
   }
 }
 
+/**
+ * `/dispatch executors [session|subagent]`: says how executors run, or keeps
+ * a new way and rewrites the manager's rules (the manager reads the change at
+ * once; running executors keep running as they are).
+ */
+async function chooseMode($: EngineInterface, word: string): Promise<{ text: string; context?: string[] }> {
+  const usage = '/dispatch executors session|subagent changes it (default session).'
+  if (word === '') return { text: `Executors run as ${here.mode === 'session' ? 'Claude sessions of their own' : 'subagents of the manager'}. ${usage}` }
+  if (!isExecutorMode(word)) return { text: `dispatch: no way "${word}". ${usage}` }
+  here.mode = word
+  await $.store.set(MODE_CHOICE, word).catch(() => undefined)
+  if (here.isManager && here.folder !== undefined) {
+    await keepRules($, here.folder).catch(() => undefined)
+    if (word === 'session') await registerTools($).catch(() => undefined)
+  }
+  const rules = here.folder === undefined ? '' : (await readText($, join(here.folder, ...RULES_FILE))) ?? ''
+
+  return {
+    text: `Executors started from now on run as ${word === 'session' ? 'Claude sessions of their own' : 'subagents of the manager'}.`,
+    context: [`The dispatch executor setting is now ${word}. The manager's rules changed with it; as they read now:\n\n${rules}`],
+  }
+}
+
 function listText(board: Board): string {
   if (board.tasks.length === 0) return 'No tasks yet.'
 
@@ -1274,7 +2071,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command
-      .register({ name: 'dispatch', description: "The manager folder: its tasks; setup [folder] chooses it, show <id> opens a task, handoff on|off the 🤝 key, model [opus|sonnet|haiku|fable|inherit] the executors' model" })
+      .register({ name: 'dispatch', description: "The manager folder: its tasks; setup [folder] chooses it, show <id> opens a task, handoff on|off the 🤝 key, model [opus|sonnet|haiku|fable|inherit] the executors' model, executors [session|subagent] how they run, taskroot [folder] where new task folders go, repomd on|off whether executors read their repos' CLAUDE.md" })
       .catch(() => undefined)
     await settle($, true).catch(() => undefined)
 
@@ -1331,6 +2128,25 @@ export const register: Register = on => {
     }
     const model = /^model\b\s*(.*)$/i.exec(args)
     if (model !== null) return chooseModel($, (model[1] ?? '').trim().toLowerCase())
+    const executors = /^executors\b\s*(.*)$/i.exec(args)
+    if (executors !== null) return chooseMode($, (executors[1] ?? '').trim().toLowerCase())
+    const taskRoot = /^taskroot\b\s*(.*)$/i.exec(args)
+    if (taskRoot !== null) {
+      const word = (taskRoot[1] ?? '').trim()
+      if (word === '') return { text: here.taskRoot === undefined ? 'No task folder root yet: new tasks go to the manager\'s tasks folder. /dispatch taskroot <folder> chooses one.' : `New task folders go to ${here.taskRoot}\\<task id>.` }
+
+      return { text: await chooseTaskRoot($, word) }
+    }
+    const repoMd = /^repomd\b\s*(.*)$/i.exec(args)
+    if (repoMd !== null) {
+      const word = (repoMd[1] ?? '').trim().toLowerCase()
+      const now = (await $.store.get(REPO_MD_CHOICE).catch(() => undefined)) === 'off' ? 'off' : 'on'
+      if (word !== 'on' && word !== 'off') return { text: `Executor sessions read their repos' CLAUDE.md: ${now}. /dispatch repomd on|off changes it.` }
+      await $.store.set(REPO_MD_CHOICE, word).catch(() => undefined)
+      if (here.folder !== undefined) await keepExecutorFiles($, here.folder).catch(() => undefined)
+
+      return { text: `Executor sessions read their repos' CLAUDE.md: ${word} (from the next start of each; ${REPO_MD_ENV} in executor-settings.json).` }
+    }
     const show = /^show\s+(.+)$/i.exec(args)
     if (show !== null) here.chosen = (show[1] ?? '').trim()
     here.board = await readBoard($, here.folder, here.chosen)
@@ -1340,6 +2156,8 @@ export const register: Register = on => {
     if (here.isManager) await findHandoff($).catch(() => undefined)
     await checkSetupWatch($).catch(() => undefined)
     await checkPlaces($).catch(() => undefined)
+    if (here.isManager && here.mode === 'session') await checkSessions($).catch(() => undefined)
+    await deliverReports($).catch(() => undefined)
     await checkGit($, true).catch(() => undefined)
     // The task named opens its card; a name that matches no task opens none.
     if (show !== null && here.board.chosen?.toLowerCase() === here.chosen?.toLowerCase()) here.expanded = here.board.chosen
@@ -1355,6 +2173,8 @@ export const register: Register = on => {
     const result = yield* next(e)
     // The model each loop runs on: an executor's fill is measured against its own model's window.
     if (here.isManager && e.agentId === undefined) here.mainModel = e.model
+    // An executor session keeps its fill in its task's ctx.json as it works (the manager's card reads it).
+    if (!here.isManager && e.agentId === undefined && here.self !== undefined && here.self.task !== '') await keepSelfCtx($, here.self.task).catch(() => undefined)
     if (here.isManager && e.agentId !== undefined) here.agentModels.set(e.agentId, e.model)
     if (here.isManager && e.agentId !== undefined && result?.usage) {
       here.agentTokens.set(e.agentId, contextTokensOf(result.usage))
@@ -1372,6 +2192,13 @@ export const register: Register = on => {
   // hook attached to one was ever seen there (the executor's STATUS line
   // carries the number instead). Any failure lets the prompt through as it was.
   on('prompt.submit', async ($, e, next) => {
+    // An executor session: every prompt (the manager's message, a hand-off's fresh start) says whose task it is, and that nobody is there.
+    if (!here.isManager && e.command === undefined) {
+      const task = await selfTask($).catch(() => '')
+      if (task === '') return next(e)
+
+      return next({ ...e, context: [...(e.context ?? []), selfNoteOf(task, taskFolderOf(task))] })
+    }
     if (!here.isManager || e.command !== undefined) return next(e)
     const note = await (async (): Promise<string | undefined> => {
       if (e.origin.kind !== 'composer' || e.isMeta === true) return undefined
@@ -1393,6 +2220,12 @@ export const register: Register = on => {
   // the next number with the result.
   // An executor whose context reached its repo's auto hand-off fill reads a note after its next tool result: once per crossing, never for any other agent or the main loop.
   on('tool.call', async ($, e, next) => {
+    // The manager's own tools (session mode): answered here.
+    if (here.isManager && e.agentId === undefined && e.tool.startsWith(TOOL_PREFIX)) {
+      const answer = await serveTool($, e.tool.slice(TOOL_PREFIX.length), e as unknown as Record<string, unknown>).catch((error: unknown) => `dispatch: ${String(error)}`)
+
+      return { result: answer }
+    }
     if (here.isManager && e.agentId !== undefined) {
       const done = await next(e)
       if (done.deny !== undefined) return done
@@ -1436,6 +2269,8 @@ export const register: Register = on => {
     const done = await next(e)
     if (here.isManager && e.agentId !== undefined) await keepLastCtx($, e.agentId).catch(() => undefined)
     if (here.isManager && e.agentId !== undefined) await noteReport($, e.agentId, e.answer).catch(() => undefined)
+    // An executor session's own turn ended: its answer is its report.
+    if (!here.isManager && e.agentId === undefined && e.reason === 'answer') await selfReport($, e.answer).catch(() => undefined)
 
     return done
   })
@@ -1659,7 +2494,7 @@ export const register: Register = on => {
                */
               const handoffKey = () => {
                 if (!isHandoffOn()) return null
-                const hasExecutor = here.board.executors[one.id] !== undefined || here.ctx[one.id] !== undefined || here.live.has(one.id)
+                const hasExecutor = here.board.executors[one.id] !== undefined || here.board.sessions[one.id] !== undefined || here.ctx[one.id] !== undefined || here.live.has(one.id)
                 if (!hasExecutor) return <Text>{' '.repeat(handoffCells)}</Text>
 
                 return (
@@ -1739,6 +2574,12 @@ export const register: Register = on => {
                   {isOpen && here.board.executors[one.id] !== undefined && (
                     <Text color={MUTED} wrap="wrap">
                       {`agent ${here.board.executors[one.id] ?? ''}`}
+                    </Text>
+                  )}
+                  {/* The executor session (session mode): the id to attach to, and whether it runs now. */}
+                  {isOpen && here.board.sessions[one.id] !== undefined && (
+                    <Text color={MUTED} wrap="wrap">
+                      {`session ${(here.board.sessions[one.id] ?? '').slice(0, 8)} · ${sessionStateOf(here.sessionsLive[one.id])}`}
                     </Text>
                   )}
                   {isOpen && detail === undefined && (
@@ -1882,9 +2723,20 @@ export const register: Register = on => {
     }
 
     // The manager's own keys: a new task (the prompt is filled for the person to finish), and the setup.
-    const newTask = (): void => {
+    const fillNewTask = (): void => {
       void $.prompt.fill({ text: NEW_TASK_TEXT }).catch(() => undefined)
     }
+    // Session mode with no task folder chosen yet: the folder window first, then the new task.
+    const newTask = (): void => {
+      if (here.mode === 'session' && here.taskRoot === undefined) {
+        here.note = 'Choose where new task folders go first.'
+        browseTaskRoot($, fillNewTask)
+
+        return
+      }
+      fillNewTask()
+    }
+    const tasksRoot = (): void => browseTaskRoot($)
     const setup = (): void => {
       here.isChoosing = true
       $.ui.invalidate('ui.render')
@@ -1919,7 +2771,23 @@ export const register: Register = on => {
         <Box flexDirection="row" columnGap={1}>
           {keyButton('new-task', 'New task', NEW_TASK, GREEN, newTask)}
           {keyButton('setup', 'Manager folder', SETUP, CALM, setup)}
+          {here.mode === 'session' && keyButton('tasks-root', 'Task folder', here.isPicking ? CHOOSING : TASKS_KEY, here.isPicking ? MUTED : CALM, tasksRoot)}
         </Box>
+        {/* Where new task folders go (session mode): one line, its end kept. */}
+        {here.mode === 'session' && (
+          <Box paddingLeft={1}>
+            <Text color={here.taskRoot === undefined ? AMBER : MUTED} wrap="truncate-start">
+              {here.taskRoot === undefined ? 'tasks: not chosen yet (≡ TASKS)' : `tasks ${here.taskRoot}`}
+            </Text>
+          </Box>
+        )}
+        {here.mode === 'session' && here.note !== '' && (
+          <Box paddingLeft={1}>
+            <Text color={AMBER} wrap="wrap">
+              {here.note}
+            </Text>
+          </Box>
+        )}
         <Box marginTop={1}>{workView()}</Box>
       </Box>
     )

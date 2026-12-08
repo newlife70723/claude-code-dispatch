@@ -48,6 +48,8 @@ function engine(
   models: (string | undefined)[] = [],
   prompts: string[] = [],
 ): void {
+  // The tests before session mode run their executors as subagents; the session tests choose 'session'.
+  if (!store.has('executor-mode')) store.set('executor-mode', 'subagent')
   on('command.register', () => ({ value: { command: 'dispatch' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.root', () => ({ value: root }))
@@ -1376,6 +1378,384 @@ test('reference numbers: another session numbers nothing', async ($, on) => {
   expect(calls.at(-1)?.message).toBe('x')
   expect(store.has('ref-counter')).toBe(false)
   expect(files.has('C:\\Mgr\\refs.md')).toBe(false)
+})
+
+// ---- executors as Claude sessions of their own ------------------------------
+
+const CA_SESSION = '1a2b3c4d-1111-2222-3333-444455556666'
+
+/**
+ * The engine for session mode: `claude` on the host stands in by a list of
+ * sessions (`claude agents --json`), `--bg` starting or waking one, `stop`
+ * ending one; sends, prompts, registered tools and commands are kept.
+ */
+function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string } = {}) {
+  const store = options.store ?? new Map<string, unknown>()
+  if (!store.has('executor-mode')) store.set('executor-mode', 'session')
+  engine(on, files, root, [], store)
+  const listed: Record<string, unknown>[] = options.listed ?? []
+  const runs: { argv: readonly string[]; cwd?: string }[] = []
+  const sends: { to: string; text: string }[] = []
+  const prompts: { text: string; context: readonly string[] }[] = []
+  const tools: string[] = []
+  const commands: string[] = []
+  const answer = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+  on('process.run', (_, e) => {
+    runs.push({ argv: e.argv, cwd: e.init?.cwd })
+    const [command, ...args] = e.argv
+    // The folder window answers the folder picked; any other PowerShell (the trust window) just runs.
+    if (command !== 'claude') return command === 'powershell.exe' ? answer(e.argv.join(' ').includes('FolderBrowserDialog') ? `${options.picked ?? ''}\r\n` : '') : answer('', 1)
+    if (args[0] === 'agents') return answer(JSON.stringify(listed))
+    if (args[0] === 'stop') {
+      for (const one of listed) if (one.id === args[1]) delete one.pid
+
+      return answer(`stopped ${args[1] ?? ''}`)
+    }
+    if (args.includes('--bg') && options.isTrusted === false) return answer('Workspace not trusted. Run `claude` in E:\\wt\\CA-be once and accept the trust prompt, then retry.')
+    if (args.includes('--resume')) {
+      const one = listed.find(each => each.sessionId === args[args.indexOf('--resume') + 1] || each.resume === args[args.indexOf('--resume') + 1])
+      if (one !== undefined) one.pid = 7
+
+      return answer(`note: woke session ${String(one?.id ?? '')} with its saved options.\nbackgrounded · ${String(one?.id ?? '')} · ${String(one?.name ?? '')} (idle — send a prompt to start)`)
+    }
+    if (args.includes('--bg')) {
+      const name = args[args.indexOf('--name') + 1] ?? ''
+      listed.push({ id: '1a2b3c4d', name, sessionId: CA_SESSION, pid: 9, status: 'idle', state: 'blocked', cwd: e.init?.cwd })
+
+      return answer(`backgrounded · 1a2b3c4d · ${name} (idle — send a prompt to start)`)
+    }
+
+    return answer('', 1)
+  })
+  on('session.send', (_, e) => {
+    sends.push({ to: e.to, text: e.text })
+
+    return { isDelivered: true as const }
+  })
+  on('tool.register', (_, e) => {
+    tools.push(e.name)
+
+    return { value: { tool: `mcp__dispatch__${e.name}` } }
+  })
+  on('prompt.submit', (_, e) => {
+    prompts.push({ text: e.text, context: e.context ?? [] })
+
+    return { text: e.text, context: e.context ?? [] }
+  })
+  on('command.run', { command: 'clear' }, () => {
+    commands.push('clear')
+
+    return { text: '' }
+  })
+  on('session.id', () => ({ value: options.sessionId ?? 'f0000000-0000-0000-0000-000000000000' }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 1_000_000, tokens: 300_000, percent: 30 }, rateLimits: [] } }))
+  on('state.set', () => ({ value: { isSet: true as const, version: 1 } }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+
+  return { store, listed, runs, sends, prompts, tools, commands }
+}
+
+/** The manager folder for session mode: CA-graphmail's brief names its repo. */
+function sessionFiles(brief = '# CA-graphmail\n\n- Repo / worktree: E:\\wt\\CA-be\n- Branch: main\n- Allowed: no\n'): Files {
+  return new Map([
+    ['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })],
+    ['C:\\Mgr\\tasks.md', TASKS],
+    ['C:\\Mgr\\tasks\\CA-graphmail\\brief.md', brief],
+    ['C:\\Mgr\\tasks\\CA-graphmail\\progress.md', PROGRESS],
+  ])
+}
+
+test('session mode (the default): the manager starts and messages executors through the dispatch tools; their rules and permissions are written for them', async ($, on) => {
+  const files = sessionFiles()
+  const { tools } = sessionEngine(on, 'C:\\Mgr', files, { store: new Map() })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  expect(tools).toEqual(['start_executor', 'send_executor', 'stop_executor', 'open_trust_window'])
+  const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
+  expect(rules).toContain('mcp__dispatch__start_executor with task "<id>"')
+  expect(rules).toContain('mcp__dispatch__send_executor (task "<id>")')
+  expect(rules).toContain('mcp__dispatch__open_trust_window')
+  expect(rules).toContain('"[dispatch] Report from <id> (its executor session)"')
+  expect(rules).toContain('outlives your /clear and restart')
+  expect(rules).not.toContain('subagent_type "dispatch:executor"')
+  // The executor's rules: an executor's, and how a session of its own differs; its permissions: commit and push still asked.
+  const executor = files.get('C:\\Mgr\\.dispatch\\executor.md') ?? ''
+  expect(executor).toContain('You are an executor.')
+  expect(executor).toContain('## You run as a Claude session of your own')
+  const settings = JSON.parse(files.get('C:\\Mgr\\.dispatch\\executor-settings.json') ?? '{}') as { permissions: { allow: string[]; ask: string[] } }
+  expect(settings.permissions.ask).toEqual(['Bash(git commit:*)', 'Bash(git push:*)'])
+  expect(settings.permissions.allow).toContain('Edit')
+  // The repos' CLAUDE.md through --add-dir: one env key, on by default.
+  expect((settings as unknown as { env: Record<string, string> }).env).toEqual({ CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' })
+  // The person's own changes to the settings are kept; only that key follows /dispatch repomd.
+  files.set('C:\\Mgr\\.dispatch\\executor-settings.json', '{"mine":true}')
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  expect(JSON.parse(files.get('C:\\Mgr\\.dispatch\\executor-settings.json') ?? '{}')).toEqual({ mine: true, env: { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } })
+  expect(JSON.stringify(await $.command.run({ command: 'dispatch', args: 'repomd off', ...RUN }))).toContain('CLAUDE.md: off')
+  expect(JSON.parse(files.get('C:\\Mgr\\.dispatch\\executor-settings.json') ?? '{}')).toEqual({ mine: true })
+  await $.command.run({ command: 'dispatch', args: 'repomd on', ...RUN })
+  expect(JSON.parse(files.get('C:\\Mgr\\.dispatch\\executor-settings.json') ?? '{}')).toEqual({ mine: true, env: { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' } })
+  // /dispatch executors subagent: the rules go back to the Agent tool.
+  const ran = await $.command.run({ command: 'dispatch', args: 'executors subagent', ...RUN })
+  expect(JSON.stringify(ran)).toContain('subagents of the manager')
+  expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('subagent_type "dispatch:executor"')
+})
+
+test('start_executor starts a background session in the task\'s repo, keeps it on the brief and gives it the message; send_executor wakes a stopped one from the brief first; stop_executor stops it', async ($, on) => {
+  const files = sessionFiles()
+  const { runs, sends, listed } = sessionEngine(on, 'C:\\Mgr', files)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const call = async (tool: string, input: Record<string, unknown>): Promise<string> => String((await $.tool.call({ tool: `mcp__dispatch__${tool}`, ...input } as never)).result ?? '')
+
+  const started = await call('start_executor', { task: 'ca-graphmail', message: '[#5] Rotate on Friday.' })
+  expect(started).toContain('Started dispatch-CA-graphmail (session 1a2b3c4d-1111-2222-3333-444455556666, in E:\\wt\\CA-be)')
+  expect(started).toContain('"[#6] "')
+  const bg = runs.find(run => run.argv.includes('--bg'))
+  expect(bg?.cwd).toBe('E:\\wt\\CA-be')
+  expect(bg?.argv).toEqual([
+    'claude',
+    '--bg',
+    '--name',
+    'dispatch-CA-graphmail',
+    '--permission-mode',
+    'auto',
+    '--settings',
+    'C:\\Mgr\\.dispatch\\executor-settings.json',
+    '--append-system-prompt-file',
+    'C:\\Mgr\\.dispatch\\executor.md',
+    '--model',
+    'opus',
+  ])
+  expect(files.get('C:\\Mgr\\tasks\\CA-graphmail\\brief.md')).toContain(`- Branch: main\n- Session: ${CA_SESSION}; conversations: ${CA_SESSION}\n`)
+  expect(sends).toEqual([{ to: 'dispatch-CA-graphmail', text: '[#5] Rotate on Friday.\n\nTask folder: C:\\Mgr\\tasks\\CA-graphmail' }])
+  expect(files.get('C:\\Mgr\\refs.md')).toContain('#5 · ')
+  // Running already: a second start says to send instead.
+  expect(await call('start_executor', { task: 'CA-graphmail', message: '[#6] again' })).toContain('already running')
+
+  // Running: the message goes straight to it by its name.
+  expect(await call('send_executor', { task: 'CA-graphmail', message: '[#7] Friday it is.' })).toContain('Delivered to dispatch-CA-graphmail.')
+  expect(sends.at(-1)).toEqual({ to: 'dispatch-CA-graphmail', text: '[#7] Friday it is.' })
+  // Stopped: woken by its full first id, no other flag (a flag or a short id starts a copy), then the message.
+  expect(await call('stop_executor', { task: 'CA-graphmail' })).toContain('Stopped dispatch-CA-graphmail')
+  expect(runs.at(-1)?.argv).toEqual(['claude', 'stop', '1a2b3c4d'])
+  const woken = await call('send_executor', { task: 'CA-graphmail', message: '[#8] And the logs.' })
+  expect(woken).toContain('woken from its saved session first')
+  expect(runs.find(run => run.argv.includes('--resume'))?.argv).toEqual(['claude', '--bg', '--resume', CA_SESSION])
+  expect(sends.at(-1)?.text).toBe('[#8] And the logs.')
+  expect(listed[0]?.pid).toBe(7)
+  // A task with no session yet: start one first.
+  expect(await call('send_executor', { task: 'IUW-2011-secrets', message: '[#9] hi' })).toContain('has no executor session yet')
+
+  // The open card names the session and what it does.
+  await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
+  const pane = await $.ui.mount(PANE)
+  expect((await pane.findAll({ type: 'Text', text: /^session / })).map(one => one.text)).toEqual(['session 1a2b3c4d · waiting in its session'])
+  await pane.unmount()
+})
+
+test('start_executor in a folder Claude does not trust yet says so and how to ask; open_trust_window opens Claude there for its own trust question', async ($, on) => {
+  const files = sessionFiles()
+  const { runs, sends } = sessionEngine(on, 'C:\\Mgr', files, { isTrusted: false })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const call = async (tool: string, input: Record<string, unknown>): Promise<string> => String((await $.tool.call({ tool: `mcp__dispatch__${tool}`, ...input } as never)).result ?? '')
+
+  const refused = await call('start_executor', { task: 'CA-graphmail', message: '[#5] go' })
+  expect(refused).toContain('Claude does not trust E:\\wt\\CA-be yet')
+  expect(refused).toContain('mcp__dispatch__open_trust_window')
+  expect(sends).toEqual([])
+  expect(files.get('C:\\Mgr\\tasks\\CA-graphmail\\brief.md')).not.toContain('Session:')
+  expect(await call('open_trust_window', { task: 'CA-graphmail' })).toContain('A window opened in E:\\wt\\CA-be running Claude')
+  expect(runs.at(-1)?.argv).toEqual(['powershell.exe', '-NoProfile', '-Command', "Start-Process powershell.exe -WorkingDirectory 'E:\\wt\\CA-be' -ArgumentList '-NoExit','-Command','claude'"])
+  // A task with no brief yet cannot start; nor one inside the manager folder whose brief names no repo.
+  expect(await call('start_executor', { task: 'IUW-2011-secrets', message: '[#6] go' })).toContain('has no brief.md in C:\\Mgr\\tasks\\IUW-2011-secrets yet')
+  files.set('C:\\Mgr\\tasks\\IUW-2011-secrets\\brief.md', '# IUW\n\n- Branch: main\n')
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  expect(await call('start_executor', { task: 'IUW-2011-secrets', message: '[#7] go' })).toContain('names no "Repo / worktree:" path')
+})
+
+test('task root: a new task gets <root>\\<id>; its executor session starts there with the repo by --add-dir, a CLAUDE.md of its own, hand-off settings from the repo, the person\'s rules copied to the root; trust is asked for the root', async ($, on) => {
+  const files = sessionFiles()
+  // The task's folder is under the root, not the manager's tasks folder.
+  files.delete('C:\\Mgr\\tasks\\CA-graphmail\\brief.md')
+  files.delete('C:\\Mgr\\tasks\\CA-graphmail\\progress.md')
+  files.set('E:\\Tasks\\CA-graphmail\\brief.md', '# CA-graphmail\n\n- Repo / worktree: E:\\wt\\CA-be, E:\\wt\\CA-fe\n- Branch: main\n')
+  files.set('E:\\Tasks\\CA-graphmail\\progress.md', PROGRESS)
+  files.set('C:\\Mgr\\my-rules.md', '# My rules\n\n- Talk briefly.\n')
+  files.set('C:\\Mgr\\CLAUDE.md', '# Manager\n\n@.dispatch/manager.md\n')
+  files.set('C:\\Home\\.claude\\hand-off-places.json', JSON.stringify({ 'e:\\wt\\ca-be': { folder: 'E:\\wt\\CA-be\\hand-off', exchanges: 20, commits: 3, auto: 60 } }))
+  const { runs, sends } = sessionEngine(on, 'C:\\Mgr', files)
+  on('command.list', () => ({ value: [{ name: 'handoff', description: 'hand off' }] as never }))
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const call = async (tool: string, input: Record<string, unknown>): Promise<string> => String((await $.tool.call({ tool: `mcp__dispatch__${tool}`, ...input } as never)).result ?? '')
+
+  // No root yet: the rules ask the person to choose one before the first new task.
+  expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('no task folder is chosen yet')
+  expect(JSON.stringify(await $.command.run({ command: 'dispatch', args: 'taskroot', ...RUN }))).toContain('No task folder root yet')
+  expect(JSON.stringify(await $.command.run({ command: 'dispatch', args: 'taskroot E:\\Tasks\\', ...RUN }))).toContain('New task folders go to E:\\\\Tasks\\\\<task id>')
+  expect(JSON.parse(files.get('C:\\Home\\.claude\\dispatch.json') ?? '{}')).toEqual({ folder: 'C:\\Mgr', taskRoot: 'E:\\Tasks' })
+  const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
+  expect(rules).toContain('2. Create E:\\Tasks\\<id>\\brief.md from C:\\Mgr\\tasks\\_template\\brief.md')
+  expect(rules).toContain('tasks.md and refs.md stay in this folder')
+  expect(rules).not.toContain('no task folder is chosen yet')
+  // The person's rules: the manager's CLAUDE.md imports them, the root's CLAUDE.md is a copy.
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  expect(files.get('C:\\Mgr\\CLAUDE.md')).toContain('\n@my-rules.md\n')
+  expect(files.get('E:\\Tasks\\CLAUDE.md')).toContain('- Talk briefly.')
+  expect(files.get('E:\\Tasks\\CLAUDE.md')).toContain('a copy of C:\\Mgr\\my-rules.md')
+
+  // Started in the task folder, each repo by its own --add-dir right after --bg.
+  expect(await call('start_executor', { task: 'CA-graphmail', message: '[#5] go' })).toContain('in E:\\Tasks\\CA-graphmail, with E:\\wt\\CA-be, E:\\wt\\CA-fe')
+  const bg = runs.find(run => run.argv.includes('--bg'))
+  expect(bg?.cwd).toBe('E:\\Tasks\\CA-graphmail')
+  expect(bg?.argv.slice(0, 7)).toEqual(['claude', '--bg', '--add-dir', 'E:\\wt\\CA-be', '--add-dir', 'E:\\wt\\CA-fe', '--name'])
+  expect(sends.at(-1)?.text).toContain('Task folder: E:\\Tasks\\CA-graphmail')
+  expect(files.get('E:\\Tasks\\CA-graphmail\\brief.md')).toContain(`- Session: ${CA_SESSION}`)
+  const own = files.get('E:\\Tasks\\CA-graphmail\\CLAUDE.md') ?? ''
+  expect(own).toContain('You are the executor of task CA-graphmail')
+  expect(own).toContain('read brief.md and progress.md in this folder')
+  expect(own).not.toContain('@')
+  expect(own).not.toContain('Read the CLAUDE.md of')
+  // Its hand-off settings: the repo's, notes in the task folder.
+  expect(JSON.parse(files.get('C:\\Home\\.claude\\hand-off-places.json') ?? '{}')['e:\\tasks\\ca-graphmail']).toEqual({ folder: 'E:\\Tasks\\CA-graphmail\\hand-off', exchanges: 20, commits: 3, auto: 60 })
+
+  // Not trusted: the root is the folder to trust (it covers every task folder), and the window opens there.
+  runs.length = 0
+  await call('stop_executor', { task: 'CA-graphmail' })
+  const engineTrust = files.get('C:\\Mgr\\tasks\\CA-graphmail\\brief.md')
+  expect(engineTrust).toBeUndefined()
+  expect(await call('open_trust_window', { task: 'CA-graphmail' })).toContain('A window opened in E:\\Tasks running Claude')
+
+  // With the repos' CLAUDE.md off, the task's CLAUDE.md asks it to be read.
+  await $.command.run({ command: 'dispatch', args: 'repomd off', ...RUN })
+  files.set('E:\\Tasks\\CA-graphmail\\brief.md', '# CA-graphmail\n\n- Repo / worktree: E:\\wt\\CA-be\n- Branch: main\n')
+  await call('start_executor', { task: 'CA-graphmail', message: '[#6] again' })
+  expect(files.get('E:\\Tasks\\CA-graphmail\\CLAUDE.md')).toContain('Read the CLAUDE.md of the repo too')
+
+  // A second root later: the task keeps its folder; new tasks go to the new root.
+  await $.command.run({ command: 'dispatch', args: 'taskroot D:\\Other', ...RUN })
+  expect(JSON.parse(files.get('C:\\Home\\.claude\\dispatch.json') ?? '{}')).toEqual({ folder: 'C:\\Mgr', taskRoot: 'D:\\Other', taskRoots: ['E:\\Tasks'] })
+  await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
+  expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('2. Create D:\\Other\\<id>\\brief.md')
+  await call('send_executor', { task: 'CA-graphmail', message: '[#7] still here' })
+  expect(sends.at(-1)?.text).toBe('[#7] still here')
+})
+
+test('task root in the pane: ≡ TASKS shows and chooses it; NEW TASK with none chosen opens the folder window first, then starts the request', async ($, on) => {
+  const files = sessionFiles()
+  const fills: string[] = []
+  sessionEngine(on, 'C:\\Mgr', files, { picked: 'E:\\manager-task' })
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+
+    return { isFilled: true }
+  })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  let pane = await $.ui.mount(PANE)
+  expect(await pane.find({ type: 'Text', text: /tasks: not chosen yet/ })).toBeDefined()
+  await pane.press({ key: 'new-task' })
+  await settled()
+  expect(JSON.parse(files.get('C:\\Home\\.claude\\dispatch.json') ?? '{}').taskRoot).toBe('E:\\manager-task')
+  expect(fills).toEqual(['New task: '])
+  await pane.unmount()
+  pane = await $.ui.mount(PANE)
+  expect(await pane.find({ type: 'Text', text: 'tasks E:\\manager-task' })).toBeDefined()
+  // Chosen: NEW TASK goes straight to the prompt, and ≡ TASKS opens the folder window again.
+  await pane.press({ key: 'new-task' })
+  await settled()
+  expect(fills).toEqual(['New task: ', 'New task: '])
+  expect(await pane.find({ type: 'Text', text: / ≡ TASKS / })).toBeDefined()
+  await pane.unmount()
+})
+
+test('task root: untrusted start names the root to trust', async ($, on) => {
+  const files = sessionFiles()
+  files.delete('C:\\Mgr\\tasks\\CA-graphmail\\brief.md')
+  files.set('E:\\Tasks\\CA-graphmail\\brief.md', '# CA-graphmail\n\n- Repo / worktree: E:\\wt\\CA-be\n')
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\Tasks' }))
+  sessionEngine(on, 'C:\\Mgr', files, { isTrusted: false })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const answer = String((await $.tool.call({ tool: 'mcp__dispatch__start_executor', task: 'CA-graphmail', message: '[#5] go' } as never)).result ?? '')
+  expect(answer).toContain('Claude does not trust E:\\Tasks yet')
+})
+
+test('an executor session: each prompt says whose task it is; each answer goes to reports.jsonl, its fill to ctx.json; a new conversation goes first on the Session line; after HANDED_OFF it clears and goes on from the note', async ($, on) => {
+  const NEW = 'abcdef01-0000-0000-0000-000000000000'
+  const files = sessionFiles(`# CA-graphmail\n\n- Repo / worktree: E:\\wt\\CA-be\n- Branch: main\n- Session: ${CA_SESSION}; conversations: ${CA_SESSION}\n`)
+  const listed = [{ id: '1a2b3c4d', name: 'dispatch-CA-graphmail', sessionId: NEW, pid: 9, status: 'busy' }]
+  const { prompts, commands } = sessionEngine(on, 'E:\\wt\\CA-be', files, { sessionId: NEW, listed })
+  await $.session.start({ cwd: 'E:\\wt\\CA-be', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  await $.prompt.submit({ text: '<cross-session-message>[#5] go</cross-session-message>', origin: { kind: 'peer' }, wait: false } as never)
+  expect(prompts.at(-1)?.context.join('\n')).toContain('[dispatch] You are the executor of task CA-graphmail')
+  expect(prompts.at(-1)?.context.join('\n')).toContain('Task folder: C:\\Mgr\\tasks\\CA-graphmail')
+  // Its conversation (after a /clear, a new one) goes first; the id it is woken by stays.
+  expect(files.get('C:\\Mgr\\tasks\\CA-graphmail\\brief.md')).toContain(`- Session: ${CA_SESSION}; conversations: ${NEW} (earlier: ${CA_SESSION})`)
+
+  await $.turn.complete({ answer: 'STATUS: DONE #5\nSummary: rotated.', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer' })
+  const rows = (files.get('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl') ?? '').trim().split('\n').map(line => JSON.parse(line) as { answer: string; session: string })
+  expect(rows.map(row => [row.answer, row.session])).toEqual([['STATUS: DONE #5\nSummary: rotated.', NEW]])
+  expect(JSON.parse(files.get('C:\\Mgr\\tasks\\CA-graphmail\\ctx.json') ?? '{}').ctx).toBe(30)
+  expect(commands).toEqual([])
+
+  // A hand-off: the report goes on too, then the conversation is cleared and the work goes on from the note.
+  await $.turn.complete({ answer: 'STATUS: HANDED_OFF #6\nNote: E:\\wt\\CA-be\\hand-off\\2026-12-08-1200-rotate.md', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer' })
+  await settled()
+  expect((files.get('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl') ?? '').trim().split('\n')).toHaveLength(2)
+  expect(commands).toEqual(['clear'])
+  expect(prompts.at(-1)?.text).toContain('Continue task CA-graphmail from the hand-off note E:\\wt\\CA-be\\hand-off\\2026-12-08-1200-rotate.md')
+})
+
+test('a session that is no executor writes nothing and adds nothing', async ($, on) => {
+  const files = sessionFiles()
+  const listed = [{ id: '99999999', name: 'my own work', sessionId: 'f0000000-0000-0000-0000-000000000000', pid: 3, status: 'busy' }]
+  const { prompts } = sessionEngine(on, 'E:\\elsewhere', files, { listed })
+  await $.session.start({ cwd: 'E:\\elsewhere', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.prompt.submit({ text: 'hello', origin: { kind: 'composer' }, wait: false } as never)
+  expect(prompts.at(-1)?.context).toEqual([])
+  await $.turn.complete({ answer: 'STATUS: DONE #1', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer' })
+  expect(files.has('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl')).toBe(false)
+  expect(files.has('C:\\Mgr\\tasks\\CA-graphmail\\ctx.json')).toBe(false)
+})
+
+test('the manager is given each new report of an executor session once, with its "from" line in refs.md, also one written while it was closed', async ($, on) => {
+  const files = sessionFiles()
+  const row = (answer: string): string => JSON.stringify({ at: '2026-12-08T01:00:00Z', session: CA_SESSION, answer })
+  files.set('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl', `${row('STATUS: NEEDS_INPUT #5\nQuestions: 1. Friday?')}\n`)
+  const store = new Map<string, unknown>()
+  const { prompts } = sessionEngine(on, 'C:\\Mgr', files, { store, listed: [{ id: '1a2b3c4d', name: 'dispatch-CA-graphmail', sessionId: CA_SESSION, pid: 9, status: 'busy' }] })
+  files.set('C:\\Mgr\\tasks\\CA-graphmail\\ctx.json', '{"ctx":41}')
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  const reports = () => prompts.filter(one => one.text.startsWith('[dispatch] Report from'))
+  expect(reports().map(one => one.text)).toEqual(['[dispatch] Report from CA-graphmail (its executor session):\n\nSTATUS: NEEDS_INPUT #5\nQuestions: 1. Friday?'])
+  // Read again: nothing new, nothing given twice.
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  expect(reports()).toHaveLength(1)
+  // The next report, and a restart: only the new one.
+  files.set('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl', `${files.get('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl') ?? ''}${row('STATUS: DONE #7\nSummary: done.')}\n`)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  expect(reports().map(one => one.text.split('\n')[2])).toEqual(['STATUS: NEEDS_INPUT #5', 'STATUS: DONE #7'])
+  expect(store.get('delivered-reports')).toEqual({ 'ca-graphmail': 2 })
+  const refs = (files.get('C:\\Mgr\\refs.md') ?? '').split('\n').filter(line => line.includes('from CA-graphmail'))
+  expect(refs.map(line => line.replace(/ · \d{4}-\d\d-\d\d \d\d:\d\d · /, ' · '))).toEqual(['- #5 · from CA-graphmail · report NEEDS_INPUT', '- #7 · from CA-graphmail · report DONE'])
+  // The card: the session works, so its fill shows live.
+  await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
+  const pane = await $.ui.mount(PANE)
+  expect((await pane.findAll({ type: 'Text', text: /ctx 41%/ })).length).toBeGreaterThan(0)
+  expect((await pane.findAll({ type: 'Text', text: /^session / })).map(one => one.text)).toEqual([])
+  await pane.unmount()
 })
 
 /** The marks dispatch writes to $.state, in order (the engine's state store stands in here). */
