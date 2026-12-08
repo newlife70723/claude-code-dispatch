@@ -56,7 +56,14 @@ function engine(
   on('session.root', () => ({ value: root }))
   on('env.get', (_, e) => ({ value: e.name === 'USERPROFILE' ? 'C:\\Home' : env[e.name] }))
   on('fs.read', (_, e) => (files.has(e.path) ? { value: files.get(e.path) ?? '' } : { deny: 'no such file' }))
-  on('fs.exists', (_, e) => ({ value: files.has(e.path) }))
+  // A folder exists where a file lies in it.
+  on('fs.exists', (_, e) => ({ value: files.has(e.path) || [...files.keys()].some(path => path.toLowerCase().startsWith(`${e.path.toLowerCase().replace(/\\+$/, '')}\\`)) }))
+  on('fs.list', (_, e) => {
+    const dir = `${e.path.replace(/\\+$/, '')}\\`
+    const names = [...files.keys()].filter(path => path.startsWith(dir) && !path.slice(dir.length).includes('\\')).map(path => path.slice(dir.length))
+
+    return { value: names.map(name => ({ name, kind: 'file' as const, size: (files.get(dir + name) ?? '').length, mtimeMs: 0, isLink: false })) }
+  })
   on('fs.write', (_, e) => {
     files.set(e.path, e.text)
 
@@ -1390,7 +1397,7 @@ const CA_SESSION = '1a2b3c4d-1111-2222-3333-444455556666'
  * sessions (`claude agents --json`), `--bg` starting or waking one, `stop`
  * ending one; sends, prompts, registered tools and commands are kept.
  */
-function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string; env?: Record<string, string> } = {}) {
+function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string; env?: Record<string, string>; git?: { branch: string; head: string } } = {}) {
   const store = options.store ?? new Map<string, unknown>()
   if (!store.has('executor-mode')) store.set('executor-mode', 'session')
   engine(on, files, root, [], store, [], [], [], [], options.env)
@@ -1404,6 +1411,8 @@ function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, 
   on('process.run', (_, e) => {
     runs.push({ argv: e.argv, cwd: e.init?.cwd })
     const [command, ...args] = e.argv
+    // git, where the test gives a repo state: the branch and HEAD it is on.
+    if (command === 'git' && options.git !== undefined && args[0] === 'rev-parse') return answer(`${args.includes('--abbrev-ref') ? options.git.branch : options.git.head}\n`)
     // The folder window answers the folder picked; any other PowerShell (the trust window) just runs.
     if (command !== 'claude') return command === 'powershell.exe' ? answer(e.argv.join(' ').includes('FolderBrowserDialog') ? `${options.picked ?? ''}\r\n` : '') : answer('', 1)
     if (args[0] === 'agents') return answer(JSON.stringify(listed))
@@ -1472,7 +1481,7 @@ test('session mode (the default): the manager starts and messages executors thro
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
 
-  expect(tools).toEqual(['start_executor', 'send_executor', 'stop_executor', 'open_trust_window'])
+  expect(tools).toEqual(['start_executor', 'send_executor', 'stop_executor', 'open_trust_window', 'snapshot_task'])
   const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
   expect(rules).toContain('mcp__dispatch__start_executor with task "<id>"')
   expect(rules).toContain('mcp__dispatch__send_executor (task "<id>")')
@@ -1636,6 +1645,149 @@ test("task root: 🤝 follows the task folder's own hand-off settings; the entry
   expect(fills).toEqual(['Hand off CA-graphmail'])
   expect(handoffRuns.length).toBe(2)
   await pane.unmount()
+})
+
+test('snapshot: an old task folder is packed with an exact repo line, its note, branch, HEAD, row and questions; secrets are refused unshown; restore stops on a taken id or a moved repo, else writes the task back from ≡ RESTORE', async ($, on) => {
+  const HEAD = 'f9f70a94c0ffee00112233445566778899aabbcc'
+  const repo = { branch: 'IUW-2008-Badge-Type-Colours-Settings-Key-CA', head: HEAD }
+  const files = sessionFiles()
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\Tasks' }))
+  const row = '| IUW-2008 | blocked | E:\\wt\\IUW-2008 | Eric: push? | 2026-12-08 |'
+  files.set('C:\\Mgr\\tasks.md', `${TASKS}\n${row}\n`)
+  const old = 'C:\\Mgr\\tasks\\IUW-2008'
+  const brief = [
+    '# IUW-2008: Badge type colours (CA)',
+    '',
+    '- Jira: https://example.test/IUW-2008',
+    '- Repo / worktree: repo ES.NextJS.MemberSite; not known where (E:\\wt\\IUW-2011-CA-fe belongs to IUW-2011: do not work in it).',
+    '- Branch: IUW-2008-Badge-Type-Colours-Settings-Key-CA (commit f9f70a94)',
+    '- Executor: adecacedfa80e841a',
+    `- Session: ${CA_SESSION}; conversations: ${CA_SESSION}`,
+    '- Allowed: commit locally: only when Eric asks',
+    '',
+    '## Goal',
+    'Bring the ticket to its end. The key is shared by a Vaultwarden link; password: <in Vaultwarden>.',
+    '',
+  ].join('\n')
+  const progress = '# Progress: IUW-2008\n\n## Now\nBlocked.\n\n## Questions for Eric\n- Push the branch now?\n'
+  const note = 'TASK: IUW-2008\n# Hand-off: badge colours\n\n~~~~\na fenced bit with ~~~~~ inside\n~~~~\n'
+  files.set(`${old}\\brief.md`, brief)
+  files.set(`${old}\\progress.md`, progress)
+  files.set(`${old}\\hand-off\\2026-12-08-1140-iuw-2008.md`, note)
+  files.set('E:\\wt\\IUW-2008\\.git', 'gitdir: E:/repo/.git/worktrees/IUW-2008')
+  const fills: string[] = []
+  sessionEngine(on, 'C:\\Mgr', files, { git: repo })
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+
+    return { isFilled: true }
+  })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const run = async (args: string): Promise<string> => {
+    const ran = (await $.command.run({ command: 'dispatch', args, ...RUN })) as { text?: string }
+
+    return ran.text ?? ''
+  }
+  const snapshots = (): string[] => [...files.keys()].filter(path => path.startsWith('E:\\Tasks\\_snapshots\\'))
+
+  // Packed from the old folder, the note named within it, the repo named.
+  const said = await run(`snapshot ${old} hand-off\\2026-12-08-1140-iuw-2008.md --repo E:\\wt\\IUW-2008`)
+  expect(said).toContain('Snapshot of IUW-2008 written: E:\\Tasks\\_snapshots\\IUW-2008-')
+  expect(snapshots()).toHaveLength(1)
+  const path = snapshots()[0] ?? ''
+  expect(path).toMatch(/\\IUW-2008-\d{4}-\d{2}-\d{2}-\d{4}\.md$/)
+  const packed = files.get(path) ?? ''
+  expect(packed).toContain('- Repo / worktree: E:\\wt\\IUW-2008\n- Branch: IUW-2008-Badge-Type-Colours-Settings-Key-CA\n')
+  expect(packed).toContain(`- HEAD: ${HEAD}`)
+  expect(packed).toContain(`## tasks.md row\n\n${row}`)
+  expect(packed).toContain('- Push the branch now?')
+  // The brief inside: the exact lines first, what they said before kept after them.
+  expect(packed).toContain('- Repo / worktree: E:\\wt\\IUW-2008\n- Repo notes (before the snapshot): repo ES.NextJS.MemberSite; not known where')
+  expect(packed).toContain('- Branch: IUW-2008-Badge-Type-Colours-Settings-Key-CA\n- Branch notes (before the snapshot): IUW-2008-Badge-Type-Colours-Settings-Key-CA (commit f9f70a94)')
+
+  // A task folder of another manager folder: its row comes from that folder's tasks.md.
+  files.set('C:\\Old\\tasks.md', `${TASKS}\n| IUW-2009 | needs you | E:\\wt\\IUW-2008 | Eric | 2026-12-07 |\n`)
+  files.set('C:\\Old\\tasks\\IUW-2009\\brief.md', '# IUW-2009\n\n- Repo / worktree: E:\\wt\\IUW-2008\n- Branch: x\n')
+  files.set('C:\\Old\\tasks\\IUW-2009\\hand-off\\note.md', 'TASK: IUW-2009\n')
+  expect(await run('snapshot C:\\Old\\tasks\\IUW-2009')).toContain('Snapshot of IUW-2009 written')
+  expect(files.get(snapshots().find(one => one.includes('IUW-2009')) ?? '')).toContain('| IUW-2009 | needs you | E:\\wt\\IUW-2008 | Eric | 2026-12-07 |')
+  for (const one of snapshots().filter(one => one.includes('IUW-2009'))) files.delete(one)
+
+  // Anything secret-like: nothing written, the file and line said, the value never.
+  files.set(`${old}\\progress.md`, `${progress}\nClientSecret = "Abc123def456ghi789"\n`)
+  const refused = await run(`snapshot ${old} --repo E:\\wt\\IUW-2008`)
+  expect(refused).toContain('No snapshot written')
+  expect(refused).toContain('progress.md, line 9: value of ClientSecret')
+  expect(refused).not.toContain('Abc123def456ghi789')
+  expect(snapshots()).toHaveLength(1)
+  files.set(`${old}\\progress.md`, progress)
+  // No repo path in the brief and none named: refused, saying how to name it.
+  expect(await run(`snapshot ${old}`)).toContain('--repo <full path>')
+
+  // Restore: the id is still in tasks.md, so it stops.
+  expect(await run(`restore ${path}`)).toContain('the task IUW-2008 is there already')
+  files.set('C:\\Mgr\\tasks.md', `${TASKS}\n`)
+  // The repo moved: it stops, says what, and how to go on all the same.
+  repo.head = '0123456789abcdef0123456789abcdef01234567'
+  const moved = await run(`restore "${path}"`)
+  expect(moved).toContain('HEAD: the snapshot has f9f70a94, the repo is at 01234567')
+  expect(moved).toContain(`/dispatch restore "${path}" anyway`)
+  expect(files.has('E:\\Tasks\\IUW-2008\\brief.md')).toBe(false)
+  repo.head = HEAD
+
+  // ≡ RESTORE lists the snapshot; pressed, the task comes back under the root.
+  const closed = await $.ui.mount(PANE)
+  await closed.press({ key: 'restore' })
+  await settled()
+  await closed.unmount()
+  let pane = await $.ui.mount(PANE)
+  expect(await pane.findAll({ type: 'Text', text: 'RESTORE A SNAPSHOT' })).toHaveLength(1)
+  await pane.press({ key: `restore-${path.split('\\').pop() ?? ''}` })
+  await settled()
+  const restored = files.get('E:\\Tasks\\IUW-2008\\brief.md') ?? ''
+  expect(restored).toContain('- Repo / worktree: E:\\wt\\IUW-2008\n')
+  expect(restored).toContain(`- Branch: IUW-2008-Badge-Type-Colours-Settings-Key-CA\n- Restored from: ${path}\n`)
+  expect(restored).not.toContain('- Session:')
+  expect(restored).not.toContain('- Executor:')
+  expect(files.get('E:\\Tasks\\IUW-2008\\progress.md')).toBe(progress)
+  expect(files.get('E:\\Tasks\\IUW-2008\\hand-off\\2026-12-08-1140-iuw-2008.md')).toBe(note)
+  expect(files.get('C:\\Mgr\\tasks.md')).toMatch(/\| IUW-2008 \| running \| E:\\wt\\IUW-2008 \| Eric: push\? \| \d{4}-\d{2}-\d{2} \|\n/)
+  expect(fills.at(-1)).toBe(`[IUW-2008] Restored from the snapshot ${path}: start its executor and continue from the hand-off note E:\\Tasks\\IUW-2008\\hand-off\\2026-12-08-1140-iuw-2008.md`)
+  // Once more: the folder is there now.
+  expect(await run(`restore ${path}`)).toContain('is there already')
+
+  // 📸 on an open card puts "Snapshot <id>" in the prompt; the manager's tool packs a task (here: no note yet).
+  await run('show CA-graphmail')
+  await pane.unmount()
+  pane = await $.ui.mount(PANE)
+  await pane.press({ key: 'snapshot-CA-graphmail' })
+  await settled()
+  expect(fills.at(-1)).toBe('Snapshot CA-graphmail')
+  const tool = String((await $.tool.call({ tool: 'mcp__dispatch__snapshot_task', task: 'CA-graphmail' } as never)).result ?? '')
+  expect(tool).toContain('no hand-off note in C:\\Mgr\\tasks\\CA-graphmail\\hand-off')
+  expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('## Snapshot, restore')
+  await pane.unmount()
+})
+
+test('the top keys fit the pane: at 44 columns ≡ RESTORE goes whole to a second row; at 80 all four share one; every key still presses', async ($, on) => {
+  const files = sessionFiles()
+  sessionEngine(on, 'C:\\Mgr', files)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const rowsAt = async (columns: number): Promise<number> => {
+    const pane = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: columns } })
+    for (const key of ['new-task', 'setup', 'tasks-root', 'restore']) expect((await pane.findAll({ type: 'Button', key })).length).toBe(1)
+    let rows = 0
+    while ((await pane.findAll({ type: 'Box', key: `top-keys-${rows}` })).length > 0) rows++
+    await pane.unmount()
+
+    return rows
+  }
+  // 14 + 12 + 11 cells and the gaps fit 44; ≡ RESTORE (13) goes whole to a second row. At 80 one row holds all four.
+  expect(await rowsAt(44)).toBe(2)
+  expect(await rowsAt(80)).toBe(1)
+  expect(await rowsAt(30)).toBe(2)
 })
 
 test('without DISPATCH_FOLDER, executors get no --plugin-dir and their settings no DISPATCH_FOLDER', async ($, on) => {
