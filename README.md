@@ -46,6 +46,14 @@ The folder is kept in `~/.claude/dispatch.json`, and these are laid out there (a
 
 Put your own rules (what never to commit, how secrets are shared, ...) in the folder's `CLAUDE.md`: the manager copies them into every brief.
 
+**A second manager folder, for trying a version out:** set `DISPATCH_FOLDER` to a folder and start Claude there with this copy of the mod, for example in PowerShell:
+
+```
+cd C:\path\to\other-manager; $env:DISPATCH_FOLDER = 'C:\path\to\other-manager'; claude --plugin-dir C:\path\to\this\mod
+```
+
+That session takes the folder as its manager folder; `~/.claude/dispatch.json` is neither read nor written, and the settings (task root) are kept in `<folder>\.dispatch\config.json`. Executor sessions it starts get the same `--plugin-dir`, and `DISPATCH_FOLDER` through `.dispatch\executor-settings.json`. Without the variable, nothing changes.
+
 ## In the manager session
 
 Only a session started in the manager folder is changed; every other session is left as it was.

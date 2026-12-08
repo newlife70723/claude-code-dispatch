@@ -183,7 +183,23 @@ const keyOf = (path: string): string => path.replace(/[\\/]+/g, '/').replace(/\/
 const join = (folder: string, ...parts: string[]): string => [folder.replace(/[\\/]+$/, ''), ...parts].join(sepOf(folder))
 const fit = (text: string, room: number): string => (text.length > room ? `${text.slice(0, Math.max(0, room - 1))}…` : text)
 
+/**
+ * DISPATCH_FOLDER, where set, names the manager folder for this session (and
+ * the executors it starts): dispatch.json is then neither read nor written, and
+ * the settings are kept in <folder>\.dispatch\config.json. Without it, all
+ * stays in ~/.claude/dispatch.json.
+ */
+const FOLDER_ENV = 'DISPATCH_FOLDER'
+
+async function envFolder($: EngineInterface): Promise<string | undefined> {
+  const value = await $.env.get('DISPATCH_FOLDER').catch(() => undefined)
+
+  return typeof value === 'string' && value.trim() !== '' ? value.trim().replace(/^"(.*)"$/, '$1').replace(/[\\/]+$/, '') : undefined
+}
+
 async function configFile($: EngineInterface): Promise<string | undefined> {
+  const folder = await envFolder($)
+  if (folder !== undefined) return join(folder, '.dispatch', 'config.json')
   const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
 
   return home === undefined ? undefined : join(home, '.claude', 'dispatch.json')
@@ -207,6 +223,13 @@ async function readText($: EngineInterface, path: string): Promise<string | unde
 type Config = { folder?: string; taskRoot?: string; taskRoots?: string[] }
 
 async function readConfig($: EngineInterface): Promise<Config> {
+  const pinned = await envFolder($)
+  const kept = await readKeptConfig($)
+
+  return pinned === undefined ? kept : { ...kept, folder: pinned }
+}
+
+async function readKeptConfig($: EngineInterface): Promise<Config> {
   const file = await configFile($)
   const text = file === undefined ? undefined : await readText($, file)
   if (text === undefined) return {}
@@ -227,7 +250,7 @@ async function readConfig($: EngineInterface): Promise<Config> {
 async function writeConfig($: EngineInterface, change: Config): Promise<boolean> {
   const file = await configFile($)
   if (file === undefined) return false
-  await $.fs.write(file, `${JSON.stringify({ ...(await readConfig($)), ...change }, null, 2)}\n`)
+  await $.fs.write(file, `${JSON.stringify({ ...(await readKeptConfig($)), ...change }, null, 2)}\n`)
 
   return true
 }
@@ -1358,6 +1381,15 @@ async function keepTaskHandoffPlace($: EngineInterface, dir: string, repo: strin
   await $.fs.write(path, `${JSON.stringify(places, null, 2)}\n`)
 }
 
+/** With DISPATCH_FOLDER set (a manager run with --plugin-dir), executors load this same copy of the mod; else nothing. */
+async function pluginDirArgs($: EngineInterface): Promise<string[]> {
+  if ((await envFolder($)) === undefined) return []
+  const root: unknown = $.plugin.root
+  if (typeof root !== 'string' || root === '') return []
+
+  return ['--plugin-dir', root.replace(/\//g, '\\')]
+}
+
 /** The executor's model as `claude --model` takes it; nothing for inherit (the CLI's own). */
 const modelArgs = (): string[] => (here.model === 'inherit' ? [] : ['--model', here.model])
 
@@ -1389,6 +1421,7 @@ async function startExecutor($: EngineInterface, id: string, message: string): P
       name,
       '--permission-mode',
       'auto',
+      ...(await pluginDirArgs($)),
       '--settings',
       join(here.folder, ...EXECUTOR_SETTINGS_FILE),
       '--append-system-prompt-file',
@@ -1716,6 +1749,9 @@ async function keepExecutorFiles($: EngineInterface, folder: string): Promise<vo
   const env = typeof settings.env === 'object' && settings.env !== null ? { ...(settings.env as Record<string, unknown>) } : {}
   if (isOn) env[REPO_MD_ENV] = '1'
   else delete env[REPO_MD_ENV]
+  // A manager pinned by DISPATCH_FOLDER passes it on, so its executors find the same folder.
+  const pinned = await envFolder($)
+  if (pinned !== undefined) env[FOLDER_ENV] = pinned
   const next = { ...settings, env }
   if (Object.keys(env).length === 0) delete (next as Record<string, unknown>).env
   const text = `${JSON.stringify(next, null, 2)}\n`

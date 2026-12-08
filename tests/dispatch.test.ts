@@ -47,13 +47,14 @@ function engine(
   toasts: string[] = [],
   models: (string | undefined)[] = [],
   prompts: string[] = [],
+  env: Record<string, string> = {},
 ): void {
   // The tests before session mode run their executors as subagents; the session tests choose 'session'.
   if (!store.has('executor-mode')) store.set('executor-mode', 'subagent')
   on('command.register', () => ({ value: { command: 'dispatch' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.root', () => ({ value: root }))
-  on('env.get', (_, e) => ({ value: e.name === 'USERPROFILE' ? 'C:\\Home' : undefined }))
+  on('env.get', (_, e) => ({ value: e.name === 'USERPROFILE' ? 'C:\\Home' : env[e.name] }))
   on('fs.read', (_, e) => (files.has(e.path) ? { value: files.get(e.path) ?? '' } : { deny: 'no such file' }))
   on('fs.exists', (_, e) => ({ value: files.has(e.path) }))
   on('fs.write', (_, e) => {
@@ -1389,10 +1390,10 @@ const CA_SESSION = '1a2b3c4d-1111-2222-3333-444455556666'
  * sessions (`claude agents --json`), `--bg` starting or waking one, `stop`
  * ending one; sends, prompts, registered tools and commands are kept.
  */
-function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string } = {}) {
+function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string; env?: Record<string, string> } = {}) {
   const store = options.store ?? new Map<string, unknown>()
   if (!store.has('executor-mode')) store.set('executor-mode', 'session')
-  engine(on, files, root, [], store)
+  engine(on, files, root, [], store, [], [], [], [], options.env)
   const listed: Record<string, unknown>[] = options.listed ?? []
   const runs: { argv: readonly string[]; cwd?: string }[] = []
   const sends: { to: string; text: string }[] = []
@@ -1554,6 +1555,46 @@ test('start_executor starts a background session in the task\'s repo, keeps it o
   const pane = await $.ui.mount(PANE)
   expect((await pane.findAll({ type: 'Text', text: /^session / })).map(one => one.text)).toEqual(['session 1a2b3c4d · waiting in its session'])
   await pane.unmount()
+})
+
+test('DISPATCH_FOLDER names the manager folder: dispatch.json is neither read nor written, the old folder gets nothing, executors get the same plugin dir and the variable', async ($, on) => {
+  const files = sessionFiles()
+  for (const [path, text] of [...files]) if (path.startsWith('C:\\Mgr\\')) files.set(path.replace('C:\\Mgr\\', 'C:\\New\\'), text)
+  files.delete('C:\\Mgr\\tasks\\CA-graphmail\\brief.md')
+  const dispatchJson = files.get('C:\\Home\\.claude\\dispatch.json')
+  const { runs } = sessionEngine(on, 'C:\\New', files, { env: { DISPATCH_FOLDER: 'C:\\New\\' } })
+  await $.session.start({ cwd: 'C:\\New', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // The new folder is the manager; the old one (dispatch.json's folder) is not touched.
+  expect(files.get('C:\\New\\.dispatch\\manager.md')).toContain('mcp__dispatch__start_executor')
+  expect([...files.keys()].filter(path => path.startsWith('C:\\Mgr\\.dispatch') || path === 'C:\\Mgr\\CLAUDE.md' || path === 'C:\\Mgr\\refs.md')).toEqual([])
+  const settings = JSON.parse(files.get('C:\\New\\.dispatch\\executor-settings.json') ?? '{}') as { env: Record<string, string> }
+  expect(settings.env).toEqual({ CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1', DISPATCH_FOLDER: 'C:\\New' })
+  // Settings go to the folder's own config.json.
+  await $.command.run({ command: 'dispatch', args: 'taskroot D:\\Tasks', ...RUN })
+  expect(files.get('C:\\Home\\.claude\\dispatch.json')).toBe(dispatchJson)
+  expect(JSON.parse(files.get('C:\\New\\.dispatch\\config.json') ?? '{}')).toEqual({ taskRoot: 'D:\\Tasks' })
+
+  // The executor starts with this copy of the mod.
+  await $.tool.call({ tool: 'mcp__dispatch__start_executor', task: 'CA-graphmail', message: '[#5] go' } as never)
+  const bg = runs.find(run => run.argv.includes('--bg'))?.argv ?? []
+  const at = bg.indexOf('--plugin-dir')
+  expect(at).toBeGreaterThan(0)
+  expect(bg[at + 1]).toContain('claude-code-dispatch-standalone')
+  expect(bg[at + 1]).not.toContain('/')
+  expect(files.get('C:\\Home\\.claude\\dispatch.json')).toBe(dispatchJson)
+})
+
+test('without DISPATCH_FOLDER, executors get no --plugin-dir and their settings no DISPATCH_FOLDER', async ($, on) => {
+  const files = sessionFiles()
+  const { runs } = sessionEngine(on, 'C:\\Mgr', files)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.tool.call({ tool: 'mcp__dispatch__start_executor', task: 'CA-graphmail', message: '[#5] go' } as never)
+  expect(runs.find(run => run.argv.includes('--bg'))?.argv).not.toContain('--plugin-dir')
+  expect(files.get('C:\\Mgr\\.dispatch\\executor-settings.json')).not.toContain('DISPATCH_FOLDER')
+  expect(files.has('C:\\Mgr\\.dispatch\\config.json')).toBe(false)
 })
 
 test('start_executor in a folder Claude does not trust yet says so and how to ask; open_trust_window opens Claude there for its own trust question', async ($, on) => {
