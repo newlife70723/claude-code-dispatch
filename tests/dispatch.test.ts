@@ -3347,6 +3347,17 @@ test('secretary: request_secretary checks the capability and the commands; off, 
   expect(await call({ task: 'CA-graphmail', ref: '#5', what: 'x', commands: ['az group delete -n x'], capability: 'az-upload' })).toContain('do not fit Azure upload')
   expect(asked).toEqual([])
 
+  // A tool command fits by its full name (either connector) or its short name, alone or with JSON arguments; another tool does not.
+  const edit = (command: string): Promise<string> => call({ task: 'T', ref: '#1', what: 'Edit the issue', commands: [command], capability: 'jira-edit' })
+  expect(await edit('mcp__claude_ai_Atlassian_Rovo__editJiraIssue {"issueIdOrKey":"ABC-1","fields":{"description":"file:C:\\\\tmp\\\\body.json"}}')).toContain('Waiting for the person')
+  expect(await edit('mcp__claude_ai_Atlassian_Rovo_2__transitionJiraIssue({"issueIdOrKey":"ABC-1"})')).toContain('Waiting for the person')
+  expect(await edit('mcp__claude_ai_Atlassian_Rovo__editJiraIssue')).toContain('Waiting for the person')
+  expect(await edit('editJiraIssue {"issueIdOrKey":"ABC-1"}')).toContain('Waiting for the person')
+  expect(await edit('mcp__claude_ai_Atlassian_Rovo__getJiraIssue {"issueIdOrKey":"ABC-1"}')).toContain('do not fit Jira edit')
+  expect(await edit('mcp__claude_ai_Atlassian_Rovo__editJiraIssueAndMore {}')).toContain('do not fit Jira edit')
+  expect(await edit('mcp__other__editJiraIssue {}')).toContain('do not fit Jira edit')
+  expect(asked).toEqual([])
+
   // Off: it waits for the person in the secretary tab.
   const waiting = await call({ task: 'CA-graphmail', ref: '#5', what: 'Upload the build', commands: ['az storage blob upload -f dist\\app.zip -c builds'], capability: 'az-upload' })
   expect(waiting).toContain('Waiting for the person in the secretary tab: Needs: Azure upload')

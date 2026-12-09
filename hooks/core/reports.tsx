@@ -74,7 +74,7 @@ const SESSION_TOOLS = [
         task: { type: 'string', description: 'The task the request is for (its id), or "-".' },
         ref: { type: 'string', description: 'The reference number it answers, "#<n>".' },
         what: { type: 'string', description: 'What to do and why, in a sentence, for the person.' },
-        commands: { type: 'array', items: { type: 'string' }, description: 'The exact commands, one each (a Bash command, a tool name with its arguments, or for a delete the full paths under E:\\).' },
+        commands: { type: 'array', items: { type: 'string' }, description: 'The exact commands, one each: a Bash command; a tool call as its full name, a space, then its arguments as JSON (e.g. mcp__claude_ai_Atlassian_Rovo__editJiraIssue {"cloudId":"…","issueIdOrKey":"ABC-1","fields":{…}}), where a long body (such as ADF) may be given as the string "file:<full path>" of a file the secretary reads and passes in; or for a delete the full paths under E:\\.' },
         capability: { type: 'string', description: 'The catalog id it needs: jira-read, jira-comment, jira-edit, jira-create, jira-worklog, confluence-edit, mail-draft, mail-send, az-read, az-upload, az-any, delete-e, pkg-install, or one the person added.' },
       },
       required: ['what', 'commands', 'capability'],
