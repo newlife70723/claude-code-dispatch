@@ -35,8 +35,6 @@ const EXECUTOR_SETTINGS = {
   permissions: {
     allow: [
       'Read',
-      'Edit',
-      'Write',
       'Glob',
       'Grep',
       'Bash(git status:*)',
@@ -52,6 +50,9 @@ const EXECUTOR_SETTINGS = {
     ask: ['Bash(git commit:*)', 'Bash(git push:*)'],
   },
 }
+
+/** The shared allow list as the mod first wrote it, with Edit and Write. */
+const OLD_DEFAULT_ALLOW = ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash(git status:*)', 'Bash(git diff:*)', 'Bash(git log:*)', 'Bash(git show:*)', 'Bash(git branch:*)', 'Bash(claude plugin test:*)', 'Bash(claude plugin validate:*)', 'Bash(npx tsc:*)', 'Bash(npm test:*)']
 
 /** Writes the executor's rules (where they changed) and its settings (where there are none yet). */
 export async function keepExecutorFiles($: EngineInterface, folder: string): Promise<void> {
@@ -76,6 +77,9 @@ export async function keepExecutorFiles($: EngineInterface, folder: string): Pro
   const pinned = await envFolder($)
   if (pinned !== undefined) env[FOLDER_ENV] = pinned
   else delete env[FOLDER_ENV]
+  // Edit and Write left the shared list: each task's preset grants them (only while the list is still the mod's old default).
+  const permissions = settings.permissions as { allow?: unknown } | undefined
+  if (Array.isArray(permissions?.allow) && JSON.stringify(permissions.allow) === JSON.stringify(OLD_DEFAULT_ALLOW)) permissions.allow = permissions.allow.filter(rule => rule !== 'Edit' && rule !== 'Write')
   const next = { ...settings, env }
   if (Object.keys(env).length === 0) delete (next as Record<string, unknown>).env
   const text = `${JSON.stringify(next, null, 2)}\n`

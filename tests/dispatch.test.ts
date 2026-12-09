@@ -1973,7 +1973,9 @@ test('session mode (the default): the manager starts and messages executors thro
   expect(executor).toContain('## You run as a Claude session of your own')
   const settings = JSON.parse(files.get('C:\\Mgr\\.dispatch\\executor-settings.json') ?? '{}') as { permissions: { allow: string[]; ask: string[] } }
   expect(settings.permissions.ask).toEqual(['Bash(git commit:*)', 'Bash(git push:*)'])
-  expect(settings.permissions.allow).toContain('Edit')
+  // Edit and Write are granted per task by its preset, not in the shared list.
+  expect(settings.permissions.allow).not.toContain('Edit')
+  expect(settings.permissions.allow).toContain('Read')
   // The repos' CLAUDE.md through --add-dir: one env key, on by default.
   expect((settings as unknown as { env: Record<string, string> }).env).toEqual({ CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' })
   // The person's own changes to the settings are kept; only that key follows /dispatch repomd.
@@ -1999,7 +2001,8 @@ test('start_executor starts a background session in the task\'s repo, keeps it o
   const call = async (tool: string, input: Record<string, unknown>): Promise<string> => String((await $.tool.call({ tool: `mcp__dispatch__${tool}`, ...input } as never)).result ?? '')
 
   const started = await call('start_executor', { task: 'ca-graphmail', message: '[#5] Rotate on Friday.' })
-  expect(started).toContain('Started dispatch-CA-graphmail (session 1a2b3c4d-1111-2222-3333-444455556666, in E:\\wt\\CA-be)')
+  // In a repo the preset is written only where git ignores the file (here git answers nothing: not written).
+  expect(started).toContain('Started dispatch-CA-graphmail (session 1a2b3c4d-1111-2222-3333-444455556666, in E:\\wt\\CA-be; permissions: code not written (E:\\wt\\CA-be\\.claude\\settings.local.json is not ignored by git in that repo))')
   expect(started).toContain('"[#6] "')
   const bg = runs.find(run => run.argv.includes('--bg'))
   expect(bg?.cwd).toBe('E:\\wt\\CA-be')
@@ -2450,6 +2453,44 @@ test('start_executor in a folder Claude does not trust yet says so and how to as
   files.set('C:\\Mgr\\tasks\\IUW-2011-secrets\\brief.md', '# IUW\n\n- Branch: main\n')
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
   expect(await call('start_executor', { task: 'IUW-2011-secrets', message: '[#7] go' })).toContain('names no "Repo / worktree:" path')
+})
+
+test('permission presets: code (default) lets the executor edit its repos, read-only only its task folder; the NEVER list is denied in both; the person\'s own rules and keys in settings.local.json are kept; written again on a wake', async ($, on) => {
+  const files = sessionFiles()
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\Tasks' }))
+  files.delete('C:\\Mgr\\tasks\\CA-graphmail\\brief.md')
+  files.set('E:\\Tasks\\CA-graphmail\\brief.md', '# CA-graphmail\n\n- Repo / worktree: E:\\wt\\CA-be\n- Branch: main\n')
+  files.set('E:\\Tasks\\CA-graphmail\\progress.md', PROGRESS)
+  const localPath = 'E:\\Tasks\\CA-graphmail\\.claude\\settings.local.json'
+  files.set(localPath, JSON.stringify({ model: 'opus', permissions: { allow: ['Bash(my-tool:*)'], deny: ['Bash(shutdown:*)'] } }))
+  const listed: Record<string, unknown>[] = []
+  sessionEngine(on, 'C:\\Mgr', files, { listed })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const call = async (tool: string, input: Record<string, unknown>): Promise<string> => String((await $.tool.call({ tool: `mcp__dispatch__${tool}`, ...input } as never)).result ?? '')
+  const local = (): { model?: string; permissions: { allow: string[]; deny: string[] } } => JSON.parse(files.get(localPath) ?? '{}')
+
+  // code (no Permissions line): edits in the task folder and the repo, tests and builds; the NEVER list denied.
+  expect(await call('start_executor', { task: 'CA-graphmail', message: '[#5] go' })).toContain('permissions: code')
+  let settings = local()
+  expect(settings.model).toBe('opus')
+  expect(settings.permissions.allow).toEqual(expect.arrayContaining(['Bash(my-tool:*)', 'Edit(//e/Tasks/CA-graphmail/**)', 'Edit(//e/wt/CA-be/**)', 'Write(//e/wt/CA-be/**)', 'Bash(npm test:*)', 'Bash(git -C * log:*)']))
+  expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Bash(shutdown:*)', 'Bash(git push:*)', 'Bash(git commit:*)', 'Bash(rm:*)', 'Bash(az:*)', 'Bash(curl:*)', 'Bash(npm install:*)', 'mcp__claude_ai_Atlassian_Rovo__editJiraIssue', 'mcp__claude_ai_Gmail__send_message']))
+  expect(settings.permissions.allow).not.toContain('Bash(npm install:*)')
+  expect(JSON.parse(files.get('E:\\Tasks\\CA-graphmail\\.dispatch-permissions.json') ?? '{}').preset).toBe('code')
+
+  // read-only, on a wake: the repo's edits leave allow and are denied; the person's rules stay, nothing doubled.
+  files.set('E:\\Tasks\\CA-graphmail\\brief.md', `${files.get('E:\\Tasks\\CA-graphmail\\brief.md') ?? ''}- Permissions: read-only\n`)
+  for (const one of listed) delete one.pid
+  listed.length = 0
+  await call('send_executor', { task: 'CA-graphmail', message: '[#6] look only' })
+  settings = local()
+  expect(settings.permissions.allow).not.toContain('Edit(//e/wt/CA-be/**)')
+  expect(settings.permissions.allow).not.toContain('Bash(npm test:*)')
+  expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Edit(//e/wt/CA-be/**)', 'Write(//e/wt/CA-be/**)', 'Bash(git push:*)']))
+  expect(settings.permissions.allow).toEqual(expect.arrayContaining(['Bash(my-tool:*)', 'Edit(//e/Tasks/CA-graphmail/**)']))
+  expect(settings.permissions.deny.filter(rule => rule === 'Bash(git push:*)')).toHaveLength(1)
+  expect(settings.permissions.deny).toContain('Bash(shutdown:*)')
 })
 
 test('task root: a new task gets <root>\\<id>; its executor session starts there with the repo by --add-dir, a CLAUDE.md of its own, hand-off settings from the repo, the person\'s rules copied to the root; trust is asked for the root', async ($, on) => {

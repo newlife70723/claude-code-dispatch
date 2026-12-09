@@ -1,4 +1,5 @@
 import type { EngineInterface } from 'claude-code'
+import { writePreset } from './permissions'
 import type { ExecutorMode, Listed } from './types'
 import { dirOf, isInManager } from './board'
 import { envFolder, readText } from './config'
@@ -276,6 +277,8 @@ export async function startExecutor($: EngineInterface, id: string, message: str
   const { cwd, addDirs } = place
   const name = sessionNameOf(id)
   if (liveOf(await listSessions($), id) !== undefined) return `${name} is already running: send it the message with ${TOOL_PREFIX}send_executor.`
+  // The brief's permission preset, into the executor's working folder (every start and wake).
+  const permissions = await writePreset($, place, dirOf(id), place.isTaskDir ? addDirs : [cwd, ...addDirs], await briefOf($, id)).catch((error: unknown) => `permissions not written: ${String(error)}`)
   if (place.isTaskDir) {
     const isRepoMdOn = (await $.store.get(REPO_MD_CHOICE).catch(() => undefined)) !== 'off'
     await $.fs.write(join(cwd, 'CLAUDE.md'), taskClaudeMdOf(id, addDirs, isRepoMdOn)).catch(() => undefined)
@@ -313,7 +316,7 @@ export async function startExecutor($: EngineInterface, id: string, message: str
   const sent = await $.session.send({ to: name, text: firstMessageOf(message, taskFolderOf(id)) }).catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
 
   return sent.isDelivered
-    ? `Started ${name} (session ${sessionId}, in ${cwd}${addDirs.length > 0 ? `, with ${addDirs.join(', ')}` : ''}) and gave it the message. Its report comes back here as "[dispatch] Report from ${id}". The brief's Session line keeps the session.`
+    ? `Started ${name} (session ${sessionId}, in ${cwd}${addDirs.length > 0 ? `, with ${addDirs.join(', ')}` : ''}; ${permissions}) and gave it the message. Its report comes back here as "[dispatch] Report from ${id}". The brief's Session line keeps the session.`
     : `Started ${name} (session ${sessionId}, in ${cwd}), but the message was not delivered: ${sent.reason}`
 }
 
@@ -324,7 +327,9 @@ export async function sendExecutor($: EngineInterface, id: string, message: stri
   if (liveOf(await listSessions($), id) === undefined) {
     const kept = sessionOf(await briefOf($, id))
     if (kept === undefined) return `${id} has no executor session yet: start one with ${TOOL_PREFIX}start_executor.`
-    const cwd = (await placeOf($, id))?.cwd ?? here.folder
+    const place = await placeOf($, id)
+    const cwd = place?.cwd ?? here.folder
+    if (place !== undefined) await writePreset($, place, dirOf(id), place.isTaskDir ? place.addDirs : [place.cwd, ...place.addDirs], await briefOf($, id)).catch(() => undefined)
     // Its full first id and no other flag: the same session, with its saved options (a short id or any flag starts a copy).
     const ran = await claude($, ['--bg', '--resume', kept.resume], cwd, 60_000)
     if (ran !== undefined && /not trusted/i.test(ran.out)) return untrustedText(id, trustDirOf(cwd ?? ''))
