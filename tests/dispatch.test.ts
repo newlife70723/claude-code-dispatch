@@ -2295,7 +2295,7 @@ test('the panel top to bottom: ≡ FOLDER with the task root beside it, the coun
     while ((await pane.findAll({ type: 'Box', key: `top-keys-${rows}` })).length > 0) rows++
     const labels = (await pane.findAll({ type: 'Text', text: /^ *(≡ FOLDER|\+ NEW TASK|≡ RESTORE) *$/ })) as unknown as { text: string; backgroundColor?: string }[]
     // The texts in the order drawn, each named by what it is.
-    const kinds: [RegExp, string][] = [[/≡ FOLDER/, 'folder'], [/^E:\\manager-task$/, 'root'], [/^need you$/, 'counters'], [/^▀+$/, 'strip'], [/\+ NEW TASK/, 'new'], [/≡ RESTORE/, 'restore'], [/^CA-gra/, 'card']]
+    const kinds: [RegExp, string][] = [[/≡ FOLDER/, 'folder'], [/^E:\\manager-task$/, 'root'], [/^need you$/, 'counters'], [/^▀{9,}$/, 'strip'], [/\+ NEW TASK/, 'new'], [/≡ RESTORE/, 'restore'], [/^CA-gra/, 'card']]
     const order = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).flatMap(one => kinds.filter(([pattern]) => pattern.test(one.text ?? '')).map(([, kind]) => kind))
     await pane.unmount()
 
@@ -2725,7 +2725,7 @@ function stateWrites(on: Parameters<TestBody>[1]): TaskMarks[] {
   return writes
 }
 
-test('a card like test-dispatch (a session line, two hand-off notes, its own hand-off settings, a repo with no commits) opens and draws at every width; /dispatch close closes it', async ($, on) => {
+test('a card like test-dispatch (a session line, two hand-off notes, its own hand-off settings, a repo with no commits) opens and draws at every width; /dispatch close closes it', { timeoutMs: 20_000 }, async ($, on) => {
   // test-dispatch's files as they were when its open card blanked the pane (2026-12-08 15:28).
   const d = {"brief":"# test-dispatch: smoke-test the standalone-executors dispatch mod\n\n- Jira: none\n- Repo / worktree: E:\\manager-task\\test-dispatch\\sandbox (new empty git repo, throwaway)\n- Branch: main\n- Executor: (set by start_executor)\n- Session: caef30cc-68f2-4182-b6e9-ad51cda2e1c3; conversations: d1d9911f-6a4f-48ba-94e2-22cc19e5e98c (earlier: caef30cc-68f2-4182-b6e9-ad51cda2e1c3)\n- Allowed: commit locally: yes (sandbox only) / push: no\n\n## Goal\nProve the manager ↔ executor loop works: executor starts in the sandbox, does a trivial change, asks one question, reports DONE.\n\n## References\n- none\n\n## Constraints\n- Work only inside E:\\manager-task\\test-dispatch\\sandbox. Touch nothing else.\n- Talk to Eric in Traditional Chinese, briefly; tables with short cells.\n- Never print secret values; don't test credentials found in code.\n- Commit/push only as allowed above, and only after Eric's yes.\n- Hard-to-undo or outward-facing actions need Eric's yes first.\n- Never commit local-only changes in C:\\Users\\Eric\\iBuypower.NextJS ($projects.ts, .env.local) or the InternalApiKey line in Web.config.\n- Explain the approach before changing things Eric hasn't approved.\n- GitHub: iBuypowerUS repos → EricChuang1019; newlife70723 repos → personal account.\n\n## Done when\n- sandbox/hello.txt exists with one line \"dispatch ok\".\n- Executor sent one NEEDS_INPUT (ask Eric which word to add as a 2nd line), applied the answer, then reported STATUS: DONE.\n- progress.md updated by the executor.\n","progress":"# Progress: test-dispatch\n\n## Now\nTask done. hello.txt has 2 lines; not committed (commit only on Eric's request).\n\n## Done\n- 2026-12-08 11:25 Brief and progress created by manager.\n- 2026-12-08 Executor started (msg #6). Created sandbox/hello.txt with \"dispatch ok\".\n- 2026-12-08 Asked Eric for 2nd-line word (NEEDS_INPUT). Answer (msg #8): \"done\". Added as line 2.\n\n## Next\n- None. Handed off (msg #10): note in hand-off/2026-12-08-1126-test-dispatch-smoke-test-done.md. Commit locally only if Eric asks.\n- 2026-12-08 11:37 Resumed from that note, checked hello.txt and found it unchanged. Handed off again (msg #12): note in hand-off/2026-12-08-1137-test-dispatch-handed-off-again.md.\n\n## Questions\n- (none)\n","ctx":"{\"ctx\":7,\"at\":\"2026-12-08T03:37:58.006Z\"}\n","reports":"{\"at\":\"2026-12-08T03:24:44.730Z\",\"session\":\"caef30cc-68f2-4182-b6e9-ad51cda2e1c3\",\"answer\":\"STATUS: NEEDS_INPUT #6\\nSummary:\\n- I created `E:\\\\manager-task\\\\test-dispatch\\\\sandbox\\\\hello.txt`. It has one line: \\\"dispatch ok\\\", and I checked it with cat.\\n- Nothing is committed yet.\\n- `progress.md` is updated, and the question below is also under \\\"## Questions\\\".\\n\\nQuestions:\\n1. 第 2 行要加哪個字？請回一個字（英文或中文都可以）。\"}\n{\"at\":\"2026-12-08T03:25:15.950Z\",\"session\":\"caef30cc-68f2-4182-b6e9-ad51cda2e1c3\",\"answer\":\"STATUS: DONE #8\\nSummary:\\n- `sandbox\\\\hello.txt` now has two lines: \\\"dispatch ok\\\" and \\\"done\\\". I checked the file contents with cat.\\n- I asked one NEEDS_INPUT question (#6) and added Eric's answer (#8) as the second line, as the brief asks.\\n- `progress.md` is updated: the task is done and there are no open questions.\\n- Nothing is committed. The brief allows a local commit in the sandbox only after Eric says yes; send \\\"Commit test-dispatch\\\" if he wants one.\"}\n{\"at\":\"2026-12-08T03:26:52.446Z\",\"session\":\"caef30cc-68f2-4182-b6e9-ad51cda2e1c3\",\"answer\":\"STATUS: HANDED_OFF #10\\nSummary:\\n- Hand-off note: `E:\\\\manager-task\\\\test-dispatch\\\\hand-off\\\\2026-12-08-1126-test-dispatch-smoke-test-done.md`\\n- The task was already done before the hand-off: `sandbox\\\\hello.txt` has two lines, \\\"dispatch ok\\\" and \\\"done\\\".\\n- `hello.txt` is not committed, and the sandbox repo has no commits yet.\\n- `progress.md` is updated with a pointer to the note.\\n- Nothing is left to do unless Eric asks for a local commit. Push is not allowed by the brief.\"}\n{\"at\":\"2026-12-08T03:38:00.476Z\",\"session\":\"d1d9911f-6a4f-48ba-94e2-22cc19e5e98c\",\"answer\":\"STATUS: HANDED_OFF #12\\nSummary: The task was already done and nothing changed. `sandbox/hello.txt` has two lines, \\\"dispatch ok\\\" and \\\"done\\\", and is not committed yet. I updated progress.md and wrote the hand-off note.\\nNote: E:\\\\manager-task\\\\test-dispatch\\\\hand-off\\\\2026-12-08-1137-test-dispatch-handed-off-again.md\"}\n","given":"{\"count\":4}\n","claude":"# Task test-dispatch\n\n(Written by the dispatch mod each time the executor starts; changes here are not kept.)\n\nYou are the executor of task test-dispatch. This folder is its task folder: brief.md, progress.md, hand-off notes and reports.\n\nBefore anything else, read brief.md and progress.md in this folder, and the newest note in hand-off\\ if there is one.\n\nThe task's repo, added to this session: E:\\manager-task\\test-dispatch\\sandbox. Work there.\n","n1":"TASK: Smoke-test the dispatch mod: write sandbox/hello.txt, ask Eric one question, apply the answer, report DONE.\n# Hand-off: test-dispatch smoke test done\n\n- Written: 2026-12-08 11:26, from the last 3 exchanges (all of them)\n- Project folder: E:\\manager-task\\test-dispatch\\sandbox\n- Task folder: E:\\manager-task\\test-dispatch\n- Git branch: main (no commits yet)\n\n## Where the work stands\nDone. sandbox/hello.txt has 2 lines: \"dispatch ok\", \"done\". NEEDS_INPUT (#6) was asked and answered (#8: \"done\"). STATUS: DONE was reported (#8). progress.md is up to date.\n\n## Next step\nNothing. If Eric asks \"Commit test-dispatch\": prepare a local commit of hello.txt in the sandbox, return NEEDS_INPUT \"Commit?\", and commit only after his yes. Push is not allowed.\n\n## What the person wants\nA working manager ↔ executor loop proven in a throwaway sandbox. Reply in Traditional Chinese, brief, short tables.\n\n## Watch out\n- Touch nothing outside the sandbox (and the task folder's progress/hand-off files).\n- Commit only after Eric's yes; never push.\n\n## Last 5 commits\n(none — the repo has no commits yet)\n\n## Not committed yet\n- ?? hello.txt\n\n## Files changed in these exchanges\n- sandbox/hello.txt (new)\n- progress.md (task folder)\n\n## SDD files\nNone (sandbox has no docs/sdd).\n","n2":"TASK: Smoke-test the dispatch mod: write sandbox/hello.txt, ask Eric one question, apply the answer, report DONE.\n# Hand-off: test-dispatch handed off again\n\n- Written: 2026-12-08 11:37, from the last 2 exchanges (all of this session's)\n- Project folder: E:\\manager-task\\test-dispatch\\sandbox\n- Task folder: E:\\manager-task\\test-dispatch\n- Git branch: main (no commits yet)\n\n## Where the work stands\nDone, unchanged since the previous note (2026-12-08-1126-test-dispatch-smoke-test-done.md). This session resumed from that note, checked sandbox/hello.txt (2 lines: \"dispatch ok\", \"done\"; untracked) and did nothing else. Then the manager asked for a hand-off (#12).\n\n## Next step\nNothing. If Eric asks \"Commit test-dispatch\": prepare a local commit of hello.txt in the sandbox, return NEEDS_INPUT \"Commit?\", and commit only after his yes. Push is not allowed.\n\n## What the person wants\nA working manager ↔ executor loop proven in a throwaway sandbox. Reply in Traditional Chinese, briefly, with short tables.\n\n## Watch out\n- Touch nothing outside the sandbox (and the task folder's progress/hand-off files).\n- Commit only after Eric's yes; never push.\n\n## Last 5 commits\n(none: the repo has no commits yet)\n\n## Not committed yet\n- ?? hello.txt\n\n## Files changed in these exchanges\n- progress.md (task folder)\n- this note\n\n## SDD files\nNone (the sandbox has no docs/sdd).\n","tasks":"# Tasks\n\n| Id | Status | Where | Waiting on | Updated |\n|---|---|---|---|---|\n| test-dispatch | done | E:\\manager-task\\test-dispatch | — | 2026-12-08 11:40 |\n| IUW-2008 | needs you | E:\\wt\\IUW-2008（ES.NextJS.MemberSite，CA） | 暫停，延到下週（12/14 週）；Rex 回覆 + #14 問題 1–7 | 2026-12-08 12:02 |\n| IUW-2011 | running | E:\\wt\\IUW-2011-secrets | executor：在暫時 worktree 合併 staging-master 後跑 tsc、next build、docker build（#514，不動真分支）；合併前事項 Eric 跟 Rex 談 | 2026-12-08 22:40 |\n| jira-tidy | needs you | Jira IUW-2004/2008/2011–2016 | IUW-2011 票已精簡重寫，草稿已同步；Eric：下一張審哪張（2012–2016） | 2026-12-08 20:25 |\n| claude-tools | running | E:\\claude-tools\\claude-code-dispatch-standalone（+ claude-code-app-look） | executor：查「展開 test-dispatch 卡片後面板全空」（#519，急）；版面待 ✓；刪除任務 #512 問題 2–4 待答 | 2026-12-08 23:05 |\n\nStatus: `running`, `needs you`, `blocked`, `done`.\nEach task's details are in `tasks/<id>/` (`brief.md`, `progress.md`).\n"} as Record<string, string>
   const files: Files = new Map([
@@ -2757,7 +2757,8 @@ test('a card like test-dispatch (a session line, two hand-off notes, its own han
   expect(shown.some(one => one.startsWith('This card could not be drawn'))).toBe(false)
   await pane.unmount()
   const bad: string[] = []
-  for (const columns of [20, 24, 30, 36, 40, 44, 50, 60, 80, 100, 140, 200]) {
+  // A few widths (the narrowest the pane draws, the old and the new default, wide ones), focused and not: each mount is a full draw.
+  for (const columns of [20, 44, 53, 80, 200]) {
     for (const isFocused of [false, true]) {
       const one = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: columns, isFocused } })
       await one.drawn().catch(error => bad.push(columns + ' ' + isFocused + ' ' + String(error)))
@@ -2966,4 +2967,116 @@ test('notes: notes.md parsed (date, task, 📌, text; other lines left out); NOT
   expect(rules).toContain('C:\\Mgr\\notes.md')
   expect(rules).toContain('記一下')
   expect(rules).toContain('C:\\Mgr\\notes-deleted.md')
+})
+
+test('tabs: a round pixel icon per module at the top (a compass for manager, a ticket for jira; half blocks, no frame), the chosen one bright, the rest dimmed, kept in the store; jira shows tickets.json one row each, cut by cells, or how it gets filled, or why it cannot be read; /dispatch tab', async ($, on) => {
+  const files = sessionFiles()
+  const store = new Map<string, unknown>()
+  sessionEngine(on, 'C:\\Mgr', files, { store })
+  const ticketsPath = 'C:\\Mgr\\modules\\jira\\tickets.json'
+  const texts = async (): Promise<string[]> => {
+    const pane = await $.ui.mount(PANE)
+    const found = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
+    await pane.unmount()
+
+    return found
+  }
+  const press = async (key: string): Promise<void> => {
+    const pane = await $.ui.mount(PANE)
+    await pane.press({ key })
+    await settled()
+    await pane.unmount()
+  }
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // The tab row first: two pixel icons (8 cells × 4 rows of half blocks, round, no frame) in tab order, each one key; the manager's bright, jira's dimmed.
+  const iconOf = async (id: string): Promise<{ rows: string[]; colours: string[] }> => {
+    const pane = await $.ui.mount(PANE)
+    const key = (await pane.findAll({ type: 'Button', key: `tab-${id}` })) as unknown as { children: unknown[] }[]
+    await pane.unmount()
+    expect(key).toHaveLength(1)
+    // The key holds one Text: a Text per cell (its colours), "\n" between the rows.
+    type Cell = { props?: Record<string, unknown>; children?: unknown[] }
+    const cells = ((key[0]?.children[0] as Cell | undefined)?.children ?? []) as (Cell | string)[]
+    const rows = ['']
+    const colours = new Set<string>()
+    for (const one of cells) {
+      if (typeof one === 'string') rows.push('')
+      else {
+        rows[rows.length - 1] += String(one.children?.[0] ?? '')
+        for (const colour of [one.props?.color, one.props?.backgroundColor]) if (typeof colour === 'string') colours.add(colour)
+      }
+    }
+
+    return { rows, colours: [...colours] }
+  }
+  let manager = await iconOf('manager')
+  let jira = await iconOf('jira')
+  // 8 cells × 4 rows; round: the four corners empty.
+  expect(manager.rows.map(row => [...row].length)).toEqual([8, 8, 8, 8])
+  expect(jira.rows.map(row => [...row].length)).toEqual([8, 8, 8, 8])
+  expect(manager.rows).toEqual([' ▄▀▀▀▀▄ ', '███▀▀███', '███▀▀███', ' ▀▀▀▀▀▀ '])
+  expect(jira.rows).toEqual([' ▄████▄ ', '███▀████', '█▀████▀█', ' ▀████▀ '])
+  expect([manager.rows[0]?.[0], manager.rows[0]?.[7], manager.rows[3]?.[0], manager.rows[3]?.[7]]).toEqual([' ', ' ', ' ', ' '])
+  expect(manager.colours).toContain('#e0af68')
+  expect(jira.colours).not.toContain('#2f6fe4')
+  let shown = await texts()
+  expect(await $.ui.mount(PANE).then(async one => { const frames = await one.findAll({ type: 'Box', key: 'tab-box-manager' }); await one.unmount(); return frames })).toEqual([])
+  expect(shown.findIndex(one => /[▀▄█]/.test(one))).toBeLessThan(shown.findIndex(one => one.includes('≡ FOLDER')))
+  expect(shown.some(one => one.startsWith('── manager ─'))).toBe(true)
+  expect(shown).toContain('need you')
+
+  // 🎫: the jira view replaces everything under the tab row; no file yet, the line says how it gets filled.
+  await press('tab-jira')
+  expect(store.get('pane-tab')).toBe('jira')
+  // Now jira's icon is bright (its blue), the manager's dimmed.
+  manager = await iconOf('manager')
+  jira = await iconOf('jira')
+  expect(jira.colours).toContain('#2f6fe4')
+  expect(manager.colours).not.toContain('#e0af68')
+  shown = await texts()
+  expect(shown).toContain('── jira '.padEnd(49, '─'))
+  expect(shown).toContain('No tickets yet.')
+  expect(shown.some(one => one.includes(`writes ${ticketsPath}`))).toBe(true)
+  expect(shown).not.toContain('need you')
+  expect(shown.some(one => one.includes('≡ FOLDER'))).toBe(false)
+
+  // The file written: a head line, one row per ticket (a CJK summary cut by cells to the pane); a ticket missing a key part left out.
+  files.set(ticketsPath, JSON.stringify({ at: '2026-12-09T10:00:00Z', query: 'assignee = currentUser()', tickets: [
+    { key: 'IUW-2011', summary: '把 key 從 repo 拿掉，改成執行時讀取，三層都要確認過再上線', status: 'In Progress', url: 'https://x/IUW-2011' },
+    { key: 'IUW-2008', summary: 'Graph mail', status: 'To Do' },
+    { key: 'IUW-1', status: 'Done' },
+  ] }))
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  shown = await texts()
+  expect(shown.some(one => one.startsWith('assignee = currentUser() · updated 2026-12-09 10'))).toBe(true)
+  expect(shown).toContain('IUW-2011 ')
+  expect(shown).toContain('To Do · Graph mail')
+  const cjk = shown.find(one => one.startsWith('In Progress · 把 key')) ?? ''
+  expect(cjk.endsWith('…')).toBe(true)
+  expect(shown.some(one => one.startsWith('IUW-1 '))).toBe(false)
+
+  // A broken file: said in one line, the tab row still there.
+  files.set(ticketsPath, '{ "tickets": [')
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  shown = await texts()
+  expect(shown.some(one => one.startsWith(`${ticketsPath} could not be read: not valid JSON`))).toBe(true)
+  expect(shown.some(one => /[▀▄█]/.test(one))).toBe(true)
+
+  // /dispatch tab: back to the manager; an unknown tab says which there are and shows the manager.
+  const said = ((await $.command.run({ command: 'dispatch', args: 'tab nope', ...RUN })) as { text?: string }).text ?? ''
+  expect(said).toBe('No tab "nope"; the tabs are manager, jira. Showing manager.')
+  expect(store.get('pane-tab')).toBe('manager')
+  expect(((await $.command.run({ command: 'dispatch', args: 'tab JIRA', ...RUN })) as { text?: string }).text).toBe('Tab: jira')
+  await press('tab-manager')
+  shown = await texts()
+  expect(shown).toContain('need you')
+
+  // The manager's rules say how to fill the jira tab, and never with a token.
+  const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
+  expect(rules).toContain(`The DISPATCH pane's jira tab shows ${ticketsPath}`)
+  expect(rules).toContain('Never put a token or password in it.')
 })

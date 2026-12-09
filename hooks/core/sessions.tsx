@@ -1,0 +1,347 @@
+import type { EngineInterface } from 'claude-code'
+import type { ExecutorMode, Listed } from './types'
+import { dirOf, isInManager } from './board'
+import { envFolder, readText } from './config'
+import { EXECUTOR_RULES_FILE, EXECUTOR_SETTINGS_FILE, MADE_BY_DISPATCH, REPO_MD_CHOICE, SESSION_LINE, SHARED_RULES, TOOL_PREFIX, here } from './constants'
+import { trustDirOf } from './delete'
+import { join, keyOf } from './util'
+
+const EXECUTOR_MODES: readonly ExecutorMode[] = ['session', 'subagent']
+
+export const isExecutorMode = (value: unknown): value is ExecutorMode => typeof value === 'string' && (EXECUTOR_MODES as readonly string[]).includes(value)
+
+/**
+ * How many reports were given already, from the store's count and the task
+ * folder's. A count above the lines reports.jsonl holds is not trusted (the
+ * file was cut or replaced). Of the trusted counts the larger wins; with none
+ * trusted but some kept, the file was replaced: count from the lines it holds,
+ * so nothing old is given again; with none kept at all, nothing was given yet.
+ */
+export function givenCountOf(stored: number | undefined, kept: number | undefined, lines: number): number {
+  const counts = [stored, kept].filter((one): one is number => typeof one === 'number' && Number.isInteger(one) && one >= 0)
+  const trusted = counts.filter(one => one <= lines)
+  if (trusted.length > 0) return Math.max(...trusted)
+
+  return counts.length > 0 ? lines : 0
+}
+
+/** The count in a reports-given.json, or nothing. */
+export function givenFileCountOf(text: string | undefined): number | undefined {
+  if (text === undefined) return undefined
+  try {
+    const count = (JSON.parse(text) as { count?: unknown }).count
+
+    return typeof count === 'number' && Number.isInteger(count) && count >= 0 ? count : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi
+
+/**
+ * How often the list is read while a started or woken session is awaited
+ * (each read takes a fraction of a second). Read again at once, not after a
+ * $.clock wait: a hook's budget counts clock waits, never its $ calls.
+ */
+const LIST_TRIES = 40
+
+/** The name an executor session runs under: what messages are addressed to. */
+export const sessionNameOf = (id: string): string => `dispatch-${id}`
+
+/** The sessions in `claude agents --json`'s output; undefined where it is not that list. */
+export function listedOf(text: string): Listed[] | undefined {
+  try {
+    const value: unknown = JSON.parse(text)
+
+    return Array.isArray(value) ? (value.filter(one => one !== null && typeof one === 'object') as Listed[]) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export async function claude($: EngineInterface, args: readonly string[], cwd?: string, timeoutMs = 30_000): Promise<{ exitCode: number; out: string } | undefined> {
+  const ran = await $.process.run(['claude', ...args], { ...(cwd === undefined ? {} : { cwd }), timeoutMs }).catch(() => undefined)
+
+  return ran === undefined ? undefined : { exitCode: ran.exitCode, out: `${ran.stdout}\n${ran.stderr}` }
+}
+
+/** The sessions running on this machine (and, with `isAll`, the stopped ones); undefined where the list cannot be had. */
+export async function listSessions($: EngineInterface, isAll = false): Promise<Listed[] | undefined> {
+  const ran = await claude($, ['agents', '--json', ...(isAll ? ['--all'] : [])], undefined, 15_000)
+
+  return ran === undefined || ran.exitCode !== 0 ? undefined : listedOf(ran.out.trim())
+}
+
+/** The task's executor session, while it runs. */
+export const liveOf = (listed: readonly Listed[] | undefined, id: string): Listed | undefined =>
+  listed?.find(one => one.pid !== undefined && (one.name ?? '').toLowerCase() === sessionNameOf(id).toLowerCase())
+
+/** Reads the list until `isIt` finds a running session in it (LIST_TRIES reads at most). */
+async function waitListed($: EngineInterface, isIt: (one: Listed) => boolean): Promise<Listed | undefined> {
+  for (let tries = 0; tries < LIST_TRIES; tries++) {
+    const found = (await listSessions($))?.find(one => one.pid !== undefined && isIt(one))
+    if (found !== undefined) return found
+  }
+
+  return undefined
+}
+
+/**
+ * A brief's "- Session:" line: the id the session is woken by (its first
+ * conversation's), then its conversations, the newest first (a hand-off in
+ * place starts a new one). Undefined where the line names none.
+ */
+export function sessionOf(brief: string): { resume: string; conversations: string[] } | undefined {
+  const line = /^\s*[-*]?\s*Session\s*:\s*(.*)$/im.exec(brief)?.[1] ?? ''
+  const ids = [...new Set((line.match(UUID) ?? []).map(id => id.toLowerCase()))]
+  const [resume, ...rest] = ids
+  if (resume === undefined) return undefined
+
+  return { resume, conversations: rest.length > 0 ? rest : [resume] }
+}
+
+/** "- Session: <resume>; conversations: <newest> (earlier: <older>, …)". */
+export function sessionLineOf(resume: string, conversations: readonly string[]): string {
+  const [newest, ...earlier] = conversations.length > 0 ? conversations : [resume]
+
+  return `${SESSION_LINE}${resume}; conversations: ${newest ?? resume}${earlier.length > 0 ? ` (earlier: ${earlier.join(', ')})` : ''}`
+}
+
+/** The brief with its "- Session:" line set: in place, else under the Executor line, else under Branch, else at the end of its list. */
+export function withSessionLine(brief: string, line: string): string {
+  const lines = brief.split('\n')
+  const at = lines.findIndex(one => /^\s*[-*]?\s*Session\s*:/i.test(one))
+  if (at >= 0) {
+    lines[at] = line
+
+    return lines.join('\n')
+  }
+  const under = ['Executor', 'Branch', 'Repo'].map(word => lines.findIndex(one => new RegExp(`^\\s*[-*]?\\s*${word}\\b[^:]*:`, 'i').test(one))).find(found => found >= 0)
+  if (under !== undefined) {
+    lines.splice(under + 1, 0, line)
+
+    return lines.join('\n')
+  }
+
+  return `${brief.replace(/\n*$/, '')}\n${line}\n`
+}
+
+export const taskFolderOf = (id: string): string => dirOf(id)
+
+async function briefOf($: EngineInterface, id: string): Promise<string> {
+  return (await readText($, join(taskFolderOf(id), 'brief.md'))) ?? ''
+}
+
+/** Puts `conversation` first on the task's Session line (and `resume` as the id to wake it by, where given). */
+export async function keepConversation($: EngineInterface, id: string, conversation: string, resume?: string): Promise<void> {
+  const brief = await briefOf($, id)
+  if (brief === '') return
+  const kept = sessionOf(brief)
+  const newest = conversation.toLowerCase()
+  if (resume === undefined && kept?.conversations[0] === newest) return
+  const conversations = [newest, ...(kept?.conversations ?? []).filter(one => one !== newest)]
+  await $.fs.write(join(taskFolderOf(id), 'brief.md'), withSessionLine(brief, sessionLineOf((resume ?? kept?.resume ?? newest).toLowerCase(), conversations)))
+}
+
+/** What the tools answer where the folder Claude must run in is not trusted. */
+const untrustedText = (id: string, cwd: string): string =>
+  `Not started: Claude does not trust ${cwd} yet, and a background session cannot ask. Ask the person whether to trust it; on their yes call ${TOOL_PREFIX}open_trust_window with task "${id}": a window opens there with Claude's own trust question. Tell them to accept it and then type /exit there, and try again once they say it is done.`
+
+/**
+ * Every full path on a brief's "Repo / worktree:" line (`E:\wt\a, E:\wt\b`),
+ * the words around them left out; none for a placeholder or "none".
+ */
+export function reposOf(brief: string): string[] {
+  const line = /^\s*[-*]?\s*Repo(?:\s*\/\s*worktree)?\s*:\s*(.+)$/im.exec(brief)
+  if (line === null) return []
+  const value = (line[1] ?? '').replace(/`/g, '')
+
+  return [...value.matchAll(/(?:[A-Za-z]:[\\/]|\/)[^\s()<>,;`]*/g)].map(one => one[0].replace(/[.\\/]+$/, '')).filter(one => one !== '')
+}
+
+/**
+ * Where a task's executor session runs, and the repos it is given with
+ * --add-dir. A task folder outside the manager folder (under the task root):
+ * the session starts there, the brief's repos added. An older task folder,
+ * inside the manager folder (a session there would read the manager's
+ * CLAUDE.md): the session starts in the first repo, as before.
+ */
+export async function placeOf($: EngineInterface, id: string): Promise<{ cwd: string; addDirs: string[]; isTaskDir: boolean } | undefined> {
+  const dir = dirOf(id)
+  const repos = reposOf(await briefOf($, id))
+  if (!isInManager(dir)) return { cwd: dir, addDirs: repos, isTaskDir: true }
+  const [first, ...rest] = repos
+
+  return first === undefined ? undefined : { cwd: first, addDirs: rest, isTaskDir: false }
+}
+
+/** Each repo as `--add-dir <repo>`, one flag each: the option takes several values, so a value after it must never be the prompt. */
+export const addDirArgs = (dirs: readonly string[]): string[] => dirs.flatMap(dir => ['--add-dir', dir])
+
+/** A task folder's CLAUDE.md: the task, and what to read first. Loaded at every start and after every /clear. */
+export function taskClaudeMdOf(id: string, repos: readonly string[], isRepoMdOn: boolean): string {
+  return [
+    `# Task ${id}`,
+    '',
+    '(Written by the dispatch mod each time the executor starts; changes here are not kept.)',
+    '',
+    `You are the executor of task ${id}. This folder is its task folder: brief.md, progress.md, hand-off notes and reports.`,
+    '',
+    'Before anything else, read brief.md and progress.md in this folder, and the newest note in hand-off\\ if there is one.',
+    ...(repos.length > 0 ? ['', `The task's repo${repos.length > 1 ? 's' : ''}, added to this session: ${repos.join(', ')}. Work there.`] : []),
+    ...(repos.length > 0 && !isRepoMdOn ? [`Read the CLAUDE.md of ${repos.length > 1 ? 'each repo' : 'the repo'} too, where there is one.`] : []),
+    '',
+  ].join('\n')
+}
+
+/** The task root's CLAUDE.md: a copy of the person's rules (a session in a task folder reads it as its parent's). */
+export const rootClaudeMdOf = (rulesPath: string, rules: string): string =>
+  `<!-- Written by the dispatch mod: a copy of ${rulesPath}. Change that file, not this one. -->\n\n${rules.replace(/\s*$/, '')}\n`
+
+/** Keeps the task root's CLAUDE.md a copy of the person's rules (manager, session mode). */
+export async function keepRootRules($: EngineInterface): Promise<void> {
+  if (!here.isManager || here.mode !== 'session' || here.folder === undefined || here.taskRoot === undefined) return
+  const rulesPath = join(here.folder, SHARED_RULES)
+  const rules = await readText($, rulesPath)
+  if (rules === undefined) return
+  const path = join(here.taskRoot, 'CLAUDE.md')
+  const text = rootClaudeMdOf(rulesPath, rules)
+  if ((await readText($, path)) !== text) await $.fs.write(path, text)
+}
+
+/**
+ * The hand-off settings of a task folder, where it has none yet: those of
+ * its repo (else of the manager folder), with the notes in the task folder's
+ * hand-off folder. The hand-off mod in the executor's session reads them (its
+ * project is the task folder), its auto hand-off too.
+ */
+async function keepTaskHandoffPlace($: EngineInterface, dir: string, repo: string | undefined): Promise<void> {
+  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+  if (home === undefined) return
+  const path = join(home, '.claude', 'hand-off-places.json')
+  let places: Record<string, unknown> = {}
+  try {
+    const parsed: unknown = JSON.parse((await readText($, path)) ?? '{}')
+    if (parsed !== null && typeof parsed === 'object') places = parsed as Record<string, unknown>
+  } catch {
+    return
+  }
+  const entryOf = (folder: string | undefined): unknown => (folder === undefined ? undefined : Object.entries(places).find(([key]) => keyOf(key) === keyOf(folder))?.[1])
+  if (entryOf(dir) !== undefined) return
+  const base = entryOf(repo) ?? entryOf(here.folder)
+  const notes = join(dir, 'hand-off')
+  // Marked as made by the mod: the person has not set this task's own settings yet (hand-off's setup writes them without the mark).
+  places[dir.replace(/[\\/]+$/, '').toLowerCase()] = { ...(base !== null && typeof base === 'object' ? (base as Record<string, unknown>) : {}), folder: notes, madeBy: MADE_BY_DISPATCH }
+  await $.fs.write(path, `${JSON.stringify(places, null, 2)}\n`)
+}
+
+/** With DISPATCH_FOLDER set (a manager run with --plugin-dir), executors load this same copy of the mod; else nothing. */
+async function pluginDirArgs($: EngineInterface): Promise<string[]> {
+  if ((await envFolder($)) === undefined) return []
+  const root: unknown = $.plugin.root
+  if (typeof root !== 'string' || root === '') return []
+
+  return ['--plugin-dir', root.replace(/\//g, '\\')]
+}
+
+/** The modes an executor may be started in; bypassPermissions is never passed on. */
+const EXECUTOR_PERMISSION_MODES = ['auto', 'default', 'acceptEdits', 'plan', 'dontAsk'] as const
+
+const DEFAULT_PERMISSION_MODE = 'auto'
+
+/** The executor's mode, from `permissions.defaultMode` in executor-settings.json; auto where none (or one not allowed) is set. */
+export function permissionModeOf(settingsText: string | undefined): string {
+  try {
+    const mode = (JSON.parse(settingsText ?? '{}') as { permissions?: { defaultMode?: unknown } }).permissions?.defaultMode
+
+    return typeof mode === 'string' && (EXECUTOR_PERMISSION_MODES as readonly string[]).includes(mode) ? mode : DEFAULT_PERMISSION_MODE
+  } catch {
+    return DEFAULT_PERMISSION_MODE
+  }
+}
+
+/** The executor's model as `claude --model` takes it; nothing for inherit (the CLI's own). */
+const modelArgs = (): string[] => (here.model === 'inherit' ? [] : ['--model', here.model])
+
+/** The first message an executor session gets: the manager's, with the task folder. */
+export const firstMessageOf = (message: string, taskFolder: string): string => `${message.trim()}\n\nTask folder: ${taskFolder}`
+
+/** start_executor: a new background session for the task, its Session line kept, the message sent to it. */
+export async function startExecutor($: EngineInterface, id: string, message: string): Promise<string> {
+  if (here.folder === undefined) return 'No manager folder.'
+  if (!(await $.fs.exists(join(dirOf(id), 'brief.md')).catch(() => false))) return `Not started: ${id} has no brief.md in ${dirOf(id)} yet. Write the brief there first.`
+  const place = await placeOf($, id)
+  if (place === undefined) return `Not started: ${id}'s brief.md names no "Repo / worktree:" path, and its folder is inside the manager folder, so the executor runs in the repo. Add it first.`
+  const { cwd, addDirs } = place
+  const name = sessionNameOf(id)
+  if (liveOf(await listSessions($), id) !== undefined) return `${name} is already running: send it the message with ${TOOL_PREFIX}send_executor.`
+  if (place.isTaskDir) {
+    const isRepoMdOn = (await $.store.get(REPO_MD_CHOICE).catch(() => undefined)) !== 'off'
+    await $.fs.write(join(cwd, 'CLAUDE.md'), taskClaudeMdOf(id, addDirs, isRepoMdOn)).catch(() => undefined)
+    if (here.hasHandoff) await keepTaskHandoffPlace($, cwd, addDirs[0]).catch(() => undefined)
+    await keepRootRules($).catch(() => undefined)
+  }
+  const ran = await claude(
+    $,
+    [
+      '--bg',
+      // First, one flag per repo: --add-dir takes several values, and the next flag ends them.
+      ...addDirArgs(addDirs),
+      '--name',
+      name,
+      '--permission-mode',
+      permissionModeOf(await readText($, join(here.folder, ...EXECUTOR_SETTINGS_FILE))),
+      ...(await pluginDirArgs($)),
+      '--settings',
+      join(here.folder, ...EXECUTOR_SETTINGS_FILE),
+      '--append-system-prompt-file',
+      join(here.folder, ...EXECUTOR_RULES_FILE),
+      ...modelArgs(),
+    ],
+    cwd,
+    60_000,
+  )
+  if (ran === undefined) return 'Not started: the claude command could not be run.'
+  if (/not trusted/i.test(ran.out)) return untrustedText(id, trustDirOf(cwd))
+  const short = /backgrounded\s*·\s*([0-9a-f]{8})/i.exec(ran.out)?.[1]
+  if (short === undefined) return `Not started: claude answered "${ran.out.trim().slice(0, 300)}".`
+  const listed = await waitListed($, one => one.id === short)
+  const sessionId = listed?.sessionId?.toLowerCase()
+  if (sessionId === undefined) return `${name} started (${short}) but does not show in the session list yet; try ${TOOL_PREFIX}send_executor in a moment.`
+  await keepConversation($, id, sessionId, sessionId)
+  const sent = await $.session.send({ to: name, text: firstMessageOf(message, taskFolderOf(id)) }).catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
+
+  return sent.isDelivered
+    ? `Started ${name} (session ${sessionId}, in ${cwd}${addDirs.length > 0 ? `, with ${addDirs.join(', ')}` : ''}) and gave it the message. Its report comes back here as "[dispatch] Report from ${id}". The brief's Session line keeps the session.`
+    : `Started ${name} (session ${sessionId}, in ${cwd}), but the message was not delivered: ${sent.reason}`
+}
+
+/** send_executor: the message to the task's executor session, woken from its saved session first where it is not running. */
+export async function sendExecutor($: EngineInterface, id: string, message: string): Promise<string> {
+  const name = sessionNameOf(id)
+  let woke = ''
+  if (liveOf(await listSessions($), id) === undefined) {
+    const kept = sessionOf(await briefOf($, id))
+    if (kept === undefined) return `${id} has no executor session yet: start one with ${TOOL_PREFIX}start_executor.`
+    const cwd = (await placeOf($, id))?.cwd ?? here.folder
+    // Its full first id and no other flag: the same session, with its saved options (a short id or any flag starts a copy).
+    const ran = await claude($, ['--bg', '--resume', kept.resume], cwd, 60_000)
+    if (ran !== undefined && /not trusted/i.test(ran.out)) return untrustedText(id, trustDirOf(cwd ?? ''))
+    if ((await waitListed($, one => (one.name ?? '').toLowerCase() === name.toLowerCase())) === undefined)
+      return `Not delivered: ${name} could not be woken (claude answered "${(ran?.out ?? '').trim().slice(0, 300)}").`
+    woke = ' (woken from its saved session first)'
+  }
+  const sent = await $.session.send({ to: name, text: message }).catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
+
+  return sent.isDelivered ? `Delivered to ${name}${woke}. Its report comes back here as "[dispatch] Report from ${id}".` : `Not delivered to ${name}: ${sent.reason}`
+}
+
+/** stop_executor: ends the task's executor session; its conversation is kept, and send_executor wakes it. */
+export async function stopExecutor($: EngineInterface, id: string): Promise<string> {
+  const live = liveOf(await listSessions($), id)
+  if (live?.id === undefined) return `${sessionNameOf(id)} is not running.`
+  const ran = await claude($, ['stop', live.id])
+
+  return ran?.exitCode === 0 ? `Stopped ${sessionNameOf(id)}; ${TOOL_PREFIX}send_executor wakes it again.` : `Could not stop ${sessionNameOf(id)}: ${(ran?.out ?? '').trim().slice(0, 300)}`
+}

@@ -1,0 +1,271 @@
+import type { Board, ExecutorMode, ExecutorModel, GitState, Listed, Note } from './types'
+
+export const PANE = 'dispatch'
+
+export const TITLE = 'DISPATCH'
+
+/** The dock columns the pane asks for: room for a card row with 🤝, 📸, ✓, ↑ and 🗑 inside the pane's own frame (a width the person dragged wins). */
+export const WIDTH = 53
+
+// The colors of the dashboard mod, so the two read as one set.
+export const GREEN = '#4ec98a'
+
+export const AMBER = '#e0af4f'
+
+export const MUTED = '#8b93a5'
+
+/**
+ * The hand-off key on a task card, first of its keys (🤝 ✓ ↑), where the hand-off mod is
+ * installed and the person said yes to it: the task's executor writes a
+ * hand-off note in its task folder and stops; the next executor goes on from
+ * it. Two cells wide (an emoji): its slot is ' 🤝 ', four cells.
+ */
+export const HANDOFF_GLYPH = '🤝'
+
+/** The $.store key of the person's answer to "Use hand-off from DISPATCH?": 'on' or 'off'; unset, the pane asks. */
+export const HANDOFF_CHOICE = 'handoff'
+
+/** What `/dispatch model` takes: the Agent tool's aliases, or `inherit` (the manager's own model). */
+export const EXECUTOR_MODELS = ['opus', 'sonnet', 'haiku', 'fable', 'inherit'] as const
+
+export const DEFAULT_MODEL: ExecutorModel = 'opus'
+
+// The module's own state: rebuilt on reload from the files.
+export const here = {
+  folder: undefined as string | undefined,
+  /** Where this session started: what "Use this folder" assigns. */
+  root: '',
+  isManager: false,
+  /** The pane shows the choice (not yet assigned, or /dispatch setup). */
+  isChoosing: false,
+  isPicking: false,
+  /** What the pane says under the choice: the folder window failed, and so on. */
+  note: '',
+  /** ≡ RESTORE pressed: the snapshot files listed to choose from (open while isRestoreOpen). */
+  restoreList: [] as string[],
+  isRestoreOpen: false,
+  /** ≡ FOLDER pressed: the folder box (manager folder, task root, each with ✎) is open. */
+  isFolderOpen: false,
+  /** The manager folder comes from DISPATCH_FOLDER for this session: manager ✎ cannot change it. */
+  isPinned: false,
+  board: { tasks: [], repos: {}, lastCtx: {}, executors: {}, agentIds: {}, sessions: {}, dirs: {} } as Board,
+  /** Where new task folders go (dispatch.json's taskRoot), and the roots used before. */
+  taskRoot: undefined as string | undefined,
+  taskRoots: [] as string[],
+  /** How executors run: as Claude sessions of their own (the default) or as subagents of the manager (kept in $.store). */
+  mode: 'session' as ExecutorMode,
+  /** The live executor sessions by task id, as `claude agents --json` last listed them (manager, session mode). */
+  sessionsLive: {} as Record<string, Listed>,
+  /** This session as an executor: its task, for the session id it was found under; task '' where it is none. */
+  self: undefined as { sessionId: string; task: string } | undefined,
+  /** The fill an executor session last wrote to its ctx.json. */
+  selfCtx: undefined as number | undefined,
+  /** True while reports are being passed into the manager (one pass at a time). */
+  isDelivering: false,
+  /** The notes in the manager folder's notes.md, as last read. */
+  /** The chosen tab of the manager's pane (a module id), kept in the store; read from there once. */
+  tab: 'manager',
+  isTabRead: false,
+  notes: [] as Note[],
+  /** The NOTES header pressed open: the unpinned notes show too. */
+  isNotesOpen: false,
+  /** Notes shown whole (by their line), not cut to one row. */
+  notesWhole: new Set<string>(),
+  /** Per task (id in lower case): reports written in reports.jsonl and not given to the manager yet, as the last pass counted. */
+  unsent: {} as Record<string, number>,
+  /** Per task: the count given in this run, a floor where the store and reports-given.json could not be written. */
+  givenFloor: {} as Record<string, number>,
+  /** Why the last hand-over failed (a hook dropped the prompt, or the submit failed); undefined once one goes through. */
+  deliveryProblem: undefined as string | undefined,
+  /** After a failed hand-over, no new try before this time (ms), so a hook that drops it is not asked every few seconds. */
+  retryAt: 0,
+  /** The marks last kept in $.state for a transcript mod, as JSON text; '' before the first. */
+  marks: '',
+  chosen: undefined as string | undefined,
+  /** The task whose card is open (its chevron pressed); none at the start: every card shows its label and status only. */
+  expanded: undefined as string | undefined,
+  isWatching: false,
+  /** The git keys checking git now: `commit-<id>`, `push-<id>`. */
+  checking: new Set<string>(),
+  /** Each repo's git state as last read (undefined: git could not read it), and when. */
+  git: new Map<string, { state: GitState | undefined; at: number }>(),
+  isCheckingGit: false,
+  /** Each subagent's context as its last model response measured it, in tokens, by agent id. */
+  agentTokens: new Map<string, number>(),
+  /** The model each subagent's last model request named (turn.step's `model`), by agent id. */
+  agentModels: new Map<string, string>(),
+  /** The model the main loop's last request named, in the same spelling: its window is the session's. */
+  mainModel: undefined as string | undefined,
+  /** The model executors are registered with and the manager is told to pass (kept in $.store). */
+  model: DEFAULT_MODEL as ExecutorModel,
+  /** Each task's executor's context fill, a whole percentage: only for a live executor whose fill is known. */
+  ctx: {} as Record<string, number>,
+  /** The tasks with a live executor (pending, running, waiting or idle), by task id. */
+  live: new Set<string>(),
+  /** The executors that reported (their turn ended) and have not answered since: their number is the kept one, not live. */
+  reported: new Set<string>(),
+  needs: new Set<string>(),
+  /** The hand-off mod is installed: its /handoff is listed. */
+  hasHandoff: false,
+  /** The person's answer to "Use hand-off from DISPATCH?" (kept in $.store); undefined: not asked yet. */
+  handoffChoice: undefined as 'on' | 'off' | undefined,
+  /** The setup key's watch on one repo's hand-off settings, while the popup may be open. */
+  setupWatch: undefined as { id: string; repo: string; before: string; until: number } | undefined,
+  /** The hand-off mod's places file as last read (only while hand-off is on), for the open card's HAND-OFF box. */
+  places: '{}',
+  /** The executors already told to hand off at this crossing of their repo's auto fill. */
+  autoSaid: new Set<string>(),
+}
+
+/**
+ * Where the manager's rules are kept, inside the manager folder, and the line
+ * of its CLAUDE.md that imports them. Claude Code reads CLAUDE.md itself as a
+ * session starts there, so no other plugin's prompt hook can drop the rules.
+ */
+export const RULES_FILE = ['.dispatch', 'manager.md'] as const
+
+/** The $.store key: the person closed the pane while nothing was assigned; it opens by itself no more. */
+export const DISMISSED = 'unassigned-pane-closed'
+
+export const REF_SENT = 'ref-sent'
+
+/** The number the manager wrote in front of a message to an executor. */
+export const SENT_REF_NUMBER = /^\s*\[#(\d+)\]/
+
+/** The mark on a task folder's hand-off entry that the mod made by itself at the executor's start: not set by the person yet. */
+export const MADE_BY_DISPATCH = 'dispatch'
+
+/**
+ * The file beside a task's progress.md that keeps its executor's context fill
+ * as it last reported: `{ "ctx": 45, "at": "<ISO time>" }`. The only file the
+ * pane writes in a task folder; it outlives the executor and a restart.
+ */
+export const CTX_FILE = 'ctx.json'
+
+/** The brief.md line the mod keeps for an executor session. */
+export const SESSION_LINE = '- Session: '
+
+/** The $.store key: how many lines of each task's reports.jsonl the manager has been given. */
+export const DELIVERED = 'delivered-reports'
+
+/**
+ * The same count, kept beside reports.jsonl too: a store belongs to one copy
+ * of the mod (a new install starts with an empty one), the task folder does not.
+ */
+export const GIVEN_FILE = 'reports-given.json'
+
+/** The executor's rules and permissions, written in the manager folder, read by each session at its start. */
+export const EXECUTOR_RULES_FILE = ['.dispatch', 'executor.md'] as const
+
+export const EXECUTOR_SETTINGS_FILE = ['.dispatch', 'executor-settings.json'] as const
+
+/** The tools the manager calls are mcp__dispatch__<name>. */
+export const TOOL_PREFIX = 'mcp__dispatch__'
+
+/** The $.store key: whether executor sessions read their repos' CLAUDE.md (through --add-dir); on unless the person turned it off. */
+export const REPO_MD_CHOICE = 'repo-claude-md'
+
+/** The setting that makes a session read the CLAUDE.md of the folders added with --add-dir. */
+export const REPO_MD_ENV = 'CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD'
+
+/** The person's own rules, in the manager folder: the manager's CLAUDE.md imports them, and the task root's CLAUDE.md is a copy. */
+export const SHARED_RULES = 'my-rules.md'
+
+// ---- notes ---------------------------------------------------------------------
+//
+// The person's notes, in the manager folder's notes.md, one per line:
+// `- yyyy-MM-dd [task] 📌 text` (the task and 📌, pinned, optional). The pane
+// shows them above the cards: pinned ones always, the rest under the NOTES
+// header. ✕ moves a note to notes-deleted.md with the time it was deleted,
+// never shown, so the manager can put it back on request.
+
+export const NOTES_FILE = 'notes.md'
+
+export const NOTES_DELETED_FILE = 'notes-deleted.md'
+
+export const PIN_GLYPH = '📌'
+
+// ---- snapshots ----------------------------------------------------------------
+//
+// A task packed into one readable file, <task root>\_snapshots\<id>-<date>-<time>.md:
+// its brief.md (with an exact "Repo / worktree:" line), progress.md and hand-off
+// note, the repo, branch and HEAD, its tasks.md row and its open questions.
+// /dispatch restore (or ≡ RESTORE) brings it back as <task root>\<id>.
+
+export const SNAPSHOTS = '_snapshots'
+
+// ---- commit and push, run by the mod on the person's press ----------------
+//
+// An executor never commits or pushes: on "Commit <id>" / "Push <id>" it
+// writes a plan into its task folder. The card's ✓ / ↑ key, with a plan
+// there, shows it in the question dialog; on the person's yes the mod runs git
+// itself (no model between the yes and git). A used plan is marked done.
+
+export const COMMIT_PLAN_FILE = 'commit-plan.json'
+
+export const PUSH_PLAN_FILE = 'push-plan.json'
+
+/** After a failed hand-over, the wait before the next try. */
+export const RETRY_MS = 30_000
+
+/** The manager pane's own rounded frame and its padding: a cell each side for the border, one for the padding. */
+export const FRAME_CELLS = 4
+
+export const CALM = '#7aa2f7'
+
+export const TRACK = '#4a5060'
+
+/** The width of the detail's label column (NOW, NEXT, ASK). */
+export const LABEL_CELLS = 6
+
+/** The ink on a colored chip, and the fill under the chosen task's row. */
+export const INK = '#1b1f27'
+
+export const KEY_FILL = '#2b3345'
+
+/** The keys' labels, padded as the dashboard's tabs are. */
+export const USE_THIS = ' USE THIS FOLDER '
+
+export const CHOOSE = ' CHOOSE FOLDER… '
+
+export const CHOOSING = ' CHOOSING… '
+
+export const NEW_TASK = ' + NEW TASK '
+
+export const SETUP = ' ≡ FOLDER '
+
+export const HANDOFF_YES = ' YES '
+
+export const HANDOFF_NO = ' NOT NOW '
+
+/** The HAND-OFF box's key in an open card: change the repo's settings, or set them up where there are none. */
+export const HANDOFF_CHANGE = ' ≡ CHANGE '
+
+export const HANDOFF_SET_UP = ' ≡ SET UP '
+
+/** What NEW TASK puts in the prompt: the person writes the rest and sends it. */
+export const NEW_TASK_TEXT = 'New task: '
+
+/**
+ * The two git keys on a task card, after its chevron, each one glyph kept
+ * here to swap at one place: COMMIT commits the task's work, PUSH pushes it.
+ */
+export const COMMIT_GLYPH = '✓'
+
+export const PUSH_GLYPH = '↑'
+
+/** A task prefix already in front of the draft (`[x] `), replaced where the person picks another task. */
+export const PREFIX = /^\[[^\]\s]+\]\s*/
+
+/** What ＋ on the NOTES header puts in the prompt: the person types the note and sends it. */
+export const NOTE_COMMAND = '/dispatch note '
+
+export const RESTORE_KEY = ' ≡ RESTORE '
+
+/** The $.store key of the chosen tab. */
+export const TAB_CHOICE = 'pane-tab'
+
+/** A pixel tab icon's width in cells (8 pixels across). */
+export const PIXEL_TAB_CELLS = 8
+/** What an icon of a tab not chosen is dimmed toward: the dark of the pane. */
+export const PANE_DIM = '#1a1b26'

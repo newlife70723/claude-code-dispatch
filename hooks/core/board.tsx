@@ -1,0 +1,304 @@
+import type { EngineInterface } from 'claude-code'
+import type { Board, ExecutorModel, Look, Progress, Task } from './types'
+import { readText } from './config'
+import { AMBER, COMMIT_PLAN_FILE, CTX_FILE, EXECUTOR_MODELS, GREEN, MUTED, PUSH_PLAN_FILE, RULES_FILE, SHARED_RULES, here } from './constants'
+import { lastCtxOf } from './context'
+import { readCommitPlan, readPushPlan } from './plans'
+import { keepExecutorFiles, managerRules } from './rules'
+import { claude, reposOf, sessionOf } from './sessions'
+import { join, keyOf } from './util'
+
+const RED = '#e5534b'
+
+/** What the keys put in the prompt: the person sends it, the manager relays it to the task's executor. */
+export const commitText = (id: string): string => `Commit ${id}`
+
+export const pushText = (id: string): string => `Push ${id}`
+
+/** What a task's name puts in front of the prompt, in the manager: the message after it is for that task. */
+export const taskPrefix = (id: string): string => `[${id}] `
+
+export const handoffText = (id: string): string => `Hand off ${id}`
+
+export const isExecutorModel = (word: unknown): word is ExecutorModel => typeof word === 'string' && (EXECUTOR_MODELS as readonly string[]).includes(word)
+
+const MAX_TASKS = 30
+
+const IMPORT_LINE = '@.dispatch/manager.md'
+
+// ---- the files --------------------------------------------------------------
+
+const TASKS_MD = [
+  '# Tasks',
+  '',
+  '| Id | Status | Where | Waiting on | Updated |',
+  '|---|---|---|---|---|',
+  '',
+  'Status: `running`, `needs you`, `blocked`, `done`.',
+  "Each task's details are in `tasks/<id>/` (`brief.md`, `progress.md`).",
+  '',
+].join('\n')
+
+const BRIEF_MD = [
+  '# <id>: <one-line goal>',
+  '',
+  '- Ticket: <link or none>',
+  '- Repo / worktree: <full path>',
+  '- Branch: <name>',
+  "- Executor: <the executor's agent id, filled in by the manager>",
+  '- Allowed: <e.g. commit locally: yes / push: no>',
+  '',
+  '## Goal',
+  '<what must be true when the task is done>',
+  '',
+  '## References',
+  '- <files, docs, hand-off notes to read first>',
+  '',
+  '## Constraints',
+  "- <the person's decisions and rules for this task>",
+  '',
+  '## Done when',
+  '- <checkable result: tests pass, page shows X, ...>',
+  '',
+].join('\n')
+
+const PROGRESS_MD = [
+  '# Progress: <id>',
+  '',
+  '## Now',
+  '<what is being done>',
+  '',
+  '## Done',
+  '- <date time> <step and result>',
+  '',
+  '## Next',
+  '- <next steps>',
+  '',
+  '## Questions',
+  '- (none)',
+  '',
+].join('\n')
+
+/** Lays out the manager folder; a file already there is kept. Answers what was written. */
+export async function layOut($: EngineInterface, folder: string): Promise<string[]> {
+  const files: [string, string][] = [
+    [join(folder, 'tasks.md'), TASKS_MD],
+    [join(folder, 'tasks', '_template', 'brief.md'), BRIEF_MD],
+    [join(folder, 'tasks', '_template', 'progress.md'), PROGRESS_MD],
+  ]
+  const written: string[] = []
+  for (const [path, text] of files) {
+    if (await $.fs.exists(path).catch(() => false)) continue
+    await $.fs.write(path, text)
+    written.push(path)
+  }
+
+  return written
+}
+
+/**
+ * Writes the manager's rules to .dispatch/manager.md (where they changed) and
+ * makes sure the folder's CLAUDE.md imports them: a CLAUDE.md of the person's
+ * keeps all it says, the import line added once at its end.
+ */
+export async function keepRules($: EngineInterface, folder: string): Promise<void> {
+  const rulesPath = join(folder, ...RULES_FILE)
+  const rules = `${managerRules(folder, here.model, here.mode)}\n`
+  if ((await readText($, rulesPath)) !== rules) await $.fs.write(rulesPath, rules)
+  if (here.mode === 'session') await keepExecutorFiles($, folder).catch(() => undefined)
+  const claudePath = join(folder, 'CLAUDE.md')
+  const claude = await readText($, claudePath)
+  if (claude === undefined) {
+    await $.fs.write(claudePath, `# Manager\n\nThe dispatch mod's rules for this folder (kept up to date by the mod):\n\n${IMPORT_LINE}\n\nYour own rules go below.\n`)
+    return
+  }
+  if (await $.fs.exists(join(folder, SHARED_RULES)).catch(() => false)) {
+    const lines = claude.split(/\r?\n/)
+    if (!lines.some(line => line.trim() === `@${SHARED_RULES}`)) {
+      const ending = claude.endsWith('\n') ? '' : '\n'
+      await $.fs.write(claudePath, `${claude}${ending}\n@${SHARED_RULES}\n`)
+
+      return keepRules($, folder)
+    }
+  }
+  if (claude.split(/\r?\n/).some(line => line.trim() === IMPORT_LINE)) return
+  const ending = claude.endsWith('\n') ? '' : '\n'
+  await $.fs.write(claudePath, `${claude}${ending}\n## Dispatch\nThe dispatch mod's rules for this folder (kept up to date by the mod):\n\n${IMPORT_LINE}\n`)
+}
+
+/** The rows of tasks.md's table, the template's header and rule left out. */
+export function tasksOf(text: string): Task[] {
+  const tasks: Task[] = []
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.trim().startsWith('|')) continue
+    const cells = line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim())
+    const [id = '', status = '', where = '', waiting = '', updated = ''] = cells
+    if (id === '' || /^-+$/.test(id.replace(/:/g, '')) || id.toLowerCase() === 'id') continue
+    tasks.push({ id, status, where, waiting, updated })
+  }
+
+  return tasks.slice(0, MAX_TASKS)
+}
+
+/** The Now, Next and Questions sections of a progress.md. */
+export function progressOf(text: string): Progress {
+  const sections = new Map<string, string[]>()
+  let now: string[] | undefined
+  for (const line of text.split(/\r?\n/)) {
+    const head = /^##\s+(.+?)\s*$/.exec(line)
+    if (head !== null) {
+      now = []
+      sections.set((head[1] ?? '').toLowerCase(), now)
+      continue
+    }
+    if (now !== undefined && line.trim() !== '') now.push(line.trim().replace(/^[-*]\s+/, ''))
+  }
+  const of = (name: string): string[] => [...sections.entries()].find(([key]) => key.startsWith(name))?.[1] ?? []
+  const questions = of('questions').filter(line => !/^\(?none\)?$/i.test(line))
+
+  return { now: of('now').join(' '), next: of('next'), questions }
+}
+
+export const needsPerson = (task: Task): boolean => /needs|wait|input/i.test(task.status)
+
+export const isDone = (task: Task): boolean => /^done/i.test(task.status)
+
+/**
+ * Whether the ✓ and ↑ keys may light for a task: done, or waiting for the
+ * person (the commit and push flow ends in NEEDS_INPUT, which sets the row to
+ * needs you). Running or blocked: dim, so nothing is committed while the
+ * executor still works.
+ */
+export const isGitReady = (task: Task): boolean => isDone(task) || needsPerson(task)
+
+/** How a task's row is drawn: its mark, its word and its color. */
+export function lookOf(task: Task): Look {
+  if (needsPerson(task)) return { kind: 'needs', word: 'needs you', color: AMBER }
+  if (/block|fail/i.test(task.status)) return { kind: 'blocked', word: 'blocked', color: RED }
+  if (isDone(task)) return { kind: 'done', word: 'done', color: MUTED }
+
+  return { kind: 'running', word: task.status === '' ? 'running' : task.status, color: GREEN }
+}
+
+/** The list's order: what needs the person first, what is done last. */
+const RANK = { needs: 0, blocked: 1, running: 2, done: 3 } as const
+
+export const rankOf = (task: Task): number => RANK[lookOf(task).kind]
+
+/** The task the detail shows: the one chosen, else the first that needs the person, else the first open one. */
+function chosenOf(tasks: readonly Task[], chosen: string | undefined): Task | undefined {
+  return (
+    tasks.find(task => chosen !== undefined && task.id.toLowerCase() === chosen.toLowerCase()) ??
+    tasks.find(needsPerson) ??
+    tasks.find(task => !isDone(task)) ??
+    tasks[0]
+  )
+}
+
+/** Where a new task's folder goes: under the task root, else (none chosen) under the manager's tasks folder. */
+function newTaskDirOf(folder: string, id: string): string {
+  return here.taskRoot === undefined ? join(folder, 'tasks', id) : join(here.taskRoot, id)
+}
+
+/**
+ * A task's folder: the one that holds its brief.md, looked for under the
+ * manager's tasks folder (older tasks), the task root and the roots used
+ * before it; none yet: where a new one goes.
+ */
+export async function findTaskDir($: EngineInterface, folder: string, id: string): Promise<string> {
+  const places = [join(folder, 'tasks', id), ...[here.taskRoot, ...here.taskRoots].flatMap(root => (root === undefined ? [] : [join(root, id)]))]
+  for (const place of places) if (await $.fs.exists(join(place, 'brief.md')).catch(() => false)) return place
+
+  return newTaskDirOf(folder, id)
+}
+
+/** A task's folder as the board last found it. */
+export function dirOf(id: string): string {
+  const found = here.board.dirs[id] ?? Object.entries(here.board.dirs).find(([key]) => key.toLowerCase() === id.toLowerCase())?.[1]
+
+  return found ?? newTaskDirOf(here.folder ?? '', id)
+}
+
+/** True where `dir` lies inside the manager folder (an older task's folder): a session there would read the manager's CLAUDE.md. */
+export function isInManager(dir: string): boolean {
+  const manager = keyOf(here.folder ?? '')
+
+  return manager !== '' && (keyOf(dir) === manager || keyOf(dir).startsWith(`${manager}/`))
+}
+
+export async function readBoard($: EngineInterface, folder: string, chosen: string | undefined): Promise<Board> {
+  const tasks = tasksOf((await readText($, join(folder, 'tasks.md'))) ?? '')
+  const task = chosenOf(tasks, chosen)
+  const dirs: Record<string, string> = {}
+  for (const one of tasks) dirs[one.id] = await findTaskDir($, folder, one.id)
+  const text = task === undefined ? undefined : await readText($, join(dirs[task.id] ?? '', 'progress.md'))
+  const repos: Record<string, string> = {}
+  const lastCtx: Record<string, number> = {}
+  const executors: Record<string, string> = {}
+  const agentIds: Record<string, string[]> = {}
+  const sessions: Record<string, string> = {}
+  const repoLists: Record<string, string[]> = {}
+  const plans: Record<string, { commit: boolean; push: boolean }> = {}
+  for (const one of tasks) {
+    const brief = (await readText($, join(dirs[one.id] ?? '', 'brief.md'))) ?? ''
+    const repo = repoOf(brief)
+    if (repo !== undefined) repos[one.id] = repo
+    const executor = executorOf(brief)
+    if (executor !== undefined) executors[one.id] = executor
+    const ids = executorIdsOf(brief)
+    if (ids.length > 0) agentIds[one.id] = ids
+    const session = sessionOf(brief)
+    if (session !== undefined) sessions[one.id] = session.resume
+    const kept = lastCtxOf((await readText($, join(dirs[one.id] ?? '', CTX_FILE))) ?? '')
+    if (kept !== undefined) lastCtx[one.id] = kept
+    const all = reposOf(brief)
+    if (all.length > 0) repoLists[one.id] = all
+    // A waiting plan, usable or not: a broken one still lights the key, and its press says what is wrong.
+    const commit = readCommitPlan(await readText($, join(dirs[one.id] ?? '', COMMIT_PLAN_FILE))) !== undefined
+    const push = readPushPlan(await readText($, join(dirs[one.id] ?? '', PUSH_PLAN_FILE))) !== undefined
+    if (commit || push) plans[one.id] = { commit, push }
+  }
+
+  return { tasks, chosen: task?.id, detail: text === undefined ? undefined : progressOf(text), repos, lastCtx, executors, agentIds, sessions, dirs, repoLists, plans }
+}
+
+/**
+ * The repo a brief.md names on its "Repo / worktree:" line: the first full
+ * path there (`E:\wt\x`, `/home/x`), words around it left out; none for a
+ * placeholder (`<full path>`), "none", or no such line.
+ */
+export function repoOf(brief: string): string | undefined {
+  const line = /^\s*[-*]?\s*Repo(?:\s*\/\s*worktree)?\s*:\s*(.+)$/im.exec(brief)
+  if (line === null) return undefined
+  const value = (line[1] ?? '').replace(/`/g, '')
+  const path = /(?:[A-Za-z]:[\\/]|\/)[^\s()<>,;`]*/.exec(value)?.[0]?.replace(/[.\\/]+$/, '')
+
+  return path === undefined || path === '' ? undefined : path
+}
+
+/**
+ * The agent id a brief.md names first on its "- Executor:" line (the manager
+ * records each executor's id there, the newest first); none for a
+ * placeholder (`<agentId>`), "none", or no such line.
+ */
+export function executorOf(brief: string): string | undefined {
+  const line = /^\s*[-*]?\s*Executor\s*:\s*(.*)$/im.exec(brief)
+  const first = (line?.[1] ?? '').replace(/`/g, '').trim().split(/[\s,;(]+/)[0] ?? ''
+
+  return /^[A-Za-z0-9][\w.-]*$/.test(first) && !/^(none|n\/a|-)$/i.test(first) ? first : undefined
+}
+
+/**
+ * Every agent id a brief.md's "- Executor:" line names: the first, and those
+ * in its "(earlier: a, b)"; the free words around them are left out.
+ */
+export function executorIdsOf(brief: string): string[] {
+  const first = executorOf(brief)
+  const line = /^\s*[-*]?\s*Executor\s*:\s*(.*)$/im.exec(brief)?.[1] ?? ''
+  const earlier = (/\(\s*earlier\s*:\s*([^)]*)\)/i.exec(line)?.[1] ?? '')
+    .replace(/`/g, '')
+    .split(/[\s,;]+/)
+    .filter(one => /^[A-Za-z0-9][\w.-]*$/.test(one))
+
+  return [...new Set([...(first === undefined ? [] : [first]), ...earlier])]
+}

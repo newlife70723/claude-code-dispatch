@@ -1,0 +1,90 @@
+import { EXECUTOR_MODELS } from './constants'
+
+export type ExecutorModel = (typeof EXECUTOR_MODELS)[number]
+
+/** One row of tasks.md: | Id | Status | Where | Waiting on | Updated |. */
+export type Task = { id: string; status: string; where: string; waiting: string; updated: string }
+
+/** What a task's progress.md says now. */
+export type Progress = { now: string; next: string[]; questions: string[] }
+
+/**
+ * `repos`: each task's repo, as its brief.md names it; a task without one has no git keys.
+ * `lastCtx`: each task's executor's context fill when it last reported, as its ctx.json keeps it.
+ * `executors`: each task's executor's agent id, the first on its brief.md's "- Executor:" line.
+ * `agentIds`: every agent id that line names (the first and the earlier ones), for the transcript marks.
+ */
+export type Board = {
+  tasks: Task[]
+  chosen?: string
+  detail?: Progress
+  repos: Record<string, string>
+  lastCtx: Record<string, number>
+  executors: Record<string, string>
+  agentIds: Record<string, string[]>
+  /** Each task's executor session as its brief.md's "- Session:" line names it: the id it resumes by. */
+  sessions: Record<string, string>
+  /** Each task's folder: under the manager's tasks folder (older tasks), else under a task root. */
+  dirs: Record<string, string>
+  /** Every repo each task's brief names on its "Repo / worktree:" line (the first is `repos`'). */
+  repoLists?: Record<string, string[]>
+  /** Which plans (commit-plan.json, push-plan.json) wait in each task's folder, not done yet. */
+  plans?: Record<string, { commit: boolean; push: boolean }>
+}
+
+/**
+ * ~/.claude/dispatch.json: the manager folder, and where new task folders go
+ * (`taskRoot`; the roots used before it in `taskRoots`, where older tasks are
+ * still looked for).
+ */
+export type Config = { folder?: string; taskRoot?: string; taskRoots?: string[] }
+
+export type Look = { kind: 'needs' | 'blocked' | 'running' | 'done'; word: string; color: string }
+
+/** What a repo has for the git keys: files not committed, and commits not on the remote. */
+export type GitState = { changes: boolean; ahead: boolean }
+
+// ---- executors as Claude sessions of their own --------------------------------
+//
+// In session mode an executor is a background Claude session (`claude --bg`),
+// named dispatch-<id>, in its task's repo. The manager starts, messages and
+// stops it through this mod's tools; the session's own copy of this mod finds
+// which task it is (by its name in `claude agents --json`), passes each report
+// to the manager through the task folder (reports.jsonl), keeps its ctx.json
+// and the brief's "- Session:" line, and after a HANDED_OFF report clears its
+// conversation and goes on from the note. It outlives the manager's /clear and
+// restart: the brief keeps the id it is woken by (`claude --bg --resume`).
+
+export type ExecutorMode = 'session' | 'subagent'
+
+/** One session as `claude agents --json` lists it; `pid` only while it runs. */
+export type Listed = { id?: string; name?: string; sessionId?: string; status?: string; state?: string; pid?: number; cwd?: string }
+
+export type Note = { date: string; task?: string; text: string; isPinned: boolean; line: string }
+
+export type Snapshot = {
+  id: string
+  taken: string
+  from: string
+  repo: string
+  branch: string
+  head: string
+  note: string
+  row: string
+  questions: string[]
+  /** brief.md, progress.md, hand-off/<note> and the task folder's other files, as they are written back. */
+  files: { name: string; text: string }[]
+  /** The task folder's files left out, each with why (said in the head; nothing to restore). */
+  skipped?: string[]
+}
+
+export type CommitPlan = { repo: string; branch: string; head: string; files: string[]; message: string; author: { name: string; email: string } }
+
+export type PushPlan = { repo: string; branch: string; remote: string }
+
+/**
+ * A plan file read: none (no file, empty, or done already), a usable plan
+ * (with notes for the question, such as keys the mod does not use), or what is
+ * wrong with it, each problem naming its key, for a toast.
+ */
+export type PlanRead<T> = undefined | { plan: T; notes: string[] } | { problems: string[] }

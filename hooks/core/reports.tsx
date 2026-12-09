@@ -1,0 +1,287 @@
+import type { EngineInterface } from 'claude-code'
+import type { Listed } from './types'
+import { dirOf } from './board'
+import { readText } from './config'
+import { CTX_FILE, DELIVERED, GIVEN_FILE, RETRY_MS, SENT_REF_NUMBER, here } from './constants'
+import { openTrustWindow } from './delete'
+import { firstLineOf } from './plans'
+import { countOf, inRefTurn, keepSent, refLineOf, reportNumberOf, seeRef, sendNote, sentRefs, writeRefLine } from './refs'
+import { givenCountOf, givenFileCountOf, keepConversation, listSessions, liveOf, sendExecutor, sessionNameOf, startExecutor, stopExecutor, taskFolderOf } from './sessions'
+import { packSnapshot } from './snapshots'
+import { join } from './util'
+
+/** Each report of a task's executor session, one JSON line each, appended by the session. */
+const REPORTS_FILE = 'reports.jsonl'
+
+/** A card's word for its executor session: what it does now, as the session list says. */
+export const sessionStateOf = (one: Listed | undefined): string =>
+  one === undefined ? 'stopped' : one.status === 'busy' ? 'working' : one.state === 'blocked' ? 'waiting in its session' : 'idle'
+
+/** The tools the manager calls in session mode. */
+const SESSION_TOOLS = [
+  {
+    name: 'start_executor',
+    description:
+      "Starts a task's executor as a background Claude session of its own (named dispatch-<task>, in the repo the task's brief.md names), records it on the brief's \"- Session:\" line, and gives it the message. Its reports come back as \"[dispatch] Report from <task>\" messages.",
+    inputSchema: {
+      type: 'object',
+      properties: { task: { type: 'string', description: 'The task id (its folder name under tasks/).' }, message: { type: 'string', description: 'The message, starting with "[#<n>] ".' } },
+      required: ['task', 'message'],
+    },
+  },
+  {
+    name: 'send_executor',
+    description: "Sends a message to a task's executor session; a stopped one is woken from the brief's Session line first. Its report comes back as a \"[dispatch] Report from <task>\" message.",
+    inputSchema: {
+      type: 'object',
+      properties: { task: { type: 'string', description: 'The task id.' }, message: { type: 'string', description: 'The message, starting with "[#<n>] ".' } },
+      required: ['task', 'message'],
+    },
+  },
+  {
+    name: 'stop_executor',
+    description: "Stops a task's executor session (its conversation is kept; send_executor wakes it).",
+    inputSchema: { type: 'object', properties: { task: { type: 'string', description: 'The task id.' } }, required: ['task'] },
+  },
+  {
+    name: 'open_trust_window',
+    description: "Opens a terminal window in a task's repo running Claude, so the person answers Claude's own folder-trust question. Only after the person said yes.",
+    inputSchema: { type: 'object', properties: { task: { type: 'string', description: 'The task id.' } }, required: ['task'] },
+  },
+  {
+    name: 'snapshot_task',
+    description:
+      'Packs a task into one snapshot file under <task root>\\_snapshots: brief.md (with an exact Repo / worktree line), progress.md, the hand-off note, repo, branch, HEAD, its tasks.md row and open questions. Refuses where anything looks like a secret, and says what and where.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task: { type: 'string', description: 'The task id.' },
+        note: { type: 'string', description: "The hand-off note's full path (from the executor's HANDED_OFF report). Left out: the newest note in the task folder's hand-off folder." },
+        repo: { type: 'string', description: 'The repo\'s full path, only where the brief\'s "Repo / worktree:" line is not one exact path (the tool says so).' },
+        noRepo: { type: 'boolean', description: 'True for a task with no repo of its own (a brief whose Repo line says none counts as that already).' },
+      },
+      required: ['task'],
+    },
+  },
+] as const
+
+export async function registerTools($: EngineInterface): Promise<void> {
+  for (const tool of SESSION_TOOLS) await $.tool.register({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema, isDeferred: false }).catch(() => undefined)
+}
+
+/** A manager's call of one of the tools: the reference number kept, the work done, the answer with the next number. */
+export async function serveTool($: EngineInterface, tool: string, call: Record<string, unknown>): Promise<string> {
+  const asked = typeof call.task === 'string' ? call.task.trim() : ''
+  const id = here.board.tasks.find(task => task.id.toLowerCase() === asked.toLowerCase())?.id ?? asked
+  if (id === '' || !/^[\w.-]+$/.test(id)) return 'Name the task by its id.'
+  const message = typeof call.message === 'string' ? call.message : ''
+  if (tool === 'stop_executor') return stopExecutor($, id)
+  if (tool === 'open_trust_window') return openTrustWindow($, id)
+  if (tool === 'snapshot_task') {
+    const word = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined)
+    const note = word(call.note)
+    const repo = word(call.repo)
+
+    return (await packSnapshot($, dirOf(id), { id, ...(note === undefined ? {} : { note }), ...(repo === undefined ? {} : { repo }), ...(call.noRepo === true ? { isNoRepo: true } : {}) })).text
+  }
+  if (tool !== 'start_executor' && tool !== 'send_executor') return `No dispatch tool ${tool}.`
+  if (message.trim() === '') return 'The message is empty.'
+  const number = SENT_REF_NUMBER.exec(message)?.[1]
+  if (number !== undefined) {
+    await seeRef($, Number(number), `to ${id}`, message).catch(() => undefined)
+    await keepSent($, id, Number(number)).catch(() => undefined)
+  }
+  const done = tool === 'start_executor' ? await startExecutor($, id, message) : await sendExecutor($, id, message)
+  const following = sendNote((await countOf($)) + 1, false)
+
+  return `${done}\n${number === undefined ? `This message to ${id} carried no "[#<n>]". ` : ''}${following}`
+}
+
+/**
+ * This session as an executor: the task whose session name (dispatch-<id>)
+ * it runs under, as `claude agents --json` lists the session by its current
+ * id; '' where it is none. Looked up once per conversation (a /clear starts a
+ * new one): then its Session line on the brief gets the new conversation.
+ */
+export async function selfTask($: EngineInterface): Promise<string> {
+  if (here.isManager || here.folder === undefined) return ''
+  const sessionId = (await $.session.id().catch(() => '')).toLowerCase()
+  if (sessionId === '') return ''
+  if (here.self?.sessionId === sessionId) return here.self.task
+  const listed = await listSessions($)
+  if (listed === undefined) return ''
+  const name = (listed.find(one => (one.sessionId ?? '').toLowerCase() === sessionId)?.name ?? '').trim()
+  const prefix = sessionNameOf('')
+  const asked = name.toLowerCase().startsWith(prefix) ? name.slice(prefix.length) : ''
+  const task = asked === '' ? '' : (here.board.tasks.find(one => one.id.toLowerCase() === asked.toLowerCase())?.id ?? asked)
+  here.self = { sessionId, task }
+  if (task !== '') await keepConversation($, task, sessionId).catch(() => undefined)
+
+  return task
+}
+
+/** What an executor session's model reads with every prompt: who it is, where its task is, that nobody is there. */
+export const selfNoteOf = (id: string, taskFolder: string): string =>
+  `[dispatch] You are the executor of task ${id}, running as your own background Claude session (${sessionNameOf(id)}). Task folder: ${taskFolder}. Nobody is in this session: never wait for a person here; when you stop, your final message is your report, and the dispatch mod passes it to the manager.`
+
+/** Keeps the executor session's context fill in its task's ctx.json, where it changed. */
+export async function keepSelfCtx($: EngineInterface, id: string): Promise<void> {
+  const fill = (await $.session.usage().catch(() => undefined))?.context.percent
+  if (fill === undefined || fill === null || !Number.isFinite(fill)) return
+  const rounded = Math.max(0, Math.min(100, Math.round(fill)))
+  if (rounded === here.selfCtx) return
+  here.selfCtx = rounded
+  await $.fs.write(join(taskFolderOf(id), CTX_FILE), `${JSON.stringify({ ctx: rounded, at: new Date().toISOString() })}\n`)
+}
+
+/** The note path a HANDED_OFF report names. */
+export function handedOffNoteOf(answer: string): string | undefined {
+  if (!/^\s*STATUS:\s*HANDED_OFF\b/m.test(answer)) return undefined
+
+  return /([A-Za-z]:[\\/][^\s`"'<>|]*?\.md|\/[^\s`"'<>|]*?\.md)/.exec(answer)?.[1]
+}
+
+/**
+ * An executor session's turn ended: its answer goes to the task's
+ * reports.jsonl (the manager is given it), its fill to ctx.json. After a
+ * HANDED_OFF report the session clears its conversation and goes on from the
+ * note, as the manager does.
+ */
+export async function selfReport($: EngineInterface, answer: string): Promise<void> {
+  const id = await selfTask($)
+  if (id === '') return
+  await keepSelfCtx($, id).catch(() => undefined)
+  const path = join(taskFolderOf(id), REPORTS_FILE)
+  const before = (await readText($, path)) ?? ''
+  const row = JSON.stringify({ at: new Date().toISOString(), session: here.self?.sessionId ?? '', answer })
+  await $.fs.write(path, `${before}${before === '' || before.endsWith('\n') ? '' : '\n'}${row}\n`)
+  const note = handedOffNoteOf(answer)
+  if (note === undefined) return
+  $.clock.after(500, () => {
+    void (async () => {
+      await $.command.run({ command: 'clear' })
+      await $.prompt.submit({ text: `Continue task ${id} from the hand-off note ${note} (task folder ${taskFolderOf(id)}): read it, brief.md and progress.md, and go on with the work.` })
+    })().catch(() => undefined)
+  })
+}
+
+/** The reports in a reports.jsonl, oldest first. */
+export function reportsOf(text: string): { at: string; answer: string }[] {
+  return text
+    .split('\n')
+    .filter(line => line.trim() !== '')
+    .flatMap(line => {
+      try {
+        const row = JSON.parse(line) as { at?: unknown; answer?: unknown }
+
+        return typeof row.answer === 'string' ? [{ at: typeof row.at === 'string' ? row.at : '', answer: row.answer }] : []
+      } catch {
+        return []
+      }
+    })
+}
+
+/** What the manager reads for one report. */
+export const reportTextOf = (id: string, answer: string): string => `[dispatch] Report from ${id} (its executor session):\n\n${answer.trim() === '' ? '(an empty final message)' : answer.trim()}`
+
+/**
+ * Hands one prompt to the session: undefined where it entered (or was queued
+ * behind the running turn), else why not (a hook dropped it, or it failed).
+ */
+async function handOver($: EngineInterface, text: string): Promise<string | undefined> {
+  try {
+    const result = await $.prompt.submit({ text })
+
+    return result?.drop === undefined ? undefined : `dropped by a hook: ${firstLineOf(String(result.drop))}`
+  } catch (error) {
+    return `not submitted: ${firstLineOf(error instanceof Error ? error.message : String(error))}`
+  }
+}
+
+/**
+ * In the manager: the reports the executor sessions wrote since the last
+ * look, each passed in as a prompt of its own (it waits while a turn runs),
+ * with its "from" line in refs.md. A report written while the manager was
+ * closed is passed in at its next start.
+ *
+ * A report counts as given only once the prompt entered: a prompt a hook
+ * drops (the hand-off setup holds the keys, say) or a submit that fails stops
+ * the pass, nothing counted, and the next pass (the refresh tick, a start,
+ * /dispatch) tries again from that report, after RETRY_MS. What waits is
+ * counted per task for the cards.
+ */
+export async function deliverReports($: EngineInterface): Promise<void> {
+  if (!here.isManager || here.mode !== 'session' || here.folder === undefined || here.isDelivering) return
+  here.isDelivering = true
+  try {
+    const value = await $.store.get(DELIVERED).catch(() => undefined)
+    const given = typeof value === 'object' && value !== null ? { ...(value as Record<string, number>) } : {}
+    const unsent: Record<string, number> = {}
+    // The engine's clock (Date.now where it cannot answer), for the wait after a failed hand-over.
+    const told = await $.clock.now().catch(() => undefined)
+    const now = typeof told === 'number' && Number.isFinite(told) ? told : Date.now()
+    let isStopped = now < here.retryAt
+    let isAllGiven = true
+    for (const task of here.board.tasks) {
+      const folder = taskFolderOf(task.id)
+      const text = await readText($, join(folder, REPORTS_FILE))
+      if (text === undefined) continue
+      const reports = reportsOf(text)
+      const key = task.id.toLowerCase()
+      // The count is kept in two places (the store and the task folder); the larger trusted one wins and both get it back.
+      const givenPath = join(folder, GIVEN_FILE)
+      const kept = givenFileCountOf(await readText($, givenPath))
+      const stored = typeof given[key] === 'number' ? given[key] : undefined
+      // What this run gave counts too where neither place could be written (never above the lines: a replaced file starts over).
+      const floor = here.givenFloor[key] ?? 0
+      let count = Math.max(givenCountOf(stored, kept, reports.length), floor <= reports.length ? floor : 0)
+      const keep = async (): Promise<void> => {
+        given[key] = count
+        const isStored = await $.store.set(DELIVERED, given).then(() => true, () => false)
+        const isWritten = await $.fs.write(givenPath, `${JSON.stringify({ count })}\n`).then(() => true, () => false)
+        // Kept in memory only while a place could not be written, so a report given is not given again.
+        if (isStored && isWritten) delete here.givenFloor[key]
+        else here.givenFloor[key] = count
+      }
+      if (stored !== count || kept !== count) await keep()
+      for (const report of isStopped ? [] : reports.slice(count)) {
+        const problem = await handOver($, reportTextOf(task.id, report.answer))
+        if (problem !== undefined) {
+          // Not given: not counted. Nothing more this pass (the order stays); the next pass after RETRY_MS tries this report again.
+          here.deliveryProblem = problem
+          here.retryAt = now + RETRY_MS
+          isStopped = true
+          break
+        }
+        count += 1
+        await keep()
+        const status = /^\s*STATUS:\s*([A-Z_]+)/m.exec(report.answer)?.[1]
+        const number = status === undefined ? undefined : (reportNumberOf(report.answer) ?? (await sentRefs($))[key])
+        if (status !== undefined && number !== undefined) await inRefTurn(() => writeRefLine($, refLineOf(number, new Date(), `from ${task.id}`, `report ${status}`))).catch(() => undefined)
+      }
+      if (reports.length > count) {
+        unsent[key] = reports.length - count
+        isAllGiven = false
+      }
+    }
+    if (isAllGiven) here.deliveryProblem = undefined
+    if (JSON.stringify(unsent) !== JSON.stringify(here.unsent)) {
+      here.unsent = unsent
+      $.ui.invalidate('ui.render')
+    }
+  } finally {
+    here.isDelivering = false
+  }
+}
+
+/** In the manager, session mode: which tasks have a running executor session, for the cards. */
+export async function checkSessions($: EngineInterface): Promise<void> {
+  const listed = await listSessions($)
+  if (listed === undefined) return
+  const live: Record<string, Listed> = {}
+  for (const task of here.board.tasks) {
+    const one = liveOf(listed, task.id)
+    if (one !== undefined) live[task.id] = one
+  }
+  here.sessionsLive = live
+}
