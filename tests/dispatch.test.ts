@@ -590,7 +590,13 @@ test('the manager is told to relay Commit and Push to the executor and wait for 
 })
 
 /** git in a repo as the commit and push by plan ask it: each call kept (argv, cwd, stdin). */
-function planGit(on: Parameters<TestBody>[1], state: { head: string; branch: string; ahead: number; changes: string[]; pushed: boolean; staged?: string[]; removed?: string[] }, calls: { argv: string[]; stdin?: string; cwd?: string }[], clean?: string): void {
+/** The blob sha the test git gives a file on disk: its path's char codes as 40 hex digits (case ignored, as on Windows). */
+const blobOf = (path: string): string => [...path.toLowerCase()].map(char => char.charCodeAt(0).toString(16)).join('').padEnd(40, '0').slice(0, 40)
+
+/** A plan's "hashes": each path on disk as the test git hashes it, each deleted one null. */
+const pinsOf = (paths: string[], deleted: string[] = []): Record<string, string | null> => Object.fromEntries([...paths.map(path => [path, blobOf(path)] as const), ...deleted.map(path => [path, null] as const)])
+
+function planGit(on: Parameters<TestBody>[1], state: { head: string; branch: string; ahead: number; changes: string[]; pushed: boolean; staged?: string[]; removed?: string[]; blobs?: Record<string, string> }, calls: { argv: string[]; stdin?: string; cwd?: string }[], clean?: string): void {
   on('process.run', (_, e) => {
     calls.push({ argv: [...e.argv], ...(e.init?.stdin === undefined ? {} : { stdin: e.init.stdin }), ...(e.init?.cwd === undefined ? {} : { cwd: e.init.cwd }) })
     // A repo with nothing to commit or push (the first of a brief's line, in the second-repo test).
@@ -607,6 +613,13 @@ function planGit(on: Parameters<TestBody>[1], state: { head: string; branch: str
     if (line.startsWith('status --porcelain=v1')) return ok([...state.changes.map(path => ` M ${path}`), ...staged.map(path => `D  ${path}`), ...removed.map(path => ` D ${path}`)].join('\n'))
     if (args[0] === 'ls-files') return ok([...state.changes, ...removed].filter(path => asked.includes(path)).map(path => `${path}\0`).join(''))
     if (args[0] === 'ls-tree') return ok([...state.changes, ...staged, ...removed].filter(path => asked.includes(path)).map(path => `${path}\0`).join(''))
+    // A file deleted (git rm or on disk) cannot be hashed; one on disk hashes to blobOf(path) unless `blobs` says otherwise.
+    if (args[0] === 'hash-object') {
+      const path = asked[0] ?? ''
+      if ([...staged, ...removed].includes(path)) return { value: { exitCode: 128, stdout: '', stderr: `fatal: could not open '${path}' for reading: No such file or directory`, isStdoutTruncated: false, isStderrTruncated: false } }
+
+      return ok(`${state.blobs?.[path] ?? blobOf(path)}\n`)
+    }
     if (args[0] === 'add') {
       const missing = asked.find(path => ![...state.changes, ...removed].includes(path))
       if (missing !== undefined) return { value: { exitCode: 128, stdout: '', stderr: `fatal: pathspec '${missing}' did not match any files`, isStdoutTruncated: false, isStderrTruncated: false } }
@@ -644,7 +657,7 @@ test('✓ and ↑ with the executor\'s plan: the plan is shown in a question; on
   const asked: { question: string; options: unknown }[] = []
   let answer = 'Commit'
   engine(on, files, 'C:\\Mgr', [], new Map(), [], toasts)
-  const state = { head: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', branch: 'main', ahead: 0, changes: ['hooks/register.tsx', 'README.md'], pushed: false }
+  const state: Parameters<typeof planGit>[1] = { head: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', branch: 'main', ahead: 0, changes: ['hooks/register.tsx', 'README.md'], pushed: false }
   const calls: { argv: string[]; stdin?: string }[] = []
   planGit(on, state, calls)
   on('prompt.fill', (_, e) => {
@@ -665,6 +678,7 @@ test('✓ and ↑ with the executor\'s plan: the plan is shown in a question; on
     branch: 'main',
     head: state.head,
     files: ['hooks/register.tsx', 'README.md'],
+    hashes: pinsOf(['hooks/register.tsx', 'README.md']),
     message: 'Reports-given count\n\nCo-Authored-By: Claude <noreply@anthropic.com>',
     author: { name: 'newlife70723', email: 'newlife70723@users.noreply.github.com' },
   }
@@ -703,6 +717,26 @@ test('✓ and ↑ with the executor\'s plan: the plan is shown in a question; on
   expect(toasts.at(-1)).toContain('..\\other\\x.ts: outside the repo')
   expect(toasts.at(-1)).toContain('.env.local: a local-only file (.env)')
   expect(asked).toHaveLength(0)
+  // No "hashes": refused, saying how to pin the files.
+  files.set(planPath, JSON.stringify({ ...plan, hashes: undefined }))
+  await press('commit-hand-off-repos')
+  expect(toasts.at(-1)).toContain('"hashes" missing ({"<path>": "<its git hash-object sha>" or null for a deleted file}')
+  // A hash that is no sha: refused.
+  files.set(planPath, JSON.stringify({ ...plan, hashes: { 'README.md': 'later' } }))
+  await press('commit-hand-off-repos')
+  expect(toasts.at(-1)).toContain('"hashes" is not {"<path>"')
+  // A changed file the plan does not pin: refused, naming it.
+  files.set(planPath, JSON.stringify({ ...plan, hashes: pinsOf(['hooks/register.tsx']) }))
+  await press('commit-hand-off-repos')
+  expect(toasts.at(-1)).toBe('hand-off-repos: not committed: not in the plan\'s "hashes": README.md. Ask the executor for a new plan.')
+  // A file edited after the plan was written (paths matched ignoring case and slashes): refused, naming it.
+  state.blobs = { 'README.md': 'f'.repeat(40) }
+  files.set(planPath, JSON.stringify({ ...plan, hashes: { 'hooks\\Register.tsx': blobOf('hooks/register.tsx'), 'README.md': blobOf('README.md') } }))
+  await press('commit-hand-off-repos')
+  expect(toasts.at(-1)).toBe('hand-off-repos: not committed: changed since the plan: README.md. Ask the executor for a new plan.')
+  expect(asked).toHaveLength(0)
+  expect(gitRuns()).not.toContain('add')
+  delete state.blobs
 
   // The person says no: nothing is committed.
   files.set(planPath, JSON.stringify(plan))
@@ -713,6 +747,7 @@ test('✓ and ↑ with the executor\'s plan: the plan is shown in a question; on
   expect(asked[0]?.question).toContain(' M hooks/register.tsx')
   expect(asked[0]?.question).toContain('Reports-given count')
   expect(asked[0]?.question).toContain('Author and committer: newlife70723 <newlife70723@users.noreply.github.com>')
+  expect(asked[0]?.question).toContain('Contents: as planned (2 checked by git hash-object)')
   expect(toasts.at(-1)).toBe('hand-off-repos: not committed (your answer)')
   expect(gitRuns()).not.toContain('commit')
 
@@ -777,6 +812,7 @@ test('a plan may name any repo on the brief\'s Repo line: the waiting plan light
     branch: 'main',
     head: state.head,
     files: ['hooks/register.tsx'],
+    hashes: pinsOf(['hooks/register.tsx']),
     message: "Tag lines in the theme's blue",
     author: { name: 'newlife70723', email: 'newlife70723@users.noreply.github.com' },
   }
@@ -841,6 +877,7 @@ test('a commit plan with deletions: one removed by git rm (HEAD only) is left ou
     branch: 'main',
     head: state.head,
     files: ['src/app.ts', 'docker/work.key', 'docker/old.pem'],
+    hashes: pinsOf(['src/app.ts'], ['docker/work.key', 'docker/old.pem']),
     message: 'Take the keys out of the repo',
     author: { name: 'work-account', email: 'work@example.com' },
   }
@@ -865,6 +902,12 @@ test('a commit plan with deletions: one removed by git rm (HEAD only) is left ou
   expect(asked).toHaveLength(0)
   expect(calls.some(one => one.argv[1] === 'add')).toBe(false)
 
+  // A file pinned with content but deleted since (and the other way round, below in pinsOf): changed since the plan.
+  files.set(planPath, JSON.stringify({ ...plan, hashes: { ...plan.hashes, 'docker/old.pem': blobOf('docker/old.pem') } }))
+  await press()
+  expect(toasts.at(-1)).toBe('hand-off-repos: not committed: changed since the plan: docker/old.pem. Ask the executor for a new plan.')
+  expect(asked).toHaveLength(0)
+
   // Both deletions shown and committed: git add skips the one git rm staged, commit --only names all three.
   files.set(planPath, JSON.stringify(plan))
   await press()
@@ -877,7 +920,7 @@ test('a commit plan with deletions: one removed by git rm (HEAD only) is left ou
   // Only staged deletions: no git add at all.
   calls.length = 0
   state.staged = ['docker/work.key']
-  files.set(planPath, JSON.stringify({ ...plan, head: state.head, files: ['docker/work.key'] }))
+  files.set(planPath, JSON.stringify({ ...plan, head: state.head, files: ['docker/work.key'], hashes: pinsOf([], ['docker/work.key']) }))
   await press()
   expect(calls.some(one => one.argv[1] === 'add')).toBe(false)
   expect(calls.find(one => one.argv.includes('commit'))?.argv.slice(-2)).toEqual(['--', 'docker/work.key'])
@@ -907,7 +950,7 @@ test('a malformed plan lights the key and its press says what is wrong, naming t
     return { result: { answers: { [question]: 'Commit' } } } as never
   })
   const planPath = 'C:\\Mgr\\tasks\\hand-off-repos\\commit-plan.json'
-  const base = { repo: 'C:\\Users\\me\\claude-code-hand-off', branch: 'main', files: ['src/app.ts'], message: 'Fix it' }
+  const base = { repo: 'C:\\Users\\me\\claude-code-hand-off', branch: 'main', files: ['src/app.ts'], hashes: pinsOf(['src/app.ts']), message: 'Fix it' }
   const press = async (key = 'commit-hand-off-repos'): Promise<void> => {
     await $.command.run({ command: 'dispatch', args: '', ...RUN })
     await settled()

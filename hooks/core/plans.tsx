@@ -41,7 +41,26 @@ export function personOf(value: unknown): { name: string; email: string } | unde
   return name === undefined || email === undefined || !email.includes('@') ? undefined : { name, email }
 }
 
-const COMMIT_PLAN_KEYS = new Set(['repo', 'branch', 'head', 'files', 'message', 'author', 'committer'])
+const COMMIT_PLAN_KEYS = new Set(['repo', 'branch', 'head', 'files', 'hashes', 'message', 'author', 'committer'])
+
+/** How a plan pins its files, said where "hashes" is missing or wrong. */
+const HASHES_HOW = '{"<path>": "<its git hash-object sha>" or null for a deleted file}, one entry for each changed file'
+
+/** The "hashes" of a plan: path → blob sha (lower case) or null; undefined where it is not that shape. */
+function hashesOf(value: unknown): Record<string, string | null> | undefined {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const entries = Object.entries(value as Record<string, unknown>)
+  if (entries.length === 0) return undefined
+  const hashes: Record<string, string | null> = {}
+  for (const [path, hash] of entries) {
+    if (path.trim() === '') return undefined
+    if (hash === null) hashes[path] = null
+    else if (typeof hash === 'string' && /^([0-9a-f]{40}|[0-9a-f]{64})$/i.test(hash.trim())) hashes[path] = hash.trim().toLowerCase()
+    else return undefined
+  }
+
+  return hashes
+}
 
 const PUSH_PLAN_KEYS = new Set(['repo', 'branch', 'remote'])
 
@@ -70,6 +89,9 @@ export function readCommitPlan(text: string | undefined): PlanRead<CommitPlan> {
   if (plan.files === undefined) problems.push('"files" missing')
   else if (files === undefined || files.length === 0) problems.push('"files" is not a list of paths')
   else if (files.some(one => one === undefined)) problems.push('"files" holds an entry that is not a path')
+  const hashes = hashesOf(plan.hashes)
+  if (plan.hashes === undefined) problems.push(`"hashes" missing (${HASHES_HOW}; ✓ refuses a file changed since)`)
+  else if (hashes === undefined) problems.push(`"hashes" is not ${HASHES_HOW}`)
   const author = personOf(plan.author)
   if (plan.author === undefined) problems.push('"author" missing')
   else if (author === undefined) problems.push('"author" is neither {"name": "...", "email": "..."} nor "Name <email>"')
@@ -78,10 +100,10 @@ export function readCommitPlan(text: string | undefined): PlanRead<CommitPlan> {
     if (committer === undefined) problems.push('"committer" is neither {"name": "...", "email": "..."} nor "Name <email>"')
     else if (author !== undefined && (committer.name !== author.name || committer.email.toLowerCase() !== author.email.toLowerCase())) problems.push('"committer" differs from "author" (the mod commits with the author as committer too)')
   }
-  if (problems.length > 0 || author === undefined || head === undefined || files === undefined) return { problems }
+  if (problems.length > 0 || author === undefined || head === undefined || files === undefined || hashes === undefined) return { problems }
 
   return {
-    plan: { repo: textOf(plan.repo) as string, branch: textOf(plan.branch) as string, head: head.toLowerCase(), files: files as string[], message: textOf(plan.message) as string, author },
+    plan: { repo: textOf(plan.repo) as string, branch: textOf(plan.branch) as string, head: head.toLowerCase(), files: files as string[], hashes, message: textOf(plan.message) as string, author },
     notes: unusedKeysNote(plan, COMMIT_PLAN_KEYS, 'the mod commits only; a push needs its own plan and ↑'),
   }
 }
@@ -156,6 +178,36 @@ export async function personSaysYes($: EngineInterface, question: string, yes: s
   return answer === yes
 }
 
+/** The path of a `git status --porcelain=v1` line (a rename's new path; git's quotes taken off). */
+export function statusPathOf(line: string): string {
+  const path = line.slice(3)
+  const target = path.includes(' -> ') ? path.slice(path.lastIndexOf(' -> ') + 4) : path
+
+  return target.startsWith('"') && target.endsWith('"') ? target.slice(1, -1) : target
+}
+
+/**
+ * The plan's pinned files against the repo now: changed, a pinned file whose
+ * git hash-object differs from the plan (null: the file must be gone);
+ * unpinned, a file git lists as changed that "hashes" does not name. Paths
+ * matched ignoring case and slash direction. Undefined where git cannot run.
+ */
+async function filesChangedSince($: EngineInterface, repo: string, hashes: Record<string, string | null>, status: string): Promise<{ changed: string[]; unpinned: string[] } | undefined> {
+  const pinned = new Set(Object.keys(hashes).map(path => gitPathOf(path).toLowerCase()))
+  const listed = status.split(/\r?\n/).filter(line => line.trim() !== '').map(statusPathOf)
+  const unpinned = listed.filter(path => !pinned.has(gitPathOf(path).toLowerCase()))
+  const changed: string[] = []
+  for (const [path, hash] of Object.entries(hashes)) {
+    const now = await git($, repo, ['hash-object', '--', gitPathOf(path)])
+    if (now === undefined) return undefined
+    // A file that is not there (deleted) cannot be hashed: git answers with an error.
+    const current = now.code === 0 ? firstLineOf(now.out).toLowerCase() : null
+    if (current !== hash) changed.push(path)
+  }
+
+  return { changed, unpinned }
+}
+
 /**
  * ✓ with a commit plan: checks it against the repo, shows it, and on the
  * person's yes commits exactly those files with that message and author.
@@ -193,6 +245,10 @@ export async function commitByPlan($: EngineInterface, id: string, repos: readon
   const nowhere = plan.files.filter(file => !toAdd.includes(file) && !inHead.some(path => isUnder(path, file)))
   if (nowhere.length > 0) return `${id}: not committed: not in HEAD, the index or the working tree: ${nowhere.join(', ')}`
   if (status.out.trim() === '') return `${id}: nothing to commit in the planned files`
+  const changedSince = await filesChangedSince($, repo, plan.hashes, status.out)
+  if (changedSince === undefined) return `${id}: not committed: git could not read ${repo}`
+  if (changedSince.unpinned.length > 0) return `${id}: not committed: not in the plan's "hashes": ${changedSince.unpinned.join(', ')}. Ask the executor for a new plan.`
+  if (changedSince.changed.length > 0) return `${id}: not committed: changed since the plan: ${changedSince.changed.join(', ')}. Ask the executor for a new plan.`
   const author = `${plan.author.name} <${plan.author.email}>`
   const question = [
     `Commit in ${repo} (${plan.branch})?`,
@@ -204,6 +260,7 @@ export async function commitByPlan($: EngineInterface, id: string, repos: readon
     ...plan.message.trim().split(/\r?\n/).map(line => `  ${line}`),
     '',
     `Author and committer: ${author}`,
+    `Contents: as planned (${Object.keys(plan.hashes).length} checked by git hash-object)`,
     ...notes,
     'Nothing is pushed.',
   ].join('\n')
