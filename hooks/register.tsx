@@ -141,6 +141,12 @@ const here = {
   selfCtx: undefined as number | undefined,
   /** True while reports are being passed into the manager (one pass at a time). */
   isDelivering: false,
+  /** The notes in the manager folder's notes.md, as last read. */
+  notes: [] as Note[],
+  /** The NOTES header pressed open: the unpinned notes show too. */
+  isNotesOpen: false,
+  /** Notes shown whole (by their line), not cut to one row. */
+  notesWhole: new Set<string>(),
   /** Per task (id in lower case): reports written in reports.jsonl and not given to the manager yet, as the last pass counted. */
   unsent: {} as Record<string, number>,
   /** Per task: the count given in this run, a floor where the store and reports-given.json could not be written. */
@@ -202,6 +208,45 @@ const sepOf = (path: string): string => (path.includes('\\') ? '\\' : '/')
 const keyOf = (path: string): string => path.replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase()
 const join = (folder: string, ...parts: string[]): string => [folder.replace(/[\\/]+$/, ''), ...parts].join(sepOf(folder))
 const fit = (text: string, room: number): string => (text.length > room ? `${text.slice(0, Math.max(0, room - 1))}…` : text)
+
+/** The terminal cells a character takes: two for CJK, Hangul, full-width forms and emoji, none for a combining mark or variation selector, else one. */
+export function cellOf(char: string): number {
+  const code = char.codePointAt(0) ?? 0
+  if ((code >= 0x300 && code <= 0x36f) || (code >= 0xfe00 && code <= 0xfe0f) || code === 0x200d) return 0
+  const isWide =
+    (code >= 0x1100 && code <= 0x115f) ||
+    (code >= 0x2e80 && code <= 0x303e) ||
+    (code >= 0x3041 && code <= 0x33ff) ||
+    (code >= 0x3400 && code <= 0x4dbf) ||
+    (code >= 0x4e00 && code <= 0x9fff) ||
+    (code >= 0xa000 && code <= 0xa4cf) ||
+    (code >= 0xac00 && code <= 0xd7a3) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xfe30 && code <= 0xfe4f) ||
+    (code >= 0xff00 && code <= 0xff60) ||
+    (code >= 0xffe0 && code <= 0xffe6) ||
+    (code >= 0x1f300 && code <= 0x1faff) ||
+    (code >= 0x20000 && code <= 0x3fffd)
+
+  return isWide ? 2 : 1
+}
+
+/** The terminal cells a text takes in one row. */
+export const cellsOf = (text: string): number => [...text].reduce((sum, char) => sum + cellOf(char), 0)
+
+/** A text cut to `room` terminal cells, `…` at the end where it is cut. */
+export function fitCells(text: string, room: number): string {
+  if (cellsOf(text) <= room) return text
+  let used = 0
+  let kept = ''
+  for (const char of text) {
+    if (used + cellOf(char) > room - 1) break
+    used += cellOf(char)
+    kept += char
+  }
+
+  return `${kept}…`
+}
 
 /**
  * DISPATCH_FOLDER, where set, names the manager folder for this session (and
@@ -1086,6 +1131,7 @@ async function refresh($: EngineInterface): Promise<void> {
   await checkSetupWatch($).catch(() => undefined)
   await checkPlaces($).catch(() => undefined)
   await deliverReports($).catch(() => undefined)
+  await readNotes($).catch(() => undefined)
   await keepRootRules($).catch(() => undefined)
   await checkGit($, isChanged)
 }
@@ -1596,6 +1642,86 @@ async function stopExecutor($: EngineInterface, id: string): Promise<string> {
   const ran = await claude($, ['stop', live.id])
 
   return ran?.exitCode === 0 ? `Stopped ${sessionNameOf(id)}; ${TOOL_PREFIX}send_executor wakes it again.` : `Could not stop ${sessionNameOf(id)}: ${(ran?.out ?? '').trim().slice(0, 300)}`
+}
+
+// ---- notes ---------------------------------------------------------------------
+//
+// The person's notes, in the manager folder's notes.md, one per line:
+// `- yyyy-MM-dd [task] 📌 text` (the task and 📌, pinned, optional). The pane
+// shows them above the cards: pinned ones always, the rest under the NOTES
+// header. ✕ moves a note to notes-deleted.md with the time it was deleted,
+// never shown, so the manager can put it back on request.
+
+const NOTES_FILE = 'notes.md'
+const NOTES_DELETED_FILE = 'notes-deleted.md'
+const PIN_GLYPH = '📌'
+/** What ＋ on the NOTES header puts in the prompt: the person types the note and sends it. */
+const NOTE_COMMAND = '/dispatch note '
+const NOTES_HEAD = '# Notes\n\nOne note per line: `- yyyy-MM-dd [task] 📌 text` (the task and 📌, pinned, optional). The DISPATCH pane shows them; ✕ there moves a note to notes-deleted.md.\n\n'
+
+export type Note = { date: string; task?: string; text: string; isPinned: boolean; line: string }
+
+/** The notes in a notes.md, in file order; any other line is left out. */
+export function notesOf(text: string): Note[] {
+  return text.split(/\r?\n/).flatMap(line => {
+    const match = /^- (\d{4}-\d\d-\d\d)(?: \[([^\]]+)\])?( 📌)? (.+)$/u.exec(line.trimEnd())
+    if (match === null) return []
+    const task = match[2]?.trim()
+
+    return [{ date: match[1] as string, ...(task === undefined || task === '' ? {} : { task }), text: (match[4] as string).trim(), isPinned: match[3] !== undefined, line: line.trimEnd() }]
+  })
+}
+
+/** A note as its notes.md line. */
+export const noteLineOf = (note: Omit<Note, 'line'>): string => `- ${note.date}${note.task === undefined ? '' : ` [${note.task}]`}${note.isPinned ? ` ${PIN_GLYPH}` : ''} ${note.text.replace(/\s*\r?\n\s*/g, ' ').trim()}`
+
+/** `/dispatch note` text: an optional leading `[<id>]`, then the note. */
+export function noteInputOf(input: string): { task?: string; text: string } {
+  const match = /^\s*\[([^\]]+)\]\s*(.*)$/s.exec(input)
+  const task = match?.[1]?.trim()
+
+  return match === null || task === undefined || task === '' ? { text: input.trim() } : { task, text: (match[2] ?? '').trim() }
+}
+
+/** Reads notes.md into the pane's state; redraws where it changed. */
+async function readNotes($: EngineInterface): Promise<void> {
+  if (here.folder === undefined) return
+  const notes = notesOf((await readText($, join(here.folder, NOTES_FILE))) ?? '')
+  if (JSON.stringify(notes) === JSON.stringify(here.notes)) return
+  here.notes = notes
+  $.ui.invalidate('ui.render')
+}
+
+/** Adds a note at the end of notes.md (made with its head where there is none). */
+async function addNote($: EngineInterface, input: string, at: Date): Promise<string> {
+  if (here.folder === undefined) return 'No manager folder yet.'
+  const { task, text } = noteInputOf(input)
+  if (text === '') return 'Nothing to note: /dispatch note [<id>] <text>'
+  const path = join(here.folder, NOTES_FILE)
+  const before = (await readText($, path)) ?? NOTES_HEAD
+  const line = noteLineOf({ date: stampOf(at).slice(0, 10), ...(task === undefined ? {} : { task }), text, isPinned: false })
+  await $.fs.write(path, `${before}${before.endsWith('\n') ? '' : '\n'}${line}\n`)
+  await readNotes($)
+
+  return `Noted in ${path}: ${line.slice(2)}`
+}
+
+/** 📌 or ✕ on a note: re-reads notes.md and changes that line (the first line equal to it); ✕ moves it to notes-deleted.md with the time. */
+async function changeNote($: EngineInterface, note: Note, change: 'pin' | 'delete', at: Date): Promise<void> {
+  if (here.folder === undefined) return
+  const path = join(here.folder, NOTES_FILE)
+  const lines = ((await readText($, path)) ?? '').split('\n')
+  const index = lines.findIndex(line => line.trimEnd() === note.line)
+  if (index < 0) return
+  if (change === 'pin') lines[index] = noteLineOf({ ...note, isPinned: !note.isPinned })
+  else {
+    lines.splice(index, 1)
+    const deletedPath = join(here.folder, NOTES_DELETED_FILE)
+    const deleted = (await readText($, deletedPath)) ?? '# Deleted notes\n\nOne per line: `- <deleted at> | <the note as it was in notes.md>`. The manager puts one back on request.\n\n'
+    await $.fs.write(deletedPath, `${deleted}${deleted.endsWith('\n') ? '' : '\n'}- ${stampOf(at)} | ${note.line.slice(2)}\n`)
+  }
+  await $.fs.write(path, lines.join('\n'))
+  await readNotes($)
 }
 
 // ---- deleting a task ---------------------------------------------------------
@@ -2894,6 +3020,7 @@ function managerRules(folder: string, model: ExecutorModel, mode: ExecutorMode =
     '',
     '## What the manager does',
     `- Keeps ${join(folder, 'tasks.md')} up to date: one row per task (| Id | Status | Where | Waiting on | Updated |). Status is one of running, needs you, blocked, done. Only tasks this manager started and runs through its executors belong here: never list work decided or done elsewhere.`,
+    `- Keeps the person's notes in ${join(folder, NOTES_FILE)}: one note per line, \`- yyyy-MM-dd [<task id>] ${PIN_GLYPH} <text>\` (the task id and ${PIN_GLYPH}, pinned, optional), appended at the end; the DISPATCH pane shows them above the cards. When the person says 記一下 (or "note this", "remember to"), add their words as a note (today's date, the task id where it is about one task) and confirm in one line. At the start of a conversation, mention the open notes in a few words, pinned ones first. Notes the person removed (✕ in the pane) are in ${join(folder, NOTES_DELETED_FILE)} (\`- <deleted at> | <the note>\`): put one back into ${NOTES_FILE} only when asked. /dispatch note [<id>] <text> adds one too.`,
     '- Starts, resumes and stops executors; relays their questions to the person and the answers back.',
     '- Reports to the person when a task is done, when an executor needs them, or when something failed; nothing else unless asked.',
     '- Does not do task work itself, and does admin work itself (see Admin work and task work).',
@@ -3346,9 +3473,13 @@ export const register: Register = on => {
     }
     const show = /^show\s+(.+)$/i.exec(args)
     if (show !== null) here.chosen = (show[1] ?? '').trim()
+    // /dispatch note [<id>] <text>: a note at the end of notes.md.
+    const noted = /^note\s+(.+)$/is.exec(args)
+    if (noted !== null) return { text: await addNote($, noted[1] ?? '', new Date()) }
     // /dispatch close: no card open (the way back where an open card cannot be drawn).
     if (/^close$/i.test(args)) here.expanded = undefined
     here.board = await readBoard($, here.folder, here.chosen)
+    await readNotes($).catch(() => undefined)
     // /dispatch reads git, the executors' context and whether hand-off is there again too.
     await checkContext($).catch(() => undefined)
     await publishMarks($).catch(() => undefined)
@@ -3654,9 +3785,11 @@ export const register: Register = on => {
                   <Text color={edgeColourOf(one.id)}>{'■ '}</Text>
                 </Text>
               )
+              // A note about this task: 📝 at the end of its name (two cells taken from the name, so the row keeps its width).
+              const hasNote = here.notes.some(note => note.task?.toLowerCase() === one.id.toLowerCase())
               const name = (
                 <Text color={look.kind === 'done' ? MUTED : undefined} weight="bold">
-                  {fit(one.id, idCells).padEnd(idCells)}
+                  {hasNote ? `${fit(one.id, idCells - 2).padEnd(idCells - 2)}📝` : fit(one.id, idCells).padEnd(idCells)}
                 </Text>
               )
               const repo = here.board.repos[one.id]
@@ -4069,6 +4202,68 @@ export const register: Register = on => {
      * NEW TASK and RESTORE, under the status strip and above the cards, whole,
      * in as many rows as the pane's width needs; then the snapshot list RESTORE opened.
      */
+    /**
+     * NOTES, above the cards: the header (its count, ▼ / ▲) opens and closes
+     * the unpinned notes; pinned notes always show. Each note: 📌 pins or
+     * unpins it, its text (one row, cut) shows it whole when pressed, ✕ moves
+     * it to notes-deleted.md.
+     */
+    /** The cells a note's text has in one row: the pane less its frame, the NOTES box's, 📌, ▸ and ✕. */
+    const noteCells = Math.max(8, room - FRAME_CELLS - 4 - 4 - 3 - 3)
+    const noteRow = (note: Note, at: number) => {
+      const isWhole = here.notesWhole.has(note.line)
+      const shown = `${note.date.slice(5)}${note.task === undefined ? '' : ` ${note.task}`} · ${note.text}`
+      const toggleWhole = (): void => {
+        if (isWhole) here.notesWhole.delete(note.line)
+        else here.notesWhole.add(note.line)
+        $.ui.invalidate('ui.render')
+      }
+
+      // One row, cut by terminal cells (a CJK or full-width character, an emoji: two), with ▸ to show it whole; the text itself is no key, so the pointer never inverts it.
+      const isLong = cellsOf(shown) > noteCells
+
+      return (
+        <Box key={`note-${at}`} flexDirection="row">
+          <Button key={`note-pin-${at}`} plain label={`${note.isPinned ? 'Unpin' : 'Pin'} the note: ${note.text}`} onPress={() => void changeNote($, note, 'pin', new Date()).catch(() => undefined)}>
+            <Text color={MUTED}>{note.isPinned ? ` ${PIN_GLYPH} ` : ' ○  '}</Text>
+          </Button>
+          <Box flexGrow={1} flexShrink={1}>
+            <Text color={note.isPinned ? undefined : MUTED} wrap="wrap">
+              {isWhole || !isLong ? shown : fitCells(shown, noteCells)}
+            </Text>
+          </Box>
+          {isLong ? (
+            <Button key={`note-text-${at}`} plain label={`${isWhole ? 'Shorten' : 'Show whole'}: ${note.text}`} onPress={toggleWhole}>
+              <Text color={MUTED}>{isWhole ? ' ▾ ' : ' ▸ '}</Text>
+            </Button>
+          ) : (
+            <Box width={3} flexShrink={0} />
+          )}
+          <Button key={`note-delete-${at}`} plain label={`Delete the note: ${note.text}`} onPress={() => void changeNote($, note, 'delete', new Date()).catch(() => undefined)}>
+            <Text color={MUTED}>{' ✕ '}</Text>
+          </Button>
+        </Box>
+      )
+    }
+    // NOTES in a dim rounded box of its own, under ≡ FOLDER: the header (count, ▼ / ▲) and ＋, which puts "/dispatch note " in the prompt.
+    const notesSection = here.isManager && (
+      <Box key="notes" flexDirection="column" borderStyle="round" borderColor={TRACK} paddingX={1} marginTop={1}>
+        <Box flexDirection="row">
+          <Box flexGrow={1} flexShrink={1}>
+            <Button key="notes-toggle" plain label={`${here.isNotesOpen ? 'Close' : 'Open'} the notes`} onPress={() => {
+              here.isNotesOpen = !here.isNotesOpen
+              $.ui.invalidate('ui.render')
+            }}>
+              <Text color={MUTED} weight="bold">{`📝 NOTES (${here.notes.length}) ${here.isNotesOpen ? '▲' : '▼'}`}</Text>
+            </Button>
+          </Box>
+          <Button key="notes-add" plain label="Add a note" onPress={() => void $.prompt.fill({ text: NOTE_COMMAND }).catch(() => undefined)}>
+            <Text color={MUTED} weight="bold">{' ＋ '}</Text>
+          </Button>
+        </Box>
+        {here.notes.map((note, at) => (note.isPinned || here.isNotesOpen ? noteRow(note, at) : null))}
+      </Box>
+    )
     const workKeys = (
       <Box flexDirection="column">
         {keyRowsOf(
@@ -4148,6 +4343,7 @@ export const register: Register = on => {
             </Text>
           </Box>
         )}
+        {notesSection}
         <Box marginTop={1}>{workView(room - FRAME_CELLS, workKeys)}</Box>
       </Box>
     )

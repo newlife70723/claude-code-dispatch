@@ -2867,3 +2867,103 @@ test('🗑 on each card row, far right: dim while delete would be refused; press
   expect(await pane.findAll({ type: 'Button', key: 'delete-CA-graphmail' })).toHaveLength(0)
   await pane.unmount()
 })
+
+test('notes: notes.md parsed (date, task, 📌, text; other lines left out); NOTES, in its own box under ≡ FOLDER, shows its count and the pinned ones, ▼ opens the rest, ＋ starts /dispatch note; 📌 pins, ✕ moves a note to notes-deleted.md, a press shows it whole; a task with a note gets 📝; /dispatch note adds one', async ($, on) => {
+  const files = sessionFiles()
+  const long = 'the rotation runbook for the ClientSecret, with every step written out so it is far too long for one row of the pane'
+  files.set('C:\\Mgr\\notes.md', ['# Notes', '', 'Some words that are not a note.', '- 2026-12-09 [CA-graphmail] 📌 主管的執行時取 key 腳本（容器/docker/node 三層），晚點討論', `- 2026-12-08 ${long}`, '- not a date line', ''].join('\n'))
+  sessionEngine(on, 'C:\\Mgr', files)
+  const fills: string[] = []
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+
+    return { isFilled: true }
+  })
+  const texts = async (): Promise<string[]> => {
+    const pane = await $.ui.mount(PANE)
+    const found = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
+    await pane.unmount()
+
+    return found
+  }
+  const press = async (key: string): Promise<void> => {
+    const pane = await $.ui.mount(PANE)
+    await pane.press({ key })
+    await settled()
+    await pane.unmount()
+  }
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // Closed: the header with both notes counted, the pinned note alone; the card of its task carries 📝.
+  let shown = await texts()
+  expect(shown).toContain('📝 NOTES (2) ▼')
+  // The CJK note: one row at the real width (53 columns: its text has 35 cells), cut by terminal cells, not characters, with … and a ▸ key; its text is no key (no inverted block under the pointer).
+  const cells = (text: string): number => [...text].reduce((sum, char) => sum + (/[ᄀ-ᅟ⺀-〾ぁ-㏿㐀-䶿一-鿿가-힣＀-｠]/u.test(char) ? 2 : 1), 0)
+  const cjk = shown.find(one => one.startsWith('12-09 CA-graphmail · 主管')) ?? ''
+  expect(cjk.endsWith('…')).toBe(true)
+  expect(cells(cjk)).toBeLessThanOrEqual(35)
+  expect(cells(cjk)).toBeGreaterThanOrEqual(33)
+  const keys = await $.ui.mount(PANE)
+  expect(((await keys.findAll({ type: 'Button' })) as unknown as { key?: string }[]).map(one => one.key).filter(key => key?.startsWith('note-'))).toEqual(['note-pin-0', 'note-text-0', 'note-delete-0'])
+  expect((await keys.find({ type: 'Text', text: ' ▸ ' }))).toBeDefined()
+  await keys.unmount()
+  expect(shown.some(one => one.includes('rotation runbook'))).toBe(false)
+  expect(shown.some(one => /^CA-gra.*📝$/.test(one))).toBe(true)
+  expect(shown.some(one => /^hand-off.*📝$/.test(one))).toBe(false)
+  // The notes sit right under ≡ FOLDER, above the task part (counters, strip, NEW TASK and RESTORE, cards), in a dim rounded box of their own.
+  const notesAt = shown.findIndex(one => one.startsWith('📝 NOTES'))
+  expect(notesAt).toBeGreaterThan(shown.findIndex(one => one.includes('≡ FOLDER')))
+  expect(notesAt).toBeLessThan(shown.indexOf('need you'))
+  expect(notesAt).toBeLessThan(shown.findIndex(one => one.includes('NEW TASK')))
+  const box = await $.ui.mount(PANE)
+  expect((await box.find({ type: 'Box', key: 'notes' }))?.props).toMatchObject({ borderStyle: 'round', borderColor: '#4a5060' })
+  // ＋ on the header puts "/dispatch note " in the prompt for the person to finish.
+  await box.press({ key: 'notes-add' })
+  await settled()
+  await box.unmount()
+  expect(fills.at(-1)).toBe('/dispatch note ')
+
+  // ▼: the unpinned note too, cut to one row; pressed, whole.
+  await press('notes-toggle')
+  const pane = await $.ui.mount(PANE)
+  expect((await pane.find({ type: 'Text', text: '📝 NOTES (2) ▲' }))).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: `12-08 · ${long}` })).toBeUndefined()
+  expect((await pane.find({ type: 'Text', text: /^12-08 · the rotation runbook.*…$/ }))).toBeDefined()
+  await pane.unmount()
+  await press('note-text-1')
+  const whole = await $.ui.mount(PANE)
+  expect((await whole.find({ type: 'Text', text: `12-08 · ${long}` }))?.props.wrap).toBe('wrap')
+  await whole.unmount()
+
+  // 📌 on the second: pinned in notes.md; ✕ on the first: out of notes.md, into notes-deleted.md with the time.
+  await press('note-pin-1')
+  expect(files.get('C:\\Mgr\\notes.md')).toContain(`- 2026-12-08 📌 ${long}`)
+  await press('note-delete-0')
+  expect(files.get('C:\\Mgr\\notes.md')).not.toContain('主管')
+  expect(files.get('C:\\Mgr\\notes.md')).toContain('Some words that are not a note.')
+  expect(files.get('C:\\Mgr\\notes-deleted.md')).toMatch(/\n- \d{4}-\d\d-\d\d \d\d:\d\d \| 2026-12-09 \[CA-graphmail\] 📌 主管的執行時取 key 腳本/)
+  shown = await texts()
+  expect(shown).toContain('📝 NOTES (1) ▲')
+  expect(shown.some(one => /^CA-gra.*📝$/.test(one))).toBe(false)
+
+  // Closed again: the pinned note still shows.
+  await press('notes-toggle')
+  shown = await texts()
+  expect(shown.some(one => one.includes('rotation runbook'))).toBe(true)
+
+  // /dispatch note, with a task and without.
+  const said = ((await $.command.run({ command: 'dispatch', args: 'note [hand-off-repos] check the README', ...RUN })) as { text?: string }).text ?? ''
+  expect(said).toMatch(/^Noted in C:\\Mgr\\notes\.md: \d{4}-\d\d-\d\d \[hand-off-repos\] check the README$/)
+  await $.command.run({ command: 'dispatch', args: 'note call Rex', ...RUN })
+  expect(files.get('C:\\Mgr\\notes.md')).toMatch(/\n- \d{4}-\d\d-\d\d call Rex\n$/)
+  shown = await texts()
+  expect(shown).toContain('📝 NOTES (3) ▼')
+  expect(shown.some(one => /^hand-off.*📝$/.test(one))).toBe(true)
+
+  // The manager's rules say where notes are and what 記一下 means.
+  const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
+  expect(rules).toContain('C:\\Mgr\\notes.md')
+  expect(rules).toContain('記一下')
+  expect(rules).toContain('C:\\Mgr\\notes-deleted.md')
+})
