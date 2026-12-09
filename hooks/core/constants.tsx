@@ -68,6 +68,8 @@ export const here = {
   isTabRead: false,
   /** Per task (id in lower case): the outcome of the last ✓ / ↑ press, shown on its card for GIT_MARK_MS. */
   gitMarks: {} as Record<string, { text: string; isOk: boolean; at: number }>,
+  /** In the secretary session: the request it works on now (from its last "[secretary] request <id>" prompt). */
+  secretaryRequest: undefined as string | undefined,
   notes: [] as Note[],
   /** The NOTES header pressed open: the unpinned notes show too. */
   isNotesOpen: false,

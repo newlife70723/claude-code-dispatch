@@ -214,6 +214,8 @@ export async function findTaskDir($: EngineInterface, folder: string, id: string
 
 /** A task's folder as the board last found it. */
 export function dirOf(id: string): string {
+  // The secretary is no task: its folder is in the manager folder.
+  if (id.toLowerCase() === 'secretary' && here.folder !== undefined) return join(here.folder, 'secretary')
   const found = here.board.dirs[id] ?? Object.entries(here.board.dirs).find(([key]) => key.toLowerCase() === id.toLowerCase())?.[1]
 
   return found ?? newTaskDirOf(here.folder ?? '', id)

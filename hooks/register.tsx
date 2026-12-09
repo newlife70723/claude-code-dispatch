@@ -1,4 +1,5 @@
 import { drawManagerPane } from './modules/manager'
+import { SECRETARY, logSecretary, proposeCapability, registerSecretaryTools, secretaryDelete, secretaryNoteOf } from './core/secretary'
 
 // dispatch: one folder is the "manager" of a person's work. A Claude session
 // started there hands each task to an executor (an agent type this mod
@@ -47,6 +48,8 @@ export const register: Register = on => {
       .register({ name: 'dispatch', description: "The manager folder: its tasks; setup [folder] chooses it, show <id> opens a task, handoff on|off the 🤝 key, model [opus|sonnet|haiku|fable|inherit] the executors' model, executors [session|subagent] how they run, taskroot [folder] where new task folders go, repomd on|off whether executors read their repos' CLAUDE.md" })
       .catch(() => undefined)
     await settle($, true).catch(() => undefined)
+    // The secretary session: its own tools.
+    if (!here.isManager && (await selfTask($).catch(() => '')) === SECRETARY) await registerSecretaryTools($).catch(() => undefined)
 
     return started
   })
@@ -214,6 +217,13 @@ export const register: Register = on => {
     if (!here.isManager && e.command === undefined) {
       const task = await selfTask($).catch(() => '')
       if (task === '') return next(e)
+      if (task === SECRETARY && here.folder !== undefined) {
+        // Which request it works on now, for its log.
+        const asked = /\[secretary\] request (r[0-9a-z]+)/i.exec(e.text)?.[1]
+        if (asked !== undefined) here.secretaryRequest = asked
+
+        return next({ ...e, context: [...(e.context ?? []), secretaryNoteOf(here.folder)] })
+      }
 
       return next({ ...e, context: [...(e.context ?? []), selfNoteOf(task, taskFolderOf(task))] })
     }
@@ -250,6 +260,18 @@ export const register: Register = on => {
       const note = await autoNoteFor($, e.agentId).catch(() => undefined)
 
       return note === undefined ? done : { ...done, context: [...(done.context ?? []), note] }
+    }
+    // The secretary session: its own tools answered here; every tool call goes into its log (by the mod, not the model).
+    if (!here.isManager && e.agentId === undefined && here.self?.task === SECRETARY && here.folder !== undefined) {
+      const folder = here.folder
+      const call = e as unknown as Record<string, unknown>
+      const tool = String(e.tool)
+      const own = tool === `${TOOL_PREFIX}secretary_delete` ? await secretaryDelete($, call).catch((error: unknown) => `dispatch: ${String(error)}`) : tool === `${TOOL_PREFIX}propose_capability` ? await proposeCapability($, call, 'secretary').catch((error: unknown) => `dispatch: ${String(error)}`) : undefined
+      const done = own === undefined ? await next(e) : { result: own }
+      const input = JSON.stringify(Object.fromEntries(Object.entries(call).filter(([key]) => !['tool', 'agentId', 'toolUseId'].includes(key)))).slice(0, 400)
+      await logSecretary($, folder, { event: 'tool', request: here.secretaryRequest ?? '-', tool: e.tool, input, denied: done.deny ?? undefined, result: String(done.result ?? '').slice(0, 300) }).catch(() => undefined)
+
+      return done
     }
     // An executor running as its own session: its own fill against its task's auto hand-off fill.
     if (!here.isManager && e.agentId === undefined) {

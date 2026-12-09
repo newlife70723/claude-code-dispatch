@@ -61,6 +61,12 @@ function engine(
   on('fs.read', (_, e) => (files.has(e.path) ? { value: files.get(e.path) ?? '' } : { deny: 'no such file' }))
   // A folder exists where a file lies in it.
   on('fs.exists', (_, e) => ({ value: files.has(e.path) || [...files.keys()].some(path => path.toLowerCase().startsWith(`${e.path.toLowerCase().replace(/\\+$/, '')}\\`)) }))
+  on('fs.stat', (_, e) => {
+    if (files.has(e.path)) return { value: { kind: 'file' as const, size: (files.get(e.path) ?? '').length, mtimeMs: 0, isLink: false } }
+    const isDir = [...files.keys()].some(path => path.toLowerCase().startsWith(`${e.path.toLowerCase().replace(/\\+$/, '')}\\`))
+
+    return isDir ? { value: { kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false } } : { deny: 'no such file' }
+  })
   on('fs.list', (_, e) => {
     const dir = `${e.path.replace(/\\+$/, '')}\\`
     const inside = [...files.keys()].filter(path => path.startsWith(dir)).map(path => path.slice(dir.length))
@@ -1963,7 +1969,7 @@ test('session mode (the default): the manager starts and messages executors thro
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
 
-  expect(tools).toEqual(['start_executor', 'send_executor', 'stop_executor', 'open_trust_window', 'snapshot_task'])
+  expect(tools).toEqual(['start_executor', 'send_executor', 'stop_executor', 'open_trust_window', 'snapshot_task', 'request_secretary', 'propose_capability'])
   const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
   expect(rules).toContain('mcp__dispatch__start_executor with task "<id>"')
   expect(rules).toContain('mcp__dispatch__send_executor (task "<id>")')
@@ -3221,7 +3227,7 @@ test('tabs: a round pixel icon per module at the top (a compass for manager, a t
 
   // /dispatch tab: back to the manager; an unknown tab says which there are and shows the manager.
   const said = ((await $.command.run({ command: 'dispatch', args: 'tab nope', ...RUN })) as { text?: string }).text ?? ''
-  expect(said).toBe('No tab "nope"; the tabs are manager, jira. Showing manager.')
+  expect(said).toBe('No tab "nope"; the tabs are manager, jira, secretary. Showing manager.')
   expect(store.get('pane-tab')).toBe('manager')
   expect(((await $.command.run({ command: 'dispatch', args: 'tab JIRA', ...RUN })) as { text?: string }).text).toBe('Tab: jira')
   await press('tab-manager')
@@ -3272,4 +3278,188 @@ test('an open card whose progress.md is huge (a 50,000-character Now, 120 questi
   expect(await isOpen()).toBe(true)
   expect(await run('close')).toBe('Every card is closed.')
   expect(await isOpen()).toBe(false)
+})
+
+test('secretary: request_secretary checks the capability and the commands; off, it waits for the tab; on, the mod asks the person with the exact commands, and on Approve starts the secretary in dontAsk with the capability allowed and sends the request; its report ends the request', async ($, on) => {
+  const files = sessionFiles()
+  const listed: Record<string, unknown>[] = []
+  const { runs, sends, prompts } = sessionEngine(on, 'C:\\Mgr', files, { listed })
+  const asked: string[] = []
+  let answer = 'Approve'
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+    asked.push(question)
+
+    return { result: { answers: { [question]: answer } } } as never
+  })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const call = async (input: Record<string, unknown>): Promise<string> => String((await $.tool.call({ tool: 'mcp__dispatch__request_secretary', ...input } as never)).result ?? '')
+  const dir = 'C:\\Mgr\\secretary'
+  const requests = (): { id: string; status: string; how?: string }[] => (files.get(`${dir}\\requests.jsonl`) ?? '').trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+
+  // An unknown capability, or a command that does not fit it: refused before anything is asked.
+  expect(await call({ task: 'CA-graphmail', ref: '#5', what: 'x', commands: ['az storage blob upload -f a'], capability: 'nope' })).toContain('No capability "nope"')
+  expect(await call({ task: 'CA-graphmail', ref: '#5', what: 'x', commands: ['az group delete -n x'], capability: 'az-upload' })).toContain('do not fit Azure 上傳')
+  expect(asked).toEqual([])
+
+  // Off: it waits for the person in the secretary tab.
+  const waiting = await call({ task: 'CA-graphmail', ref: '#5', what: 'Upload the build', commands: ['az storage blob upload -f dist\\app.zip -c builds'], capability: 'az-upload' })
+  expect(waiting).toContain('Waiting for the person in the secretary tab: 需要：Azure 上傳')
+  expect(requests().at(-1)?.status).toBe('waiting')
+  expect(asked).toEqual([])
+
+  // On (switched on in toggles.json): the mod's question names the exact commands; Approve starts the secretary and sends the request.
+  files.set(`${dir}\\toggles.json`, JSON.stringify({ on: { 'az-upload': new Date().toISOString() }, once: [] }))
+  const sent = await call({ task: 'CA-graphmail', ref: '#6', what: 'Upload the build', commands: ['az storage blob upload -f dist\\app.zip -c builds'], capability: 'az-upload' })
+  expect(asked[0]).toContain('Secretary request from CA-graphmail #6 (Azure 上傳):')
+  expect(asked[0]).toContain('  az storage blob upload -f dist\\app.zip -c builds')
+  expect(sent).toContain('Sent to the secretary')
+  const bg = runs.find(run => run.argv.includes('--bg'))
+  expect(bg?.cwd).toBe(dir)
+  expect(bg?.argv).toEqual(expect.arrayContaining(['--name', 'dispatch-secretary', '--permission-mode', 'dontAsk', '--append-system-prompt-file', `${dir}\\rules.md`]))
+  const settings = JSON.parse(files.get(`${dir}\\.claude\\settings.local.json`) ?? '{}') as { permissions: { allow: string[]; deny: string[] } }
+  expect(settings.permissions.allow).toEqual(expect.arrayContaining(['Bash(az storage blob upload:*)', 'Write(//c/Mgr/secretary/**)']))
+  expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Bash(git push:*)', 'mcp__claude_ai_Gmail__send_message', 'Write(//c/Mgr/secretary/toggles.json)']))
+  // "az:*" (off) is not denied, as it would block the upload; in dontAsk mode it is refused anyway.
+  expect(settings.permissions.deny).not.toContain('Bash(az:*)')
+  expect(sends.at(-1)?.to).toBe('dispatch-secretary')
+  const id = requests().at(-1)?.id ?? ''
+  expect(sends.at(-1)?.text).toContain(`[secretary] request ${id} (from CA-graphmail #6, capability az-upload`)
+  expect(requests().at(-1)).toMatchObject({ status: 'approved', how: 'question' })
+
+  // Not now: refused, nothing sent.
+  answer = 'Not now'
+  const before = sends.length
+  expect(await call({ task: 'CA-graphmail', ref: '#7', what: 'Again', commands: ['az storage blob upload -f b'], capability: 'az-upload' })).toContain('refused by the person')
+  expect(sends.length).toBe(before)
+
+  // The secretary's report reaches the manager and closes its request.
+  files.set(`${dir}\\reports.jsonl`, `${JSON.stringify({ at: 'x', session: 's', answer: `STATUS: DONE request ${id}\nUploaded.` })}\n`)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  expect(prompts.some(one => one.text.startsWith('[dispatch] Report from secretary'))).toBe(true)
+  expect(requests().filter(one => one.id === id).at(-1)?.status).toBe('done')
+  const log = files.get(`${dir}\\log.jsonl`) ?? ''
+  for (const event of ['"approved"', '"sent"', '"refused"', '"reported"']) expect(log).toContain(event)
+  expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('## The secretary (小秘書)')
+})
+
+test('secretary tab: a waiting request shows 開啟一次 / 一直開啟 / 拒絕 (high: no 一直開啟); toggles switch low and mid capabilities (high has none), a mid one is off after 2 h; proposals 核准 / 拒絕; trash batches listed', async ($, on) => {
+  const files = sessionFiles()
+  const dir = 'C:\\Mgr\\secretary'
+  const listed: Record<string, unknown>[] = []
+  const { sends } = sessionEngine(on, 'C:\\Mgr', files, { listed })
+  const ago = (hours: number): string => new Date(Date.now() - hours * 3_600_000).toISOString()
+  const upload = { id: 'rup1', at: ago(0), task: 'CA-graphmail', ref: '#8', what: 'Upload the build', commands: ['az storage blob upload -f a.zip -c builds'], capability: 'az-upload', status: 'waiting' }
+  const mail = { id: 'rmail1', at: ago(0), task: 'IUW-2011', ref: '#9', what: 'Mail the release note', commands: ['send to team'], capability: 'mail-send', status: 'waiting' }
+  files.set(`${dir}\\requests.jsonl`, `${JSON.stringify(upload)}\n${JSON.stringify(mail)}\n`)
+  // jira-comment (mid) was switched on 3 h ago: past 2 h, it is off; az-read (low) stays on.
+  files.set(`${dir}\\toggles.json`, JSON.stringify({ on: { 'jira-comment': ago(3), 'az-read': ago(30) }, once: [] }))
+  const proposal = { id: 'p1', at: ago(0), by: 'manager', name: 'Jenkins 讀取', rules: ['Bash(jenkins-cli get-job:*)'], risk: 'low', why: 'read job state', status: 'waiting' }
+  files.set(`${dir}\\proposals.jsonl`, `${JSON.stringify(proposal)}\n`)
+  files.set('E:\\_trash\\secretary\\2026-12-09\\rdel1 #12\\manifest.json', JSON.stringify({ items: [{ path: 'a' }, { path: 'b' }] }))
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  expect(((await $.command.run({ command: 'dispatch', args: 'tab secretary', ...RUN })) as { text?: string }).text).toBe('Tab: secretary')
+  await settled()
+  const view = async (): Promise<{ texts: string[]; keys: string[] }> => {
+    const pane = await $.ui.mount(PANE)
+    const texts = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
+    const keys = ((await pane.findAll({ type: 'Button' })) as unknown as { key?: string; props?: { key?: string } }[]).map(one => String(one.key ?? one.props?.key ?? ''))
+    await pane.unmount()
+
+    return { texts, keys }
+  }
+  const press = async (key: string): Promise<void> => {
+    const pane = await $.ui.mount(PANE)
+    await pane.press({ key })
+    await pane.unmount()
+    await settled()
+  }
+  const toggles = (): { on: Record<string, string>; once: { capability: string }[] } => JSON.parse(files.get(`${dir}\\toggles.json`) ?? '{}')
+  const lastOf = (id: string): Record<string, unknown> | undefined =>
+    (files.get(`${dir}\\requests.jsonl`) ?? '').trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>).filter(one => one.id === id).at(-1)
+
+  let { texts, keys } = await view()
+  // The needs blocks: the mid request has all three keys, the high one no 一直開啟.
+  expect(texts.some(one => one.startsWith('需要：Azure 上傳  ← CA-graphmail #8'))).toBe(true)
+  expect(texts.some(one => one.startsWith('需要：寄信  ← IUW-2011 #9'))).toBe(true)
+  expect(keys).toEqual(expect.arrayContaining(['once-rup1', 'on-rup1', 'refuse-rup1', 'once-rmail1', 'refuse-rmail1']))
+  expect(keys).not.toContain('on-rmail1')
+  // Toggles: low and mid ones have a key, high ones none; the mid one past 2 h is off, the low one on.
+  expect(keys).toEqual(expect.arrayContaining(['toggle-jira-read', 'toggle-jira-comment', 'toggle-az-read', 'toggle-az-upload']))
+  expect(keys.filter(key => ['toggle-mail-send', 'toggle-az-any', 'toggle-delete-e'].includes(key))).toEqual([])
+  expect(keys).toEqual(expect.arrayContaining(['approve-p1', 'deny-p1']))
+  expect(texts.some(one => one.startsWith('新能力提案：Jenkins 讀取 (low, by manager)'))).toBe(true)
+  expect(texts).toContain('2026-12-09 rdel1 #12 · 2 項')
+
+  // A low capability switched on at once (no secretary running: applies when it starts).
+  await press('toggle-jira-read')
+  expect(Object.keys(toggles().on)).toContain('jira-read')
+  // 一直開啟 on the mid request: on, with its time left shown; the request approved and sent to a started secretary.
+  await press('on-rup1')
+  expect(Object.keys(toggles().on)).toContain('az-upload')
+  expect(lastOf('rup1')).toMatchObject({ status: 'approved', how: 'on' })
+  expect(sends.at(-1)?.to).toBe('dispatch-secretary')
+  expect(sends.at(-1)?.text).toContain('[secretary] request rup1 (from CA-graphmail #8, capability az-upload')
+  ;({ texts, keys } = await view())
+  expect(texts.some(one => /^Azure 上傳 \((119|120) 分\)/.test(one))).toBe(true)
+  // 拒絕 on the high request: refused, nothing sent, nothing switched on.
+  const sent = sends.length
+  await press('refuse-rmail1')
+  expect(lastOf('rmail1')).toMatchObject({ status: 'refused' })
+  expect(sends.length).toBe(sent)
+  expect(Object.keys(toggles().on)).not.toContain('mail-send')
+  // 核准 on the proposal: it joins the catalog (off), with a key of its own.
+  await press('approve-p1')
+  expect(JSON.parse(files.get(`${dir}\\capabilities.json`) ?? '{}').added).toEqual([expect.objectContaining({ id: 'x-p1', name: 'Jenkins 讀取', risk: 'low' })])
+  ;({ texts, keys } = await view())
+  expect(keys).toContain('toggle-x-p1')
+  expect(keys).not.toContain('approve-p1')
+  expect(keys.filter(key => key.endsWith('rup1') || key.endsWith('rmail1'))).toEqual([])
+  const log = files.get(`${dir}\\log.jsonl`) ?? ''
+  for (const event of ['"switched on"', '"approved"', '"refused"', '"proposal approved"']) expect(log).toContain(event)
+})
+
+test('secretary session: secretary_delete moves only paths under E:\\ listed in an approved delete request to E:\\_trash\\secretary\\<date>\\<request>, keeping the path, with a manifest; every tool call goes into its log', async ($, on) => {
+  const files = sessionFiles()
+  const session = 'abcd0000-0000-0000-0000-000000000001'
+  const listed: Record<string, unknown>[] = [{ id: '5ec00001', name: 'dispatch-secretary', sessionId: session, pid: 3, status: 'busy' }]
+  files.set('E:\\wt\\old-test\\a.txt', 'aaa')
+  files.set('E:\\wt\\old-test\\sub\\b.txt', 'bb')
+  files.set('E:\\keep\\c.txt', 'c')
+  const request = { id: 'rdel1', at: 'x', task: 'IUW-2011', ref: '#12', what: 'Remove the old test folder', commands: ['E:\\wt\\old-test'], capability: 'delete-e', status: 'approved', approvedAt: '2026-12-09T10:00:00.000Z', how: 'question' }
+  files.set('C:\\Mgr\\secretary\\requests.jsonl', `${JSON.stringify(request)}\n`)
+  sessionEngine(on, 'C:\\Mgr\\secretary', files, { listed, sessionId: session })
+  await $.session.start({ cwd: 'C:\\Mgr\\secretary', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.prompt.submit({ text: '[secretary] request rdel1 (from IUW-2011 #12): remove', origin: { kind: 'composer' }, wait: false } as never)
+  const del = async (input: Record<string, unknown>): Promise<string> => String((await $.tool.call({ tool: 'mcp__dispatch__secretary_delete', ...input } as never)).result ?? '')
+
+  // Not listed in the request, or not approved: refused, nothing moved.
+  expect(await del({ request: 'rdel1', paths: ['E:\\keep\\c.txt'] })).toContain('not listed in the request: E:\\keep\\c.txt')
+  expect(await del({ request: 'nope', paths: ['E:\\wt\\old-test'] })).toContain('is not approved')
+  expect(files.has('E:\\keep\\c.txt')).toBe(true)
+
+  // Listed: moved with its path kept, a manifest beside it.
+  const done = await del({ request: 'rdel1', paths: ['E:\\wt\\old-test'] })
+  expect(done).toMatch(/^Moved 1 item\(s\) to E:\\_trash\\secretary\\\d{4}-\d\d-\d\d\\rdel1 #12/)
+  expect(files.has('E:\\wt\\old-test\\a.txt')).toBe(false)
+  const moved = [...files.keys()].filter(path => /^E:\\_trash\\secretary\\\d{4}-\d\d-\d\d\\rdel1 #12\\E\\wt\\old-test\\/.test(path)).map(path => path.replace(/^.*old-test\\/, '')).sort()
+  expect(moved).toEqual(['a.txt', 'sub\\b.txt'])
+  const manifestPath = [...files.keys()].find(path => path.endsWith('rdel1 #12\\manifest.json')) ?? ''
+  const manifest = JSON.parse(files.get(manifestPath) ?? '{}') as { request: string; ref: string; approvedAt: string; items: { path: string; kind: string }[] }
+  expect(manifest).toMatchObject({ request: 'rdel1', ref: '#12', approvedAt: '2026-12-09T10:00:00.000Z' })
+  expect(manifest.items).toEqual([expect.objectContaining({ path: 'E:\\wt\\old-test', kind: 'dir' })])
+  // Each call logged by the mod, with the request it was for.
+  const log = (files.get('C:\\Mgr\\secretary\\log.jsonl') ?? '').trim().split('\n').map(line => JSON.parse(line) as { event: string; request?: string; tool?: string })
+  expect(log.filter(one => one.event === 'tool').map(one => [one.request, one.tool])).toEqual([
+    ['rdel1', 'mcp__dispatch__secretary_delete'],
+    ['rdel1', 'mcp__dispatch__secretary_delete'],
+    ['rdel1', 'mcp__dispatch__secretary_delete'],
+  ])
+  expect(log.some(one => one.event === 'moved to trash')).toBe(true)
 })

@@ -1,4 +1,5 @@
 import type { EngineInterface } from 'claude-code'
+import { SECRETARY, proposeCapability, requestSecretary, secretaryDirOf, secretaryReported } from './secretary'
 import type { Listed } from './types'
 import { dirOf } from './board'
 import { readText } from './config'
@@ -63,6 +64,36 @@ const SESSION_TOOLS = [
       required: ['task'],
     },
   },
+  {
+    name: 'request_secretary',
+    description:
+      'Asks the secretary (a background session of its own) to do outward or privileged work an executor may not: Azure uploads, Jira writes, deletes under E:\\ (moved to a trash), mail and the like. The person approves the exact commands in the mod\'s own question, or, where the capability is off, in the secretary tab (開啟一次 / 一直開啟 / 拒絕). The report comes back as "[dispatch] Report from secretary".',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task: { type: 'string', description: 'The task the request is for (its id), or "-".' },
+        ref: { type: 'string', description: 'The reference number it answers, "#<n>".' },
+        what: { type: 'string', description: 'What to do and why, in a sentence, for the person.' },
+        commands: { type: 'array', items: { type: 'string' }, description: 'The exact commands, one each (a Bash command, a tool name with its arguments, or for a delete the full paths under E:\\).' },
+        capability: { type: 'string', description: 'The catalog id it needs: jira-read, jira-comment, jira-edit, jira-create, jira-worklog, confluence-edit, mail-draft, mail-send, az-read, az-upload, az-any, delete-e, pkg-install, or one the person added.' },
+      },
+      required: ['what', 'commands', 'capability'],
+    },
+  },
+  {
+    name: 'propose_capability',
+    description: 'Proposes a new capability for the secretary\'s catalog (a name, its exact rules, a risk, why); the person approves or refuses it in the secretary tab.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Its name for the pane (Chinese is fine).' },
+        rules: { type: 'array', items: { type: 'string' }, description: 'Bash(<command prefix>:*), exact mcp__<server>__<tool> names, or WebFetch(domain:<host>).' },
+        risk: { type: 'string', enum: ['low', 'mid', 'high'] },
+        why: { type: 'string', description: 'Which request needs it.' },
+      },
+      required: ['name', 'rules'],
+    },
+  },
 ] as const
 
 export async function registerTools($: EngineInterface): Promise<void> {
@@ -71,6 +102,8 @@ export async function registerTools($: EngineInterface): Promise<void> {
 
 /** A manager's call of one of the tools: the reference number kept, the work done, the answer with the next number. */
 export async function serveTool($: EngineInterface, tool: string, call: Record<string, unknown>): Promise<string> {
+  if (tool === 'request_secretary') return requestSecretary($, call)
+  if (tool === 'propose_capability') return proposeCapability($, call, 'manager')
   const asked = typeof call.task === 'string' ? call.task.trim() : ''
   const id = here.board.tasks.find(task => task.id.toLowerCase() === asked.toLowerCase())?.id ?? asked
   if (id === '' || !/^[\w.-]+$/.test(id)) return 'Name the task by its id.'
@@ -115,7 +148,7 @@ export async function selfTask($: EngineInterface): Promise<string> {
   const asked = name.toLowerCase().startsWith(prefix) ? name.slice(prefix.length) : ''
   const task = asked === '' ? '' : (here.board.tasks.find(one => one.id.toLowerCase() === asked.toLowerCase())?.id ?? asked)
   here.self = { sessionId, task }
-  if (task !== '') await keepConversation($, task, sessionId).catch(() => undefined)
+  if (task !== '' && task !== SECRETARY) await keepConversation($, task, sessionId).catch(() => undefined)
 
   return task
 }
@@ -228,8 +261,9 @@ export async function deliverReports($: EngineInterface): Promise<void> {
     const now = typeof told === 'number' && Number.isFinite(told) ? told : Date.now()
     let isStopped = now < here.retryAt
     let isAllGiven = true
-    for (const task of here.board.tasks) {
-      const folder = taskFolderOf(task.id)
+    // The tasks, and the secretary (no task, a folder of its own in the manager folder).
+    for (const task of [...here.board.tasks, { id: SECRETARY }]) {
+      const folder = task.id === SECRETARY ? secretaryDirOf(here.folder) : taskFolderOf(task.id)
       const text = await readText($, join(folder, REPORTS_FILE))
       if (text === undefined) continue
       const reports = reportsOf(text)
@@ -261,6 +295,7 @@ export async function deliverReports($: EngineInterface): Promise<void> {
         }
         count += 1
         await keep()
+        if (task.id === SECRETARY) await secretaryReported($, here.folder, report.answer).catch(() => undefined)
         const status = /^\s*STATUS:\s*([A-Z_]+)/m.exec(report.answer)?.[1]
         const number = status === undefined ? undefined : (reportNumberOf(report.answer) ?? (await sentRefs($))[key])
         if (status !== undefined && number !== undefined) await inRefTurn(() => writeRefLine($, refLineOf(number, new Date(), `from ${task.id}`, `report ${status}`))).catch(() => undefined)

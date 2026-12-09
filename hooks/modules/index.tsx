@@ -2,6 +2,7 @@ import type { EngineInterface, RenderInput } from 'claude-code'
 import type { PixelIcon } from '../core/draw'
 import { drawJira, jiraModule, refreshJira } from './jira'
 import { managerModule } from './manager'
+import { drawSecretary, refreshSecretary, secretaryModule } from './secretary'
 
 // ---- the pane's modules (tabs) --------------------------------------------------
 //
@@ -28,17 +29,19 @@ export type PaneModule = {
 
 /** The pane's modules, in tab order. A function, so nothing is read before every file has loaded. */
 export function paneModules(): PaneModule[] {
-  return [managerModule(), jiraModule()]
+  return [managerModule(), jiraModule(), secretaryModule()]
 }
 
 /** The chosen module reads what it shows (its files, its state). */
 export async function refreshModule($: EngineInterface, id: string): Promise<void> {
   if (id === 'jira') await refreshJira($)
+  if (id === 'secretary') await refreshSecretary($)
 }
 
 /** The chosen module's view under the tab row; undefined: the manager's own view. */
 export function drawModule($: EngineInterface, e: RenderInput<'Pane'>, id: string, room: number): unknown {
   if (id === 'jira') return drawJira($, e, room)
+  if (id === 'secretary') return drawSecretary($, e, room)
 
   return undefined
 }

@@ -1,0 +1,212 @@
+import type { EngineInterface, RenderInput } from 'claude-code'
+import type { PixelIcon } from '../core/draw'
+import type { PaneModule } from './index'
+import type { Capability, Proposal, SecretaryRequest, Toggles } from '../core/secretary'
+import { AMBER, CALM, GREEN, MUTED, TRACK, here } from '../core/constants'
+import { fitCells } from '../core/util'
+import { MID_ON_MS, activeOf, approveRequest, catalogOf, decideProposal, keepSecretaryCurrent, readProposals, readRequests, readToggles, refuseRequest, secretaryDirOf, secretaryLive, setCapability } from '../core/secretary'
+import { join } from '../core/util'
+import { readText } from '../core/config'
+
+/** The blocked red, as the board draws it (kept here: importing board at load time makes a cycle). */
+const RED = '#e5534b'
+
+// ---- the secretary tab ------------------------------------------------------------
+//
+// Top to bottom: requests that wait for a capability that is off (需要：…
+// with 開啟一次 / 一直開啟 / 拒絕), proposed capabilities (核准 / 拒絕), the
+// catalog with each capability's switch, the session and the last requests,
+// the last log lines, and the batches in the trash.
+
+/** The secretary tab's icon: a clipboard with a pen, on a round green disc (8×8). */
+export const SECRETARY_ICON: PixelIcon = {
+  palette: { g: '#2f9e6f', c: '#e6edf7', l: '#8aa1b8', p: '#e0af68' },
+  rows: ['..gggg..', '.gccccg.', 'gcllcpgg', 'gccccpgg', 'gcllcpgg', 'gccccggg', '.gccccg.', '..gggg..'],
+}
+
+/** What the tab shows, read on the pane's tick. */
+export const secretaryState: {
+  catalog: Capability[]
+  toggles: Toggles
+  requests: SecretaryRequest[]
+  proposals: Proposal[]
+  log: { at: string; event: string; request?: string; tool?: string; input?: string; capability?: string }[]
+  trash: { name: string; items: number }[]
+  session: string
+} = { catalog: [], toggles: { on: {}, once: [] }, requests: [], proposals: [], log: [], trash: [], session: 'not started' }
+
+/** Reads the secretary's files for its tab; keeps its settings current (a mid capability ran out, a once grant passed). */
+export async function refreshSecretary($: EngineInterface): Promise<void> {
+  if (here.folder === undefined) return
+  const folder = here.folder
+  await keepSecretaryCurrent($, folder).catch(() => undefined)
+  const dir = secretaryDirOf(folder)
+  const log = ((await readText($, join(dir, 'log.jsonl'))) ?? '')
+    .split('\n')
+    .flatMap(line => {
+      try {
+        return line.trim() === '' ? [] : [JSON.parse(line) as (typeof secretaryState.log)[number]]
+      } catch {
+        return []
+      }
+    })
+    .slice(-6)
+  const trash: { name: string; items: number }[] = []
+  for (const day of await $.fs.list('E:\\_trash\\secretary').catch(() => [])) {
+    if (day.kind !== 'dir') continue
+    for (const batch of await $.fs.list(join('E:\\_trash\\secretary', day.name)).catch(() => [])) {
+      if (batch.kind !== 'dir') continue
+      let items = 0
+      try {
+        items = (JSON.parse((await readText($, join('E:\\_trash\\secretary', day.name, batch.name, 'manifest.json'))) ?? '{}') as { items?: unknown[] }).items?.length ?? 0
+      } catch {
+        // a batch with no manifest: no count
+      }
+      trash.push({ name: `${day.name} ${batch.name}`, items })
+    }
+  }
+  // No secretary folder yet: no session to look for (the session list is a process run, not read on every tick for nothing).
+  const hasFolder = await $.fs.exists(dir).catch(() => false)
+  const live = hasFolder ? await secretaryLive($).catch(() => undefined) : undefined
+  const next = {
+    catalog: await catalogOf($, folder),
+    toggles: await readToggles($, folder),
+    requests: await readRequests($, folder),
+    proposals: await readProposals($, folder),
+    log,
+    trash: trash.slice(-5).reverse(),
+    session: live === undefined ? 'stopped' : live.status === 'busy' ? 'working' : 'idle',
+  }
+  if (JSON.stringify(next) === JSON.stringify(secretaryState)) return
+  Object.assign(secretaryState, next)
+  $.ui.invalidate('ui.render')
+}
+
+const RISK_COLOUR = { low: GREEN, mid: AMBER, high: RED } as const
+
+/** The secretary tab's view. */
+export function drawSecretary($: EngineInterface, e: RenderInput<'Pane'>, room: number) {
+  const { Box, Text, Button } = $.ui.resolve(e)
+  const folder = here.folder ?? ''
+  const state = secretaryState
+  const active = activeOf(state.catalog, state.toggles, Date.now())
+  const nameOf = (id: string): string => state.catalog.find(one => one.id === id)?.name ?? id
+  const key = (name: string, label: string, colour: string, press: () => void) => (
+    <Button key={name} plain label={label} onPress={press}>
+      <Text color={colour} weight="bold">{`[${label}]`}</Text>
+    </Button>
+  )
+  const act = (work: Promise<string | void>): void => {
+    void work.then(said => {
+      if (typeof said === 'string') $.ui.toast(said)
+      return refreshSecretary($)
+    }).catch(() => undefined)
+  }
+  const waiting = state.requests.filter(one => one.status === 'waiting')
+  const proposals = state.proposals.filter(one => one.status === 'waiting')
+  const recent = state.requests.slice(-4).reverse()
+
+  return (
+    <Box flexDirection="column">
+      {/* Needs first: each request that waits for a capability that is off. */}
+      {waiting.map(request => {
+        const capability = state.catalog.find(one => one.id === request.capability)
+        const isHigh = capability?.risk === 'high'
+
+        return (
+          <Box key={`need-${request.id}`} flexDirection="column" borderStyle="round" borderColor={AMBER} paddingX={1} marginBottom={1}>
+            <Text color={AMBER} weight="bold">{fitCells(`需要：${nameOf(request.capability)}  ← ${request.task} ${request.ref}`, room - 4)}</Text>
+            <Text wrap="wrap">{request.what}</Text>
+            {request.commands.map((command, at) => (
+              <Text key={`need-${request.id}-${at}`} color={MUTED}>{fitCells(`  ${command}`, room - 4)}</Text>
+            ))}
+            <Box flexDirection="row" columnGap={1}>
+              {key(`once-${request.id}`, '開啟一次', GREEN, () => act(approveRequest($, folder, request, 'once')))}
+              {!isHigh && key(`on-${request.id}`, '一直開啟', CALM, () => act(approveRequest($, folder, request, 'on')))}
+              {key(`refuse-${request.id}`, '拒絕', RED, () => act(refuseRequest($, folder, request)))}
+            </Box>
+          </Box>
+        )
+      })}
+      {/* Proposed capabilities: the person's 核准 adds one to the catalog, off. */}
+      {proposals.map(proposal => (
+        <Box key={`proposal-${proposal.id}`} flexDirection="column" borderStyle="round" borderColor={CALM} paddingX={1} marginBottom={1}>
+          <Text color={CALM} weight="bold">{fitCells(`新能力提案：${proposal.name} (${proposal.risk}, by ${proposal.by})`, room - 4)}</Text>
+          {proposal.rules.map((rule, at) => (
+            <Text key={`proposal-${proposal.id}-${at}`} color={MUTED}>{fitCells(`  ${rule}`, room - 4)}</Text>
+          ))}
+          {proposal.why !== '' && <Text wrap="wrap" color={MUTED}>{proposal.why}</Text>}
+          <Box flexDirection="row" columnGap={1}>
+            {key(`approve-${proposal.id}`, '核准', GREEN, () => act(decideProposal($, folder, proposal, true)))}
+            {key(`deny-${proposal.id}`, '拒絕', RED, () => act(decideProposal($, folder, proposal, false)))}
+          </Box>
+        </Box>
+      ))}
+      {/* The catalog: each capability's switch (high: once only, from a request). */}
+      <Text color={MUTED} weight="bold">能力</Text>
+      {state.catalog.map(capability => {
+        const isOn = active.has(capability.id)
+        const since = state.toggles.on[capability.id]
+        const left = capability.risk === 'mid' && since !== undefined && isOn ? Math.max(0, Math.round((MID_ON_MS - (Date.now() - Date.parse(since))) / 60_000)) : undefined
+        const keyText = capability.risk === 'high' ? (isOn ? 'once' : '—') : isOn ? '關' : '開'
+
+        return (
+          <Box key={`cap-${capability.id}`} flexDirection="row">
+            <Text color={isOn ? GREEN : TRACK}>{isOn ? '● ' : '○ '}</Text>
+            <Box flexGrow={1} flexShrink={1}>
+              <Text color={isOn ? undefined : MUTED}>{fitCells(`${capability.name}${left === undefined ? '' : ` (${left} 分)`}`, Math.max(8, room - 12))}</Text>
+            </Box>
+            <Text color={RISK_COLOUR[capability.risk]}>{capability.risk.padEnd(5)}</Text>
+            {capability.risk === 'high' ? (
+              <Text color={TRACK}>{` ${keyText.padEnd(4)}`}</Text>
+            ) : (
+              <Button key={`toggle-${capability.id}`} plain label={`${isOn ? 'Switch off' : 'Switch on'} ${capability.name}`} onPress={() => act(setCapability($, folder, capability.id, !isOn))}>
+                <Text color={isOn ? AMBER : GREEN} weight="bold">{` [${keyText}]`}</Text>
+              </Button>
+            )}
+          </Box>
+        )
+      })}
+      {/* The session and the last requests. */}
+      <Box marginTop={1}>
+        <Text color={MUTED} weight="bold">{`請求 · secretary ${state.session}`}</Text>
+      </Box>
+      {recent.length === 0 && <Text color={MUTED}>No requests yet.</Text>}
+      {recent.map(request => (
+        <Text key={`request-${request.id}`} color={request.status === 'failed' || request.status === 'refused' ? RED : request.status === 'done' ? GREEN : undefined}>
+          {fitCells(`${request.status.padEnd(8)} ${request.task} ${request.ref} · ${request.what}`, room)}
+        </Text>
+      ))}
+      {/* The last log lines (written by the mod). */}
+      {state.log.length > 0 && (
+        <Box marginTop={1}>
+          <Text color={MUTED} weight="bold">紀錄</Text>
+        </Box>
+      )}
+      {state.log
+        .slice()
+        .reverse()
+        .map((line, at) => (
+          <Text key={`log-${at}`} color={MUTED}>
+            {fitCells(`${line.at.slice(11, 16)} ${line.event}${line.request === undefined ? '' : ` ${line.request}`}${line.tool === undefined ? '' : ` ${line.tool.replace(/^mcp__/, '')}`}${line.capability === undefined ? '' : ` ${line.capability}`}`, room)}
+          </Text>
+        ))}
+      {/* The trash batches (E:\_trash\secretary), newest first; nothing is purged. */}
+      {state.trash.length > 0 && (
+        <Box marginTop={1}>
+          <Text color={MUTED} weight="bold">回收區 E:\_trash\secretary</Text>
+        </Box>
+      )}
+      {state.trash.map(batch => (
+        <Text key={`trash-${batch.name}`} color={MUTED}>
+          {fitCells(`${batch.name} · ${batch.items} 項`, room)}
+        </Text>
+      ))}
+    </Box>
+  )
+}
+
+/** The secretary module (tab). */
+export function secretaryModule(): PaneModule {
+  return { id: 'secretary', icon: '📋', title: 'secretary', pixels: SECRETARY_ICON }
+}

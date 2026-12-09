@@ -79,7 +79,7 @@ export const liveOf = (listed: readonly Listed[] | undefined, id: string): Liste
   listed?.find(one => one.pid !== undefined && (one.name ?? '').toLowerCase() === sessionNameOf(id).toLowerCase())
 
 /** Reads the list until `isIt` finds a running session in it (LIST_TRIES reads at most). */
-async function waitListed($: EngineInterface, isIt: (one: Listed) => boolean): Promise<Listed | undefined> {
+export async function waitListed($: EngineInterface, isIt: (one: Listed) => boolean): Promise<Listed | undefined> {
   for (let tries = 0; tries < LIST_TRIES; tries++) {
     const found = (await listSessions($))?.find(one => one.pid !== undefined && isIt(one))
     if (found !== undefined) return found
