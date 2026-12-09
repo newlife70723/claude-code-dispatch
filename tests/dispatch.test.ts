@@ -31,8 +31,8 @@ const TASKS = [
   '| Id | Status | Where | Waiting on | Updated |',
   '|---|---|---|---|---|',
   '| IUW-2011-secrets | running | E:\\wt\\IUW-2011-secrets | - | 2026-12-04 |',
-  '| CA-graphmail | needs you | E:\\wt\\CA-be | Eric | 2026-12-04 |',
-  '| hand-off-repos | done | C:\\Users\\Eric\\claude-code-hand-off | - | 2026-12-03 |',
+  '| CA-graphmail | needs you | E:\\wt\\CA-be | Pat | 2026-12-04 |',
+  '| hand-off-repos | done | C:\\Users\\me\\claude-code-hand-off | - | 2026-12-03 |',
 ].join('\n')
 
 const PROGRESS = ['# Progress: CA-graphmail', '', '## Now', 'Waiting for the time to rotate.', '', '## Next', '- Rotate the ClientSecret', '', '## Questions', '- Rotate now or on Friday?'].join('\n')
@@ -417,7 +417,7 @@ function briefFiles(): Files {
   return new Map([
     ['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })],
     ['C:\\Mgr\\tasks.md', TASKS],
-    ['C:\\Mgr\\tasks\\hand-off-repos\\brief.md', '# hand-off-repos\n\n- Repo / worktree: C:\\Users\\Eric\\claude-code-hand-off (the hand-off mod)\n- Branch: main\n'],
+    ['C:\\Mgr\\tasks\\hand-off-repos\\brief.md', '# hand-off-repos\n\n- Repo / worktree: C:\\Users\\me\\claude-code-hand-off (the hand-off mod)\n- Branch: main\n'],
     ['C:\\Mgr\\tasks\\IUW-2011-secrets\\brief.md', '- Repo / worktree: `E:\\wt\\IUW-2011-secrets`\n'],
   ])
 }
@@ -464,7 +464,7 @@ test('the git keys: pressable on a done task with work, dim on an open task, non
   expect(dim.length).toBe(2)
   expect((await pane.findAll({ type: 'Text', text: /^ ✓ $/ })).length).toBe(2)
   // Git is read once, read-only, for the done task's repo alone.
-  expect(calls).toEqual([['git', 'status', '--porcelain=v2', '--branch', 'C:\\Users\\Eric\\claude-code-hand-off']])
+  expect(calls).toEqual([['git', 'status', '--porcelain=v2', '--branch', 'C:\\Users\\me\\claude-code-hand-off']])
   await pane.unmount()
 })
 
@@ -491,7 +491,7 @@ test('the git keys light on a task that needs you (the commit and push flow ends
   expect(await look('blocked')).toEqual([])
   expect(await look('done')).toEqual(['commit-hand-off-repos', 'push-hand-off-repos'])
   // Git is read for the repo of a task that is done or needs you, never of one running (IUW-2011-secrets).
-  expect(calls.every(one => one.at(-1) === 'C:\\Users\\Eric\\claude-code-hand-off')).toBe(true)
+  expect(calls.every(one => one.at(-1) === 'C:\\Users\\me\\claude-code-hand-off')).toBe(true)
 })
 
 test('↑ is dim with nothing to push, ✓ with nothing to commit; a pressable ✓ puts "Commit <id>" in the prompt', async ($, on) => {
@@ -544,7 +544,7 @@ test('after a commit, /dispatch reads git again: ↑ turns pressable and puts "P
   repo.ahead = 0
   await ahead.press({ key: 'push-hand-off-repos' })
   for (let turn = 0; turn < 200 && toasts.length === 0; turn++) await Promise.resolve()
-  expect(toasts).toEqual(['hand-off-repos: nothing to push: C:\\Users\\Eric\\claude-code-hand-off has no commits that are not on the remote'])
+  expect(toasts).toEqual(['hand-off-repos: nothing to push: C:\\Users\\me\\claude-code-hand-off has no commits that are not on the remote'])
   expect(fills).toEqual(['Push hand-off-repos'])
   await ahead.unmount()
 })
@@ -661,7 +661,7 @@ test('✓ and ↑ with the executor\'s plan: the plan is shown in a question; on
     return { result: { answers: { [one?.question ?? '']: answer } } } as never
   })
   const plan = {
-    repo: 'C:\\Users\\Eric\\claude-code-hand-off',
+    repo: 'C:\\Users\\me\\claude-code-hand-off',
     branch: 'main',
     head: state.head,
     files: ['hooks/register.tsx', 'README.md'],
@@ -709,7 +709,7 @@ test('✓ and ↑ with the executor\'s plan: the plan is shown in a question; on
   answer = 'Not now'
   await press('commit-hand-off-repos')
   expect(asked).toHaveLength(1)
-  expect(asked[0]?.question).toContain('Commit in C:\\Users\\Eric\\claude-code-hand-off (main)?')
+  expect(asked[0]?.question).toContain('Commit in C:\\Users\\me\\claude-code-hand-off (main)?')
   expect(asked[0]?.question).toContain(' M hooks/register.tsx')
   expect(asked[0]?.question).toContain('Reports-given count')
   expect(asked[0]?.question).toContain('Author and committer: newlife70723 <newlife70723@users.noreply.github.com>')
@@ -739,7 +739,7 @@ test('✓ and ↑ with the executor\'s plan: the plan is shown in a question; on
   answer = 'Push'
   await press('push-hand-off-repos')
   const question = asked.at(-1)?.question ?? ''
-  expect(question).toContain('Push main of C:\\Users\\Eric\\claude-code-hand-off?')
+  expect(question).toContain('Push main of C:\\Users\\me\\claude-code-hand-off?')
   expect(question).toContain('Remote: origin https://github.com/newlife70723/claude-code-hand-off.git')
   expect(question).toContain('Owner: newlife70723')
   expect(question).toContain('Account (git config): newlife70723')
@@ -756,13 +756,13 @@ test('✓ and ↑ with the executor\'s plan: the plan is shown in a question; on
 
 test('a plan may name any repo on the brief\'s Repo line: the waiting plan lights ✓ though the first repo is clean, and git runs in the named repo; a repo not on the line is refused', async ($, on) => {
   const files = briefFiles()
-  files.set('C:\\Mgr\\tasks\\hand-off-repos\\brief.md', '# hand-off-repos\n\n- Repo / worktree: C:\\Users\\Eric\\claude-code-hand-off, E:\\claude-tools\\claude-code-app-look\n- Branch: main\n')
+  files.set('C:\\Mgr\\tasks\\hand-off-repos\\brief.md', '# hand-off-repos\n\n- Repo / worktree: C:\\Users\\me\\claude-code-hand-off, E:\\claude-tools\\claude-code-app-look\n- Branch: main\n')
   const toasts: string[] = []
   const asked: string[] = []
   engine(on, files, 'C:\\Mgr', [], new Map(), [], toasts)
   const state = { head: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', branch: 'main', ahead: 0, changes: ['hooks/register.tsx'], pushed: false }
   const calls: { argv: string[]; stdin?: string; cwd?: string }[] = []
-  planGit(on, state, calls, 'C:\\Users\\Eric\\claude-code-hand-off')
+  planGit(on, state, calls, 'C:\\Users\\me\\claude-code-hand-off')
   on('prompt.fill', () => ({ isFilled: true }))
   on('tool.call', (_, e) => {
     const input = e as unknown as { tool: string; questions?: { question: string }[] }
@@ -802,7 +802,7 @@ test('a plan may name any repo on the brief\'s Repo line: the waiting plan light
   // A plan naming a repo that is not on the line: the key lights, the press refuses, nothing asked.
   files.set(planPath, JSON.stringify({ ...plan, repo: 'E:\\other\\repo' }))
   await press()
-  expect(toasts.at(-1)).toBe('hand-off-repos: not committed: the plan names E:\\other\\repo, which is not on the brief\'s Repo line (C:\\Users\\Eric\\claude-code-hand-off, E:\\claude-tools\\claude-code-app-look)')
+  expect(toasts.at(-1)).toBe('hand-off-repos: not committed: the plan names E:\\other\\repo, which is not on the brief\'s Repo line (C:\\Users\\me\\claude-code-hand-off, E:\\claude-tools\\claude-code-app-look)')
   expect(asked).toHaveLength(0)
 
   // The second repo of the line (written with other case and slashes): asked, and git runs there.
@@ -824,7 +824,7 @@ test('a commit plan with deletions: one removed by git rm (HEAD only) is left ou
   const toasts: string[] = []
   const asked: string[] = []
   engine(on, files, 'C:\\Mgr', [], new Map(), [], toasts)
-  const state = { head: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', branch: 'main', ahead: 0, changes: ['src/app.ts'], pushed: false, staged: ['docker/ibuypower.key'], removed: ['docker/old.pem'] }
+  const state = { head: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', branch: 'main', ahead: 0, changes: ['src/app.ts'], pushed: false, staged: ['docker/work.key'], removed: ['docker/old.pem'] }
   const calls: { argv: string[]; stdin?: string; cwd?: string }[] = []
   planGit(on, state, calls)
   on('prompt.fill', () => ({ isFilled: true }))
@@ -837,12 +837,12 @@ test('a commit plan with deletions: one removed by git rm (HEAD only) is left ou
     return { result: { answers: { [question]: 'Commit' } } } as never
   })
   const plan = {
-    repo: 'C:\\Users\\Eric\\claude-code-hand-off',
+    repo: 'C:\\Users\\me\\claude-code-hand-off',
     branch: 'main',
     head: state.head,
-    files: ['src/app.ts', 'docker/ibuypower.key', 'docker/old.pem'],
+    files: ['src/app.ts', 'docker/work.key', 'docker/old.pem'],
     message: 'Take the keys out of the repo',
-    author: { name: 'EricChuang1019', email: 'eric@example.com' },
+    author: { name: 'work-account', email: 'work@example.com' },
   }
   const planPath = 'C:\\Mgr\\tasks\\hand-off-repos\\commit-plan.json'
   const press = async (): Promise<void> => {
@@ -868,19 +868,19 @@ test('a commit plan with deletions: one removed by git rm (HEAD only) is left ou
   // Both deletions shown and committed: git add skips the one git rm staged, commit --only names all three.
   files.set(planPath, JSON.stringify(plan))
   await press()
-  expect(asked[0]).toContain('D  docker/ibuypower.key')
+  expect(asked[0]).toContain('D  docker/work.key')
   expect(asked[0]).toContain(' D docker/old.pem')
   expect(calls.find(one => one.argv[1] === 'add')?.argv).toEqual(['git', 'add', '--', 'src/app.ts', 'docker/old.pem'])
-  expect(calls.find(one => one.argv.includes('commit'))?.argv.slice(-4)).toEqual(['--', 'src/app.ts', 'docker/ibuypower.key', 'docker/old.pem'])
+  expect(calls.find(one => one.argv.includes('commit'))?.argv.slice(-4)).toEqual(['--', 'src/app.ts', 'docker/work.key', 'docker/old.pem'])
   expect(toasts.at(-1)).toBe('hand-off-repos: committed c0ffee1')
 
   // Only staged deletions: no git add at all.
   calls.length = 0
-  state.staged = ['docker/ibuypower.key']
-  files.set(planPath, JSON.stringify({ ...plan, head: state.head, files: ['docker/ibuypower.key'] }))
+  state.staged = ['docker/work.key']
+  files.set(planPath, JSON.stringify({ ...plan, head: state.head, files: ['docker/work.key'] }))
   await press()
   expect(calls.some(one => one.argv[1] === 'add')).toBe(false)
-  expect(calls.find(one => one.argv.includes('commit'))?.argv.slice(-2)).toEqual(['--', 'docker/ibuypower.key'])
+  expect(calls.find(one => one.argv.includes('commit'))?.argv.slice(-2)).toEqual(['--', 'docker/work.key'])
   expect(toasts.at(-1)).toBe('hand-off-repos: committed c0ffee1')
 })
 
@@ -907,7 +907,7 @@ test('a malformed plan lights the key and its press says what is wrong, naming t
     return { result: { answers: { [question]: 'Commit' } } } as never
   })
   const planPath = 'C:\\Mgr\\tasks\\hand-off-repos\\commit-plan.json'
-  const base = { repo: 'C:\\Users\\Eric\\claude-code-hand-off', branch: 'main', files: ['src/app.ts'], message: 'Fix it' }
+  const base = { repo: 'C:\\Users\\me\\claude-code-hand-off', branch: 'main', files: ['src/app.ts'], message: 'Fix it' }
   const press = async (key = 'commit-hand-off-repos'): Promise<void> => {
     await $.command.run({ command: 'dispatch', args: '', ...RUN })
     await settled()
@@ -941,7 +941,7 @@ test('a malformed plan lights the key and its press says what is wrong, naming t
   await press()
   expect(toasts.at(-1)).toContain('not committed: the repo moved since the plan')
   // A committer other than the author: refused.
-  files.set(planPath, JSON.stringify({ ...base, head: state.head, author: 'newlife70723 <n@users.noreply.github.com>', committer: { name: 'EricChuang1019', email: 'e@example.com' } }))
+  files.set(planPath, JSON.stringify({ ...base, head: state.head, author: 'newlife70723 <n@users.noreply.github.com>', committer: { name: 'work-account', email: 'w@example.com' } }))
   await press()
   expect(toasts.at(-1)).toContain('"committer" differs from "author" (the mod commits with the author as committer too)')
   expect(asked).toHaveLength(0)
@@ -2157,7 +2157,7 @@ test('snapshot: an old task folder is packed with an exact repo line, its note, 
   const repo = { branch: 'IUW-2008-Badge-Type-Colours-Settings-Key-CA', head: HEAD }
   const files = sessionFiles()
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\Tasks' }))
-  const row = '| IUW-2008 | blocked | E:\\wt\\IUW-2008 | Eric: push? | 2026-12-08 |'
+  const row = '| IUW-2008 | blocked | E:\\wt\\IUW-2008 | Pat: push? | 2026-12-08 |'
   files.set('C:\\Mgr\\tasks.md', `${TASKS}\n${row}\n`)
   const old = 'C:\\Mgr\\tasks\\IUW-2008'
   const brief = [
@@ -2168,13 +2168,13 @@ test('snapshot: an old task folder is packed with an exact repo line, its note, 
     '- Branch: IUW-2008-Badge-Type-Colours-Settings-Key-CA (commit f9f70a94)',
     '- Executor: adecacedfa80e841a',
     `- Session: ${CA_SESSION}; conversations: ${CA_SESSION}`,
-    '- Allowed: commit locally: only when Eric asks',
+    '- Allowed: commit locally: only when the person asks',
     '',
     '## Goal',
     'Bring the ticket to its end. The key is shared by a Vaultwarden link; password: <in Vaultwarden>.',
     '',
   ].join('\n')
-  const progress = '# Progress: IUW-2008\n\n## Now\nBlocked.\n\n## Questions for Eric\n- Push the branch now?\n'
+  const progress = '# Progress: IUW-2008\n\n## Now\nBlocked.\n\n## Questions for the person\n- Push the branch now?\n'
   const note = 'TASK: IUW-2008\n# Hand-off: badge colours\n\n~~~~\na fenced bit with ~~~~~ inside\n~~~~\n'
   files.set(`${old}\\brief.md`, brief)
   files.set(`${old}\\progress.md`, progress)
@@ -2216,11 +2216,11 @@ test('snapshot: an old task folder is packed with an exact repo line, its note, 
   expect(packed).toContain('- Branch: IUW-2008-Badge-Type-Colours-Settings-Key-CA\n- Branch notes (before the snapshot): IUW-2008-Badge-Type-Colours-Settings-Key-CA (commit f9f70a94)')
 
   // A task folder of another manager folder: its row comes from that folder's tasks.md.
-  files.set('C:\\Old\\tasks.md', `${TASKS}\n| IUW-2009 | needs you | E:\\wt\\IUW-2008 | Eric | 2026-12-07 |\n`)
+  files.set('C:\\Old\\tasks.md', `${TASKS}\n| IUW-2009 | needs you | E:\\wt\\IUW-2008 | Pat | 2026-12-07 |\n`)
   files.set('C:\\Old\\tasks\\IUW-2009\\brief.md', '# IUW-2009\n\n- Repo / worktree: E:\\wt\\IUW-2008\n- Branch: x\n')
   files.set('C:\\Old\\tasks\\IUW-2009\\hand-off\\note.md', 'TASK: IUW-2009\n')
   expect(await run('snapshot C:\\Old\\tasks\\IUW-2009')).toContain('Snapshot of IUW-2009 written')
-  expect(files.get(snapshots().find(one => one.includes('IUW-2009')) ?? '')).toContain('| IUW-2009 | needs you | E:\\wt\\IUW-2008 | Eric | 2026-12-07 |')
+  expect(files.get(snapshots().find(one => one.includes('IUW-2009')) ?? '')).toContain('| IUW-2009 | needs you | E:\\wt\\IUW-2008 | Pat | 2026-12-07 |')
   for (const one of snapshots().filter(one => one.includes('IUW-2009'))) files.delete(one)
 
   // Anything secret-like: nothing written, the file and line said, the value never.
@@ -2263,7 +2263,7 @@ test('snapshot: an old task folder is packed with an exact repo line, its note, 
   expect(files.get('E:\\Tasks\\IUW-2008\\hand-off\\2026-12-08-1140-iuw-2008.md')).toBe(note)
   expect(files.has('E:\\Tasks\\IUW-2008\\reports-given.json')).toBe(false)
   expect(store.get('delivered-reports')).toEqual({ 'ca-graphmail': 1 })
-  expect(files.get('C:\\Mgr\\tasks.md')).toMatch(/\| IUW-2008 \| running \| E:\\wt\\IUW-2008 \| Eric: push\? \| \d{4}-\d{2}-\d{2} \|\n/)
+  expect(files.get('C:\\Mgr\\tasks.md')).toMatch(/\| IUW-2008 \| running \| E:\\wt\\IUW-2008 \| Pat: push\? \| \d{4}-\d{2}-\d{2} \|\n/)
   expect(fills.at(-1)).toBe(`[IUW-2008] Restored from the snapshot ${path}: start its executor and continue from the hand-off note E:\\Tasks\\IUW-2008\\hand-off\\2026-12-08-1140-iuw-2008.md`)
   // Once more: the folder is there now.
   expect(await run(`restore ${path}`)).toContain('is there already')
@@ -2286,7 +2286,7 @@ test('snapshot of a task with no repo: "none" recorded, the old Repo line kept a
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\Tasks' }))
   // The old manager's task folder (another manager folder, as on the move).
   const old = 'C:\\Old\\tasks\\jira-tidy'
-  files.set(`${old}\\brief.md`, '# jira-tidy: tidy the tickets\n\n- Repo / worktree: none of its own; reads (only) E:\\wt\\IUW-2008 and C:\\Users\\Eric\\iBuypower.NextJS\n- Branch: none\n- Allowed: no commits\n')
+  files.set(`${old}\\brief.md`, '# jira-tidy: tidy the tickets\n\n- Repo / worktree: none of its own; reads (only) E:\\wt\\IUW-2008 and C:\\Users\\me\\shop.NextJS\n- Branch: none\n- Allowed: no commits\n')
   files.set(`${old}\\progress.md`, '# Progress: jira-tidy\n\n## Now\nDrafts written.\n')
   files.set(`${old}\\ctx.json`, '{"ctx":40}')
   files.set(`${old}\\hand-off\\2026-12-08-1209-jira-tidy.md`, 'TASK: jira-tidy\n')
@@ -2324,7 +2324,7 @@ test('snapshot of a task with no repo: "none" recorded, the old Repo line kept a
   expect(runs.filter(one => one.argv[0] === 'git').every(one => one.argv[1] === 'status' && one.cwd === 'E:\\wt\\CA-be')).toBe(true)
   const packed = files.get(snapshots()[0] ?? '') ?? ''
   expect(packed).toContain('- Repo / worktree: none\n- Branch: none\n- HEAD: none\n')
-  expect(packed).toContain('- Repo / worktree: none\n- Repo notes (before the snapshot): none of its own; reads (only) E:\\wt\\IUW-2008 and C:\\Users\\Eric\\iBuypower.NextJS\n')
+  expect(packed).toContain('- Repo / worktree: none\n- Repo notes (before the snapshot): none of its own; reads (only) E:\\wt\\IUW-2008 and C:\\Users\\me\\shop.NextJS\n')
   expect(packed).not.toContain('older.md')
 
   // Restore: no repo checks; every file back exactly, the JSON without a newline it never had.
@@ -2899,7 +2899,7 @@ function stateWrites(on: Parameters<TestBody>[1]): TaskMarks[] {
 
 test('a card like test-dispatch (a session line, two hand-off notes, its own hand-off settings, a repo with no commits) opens and draws at every width; /dispatch close closes it', async ($, on) => {
   // test-dispatch's files as they were when its open card blanked the pane (2026-12-08 15:28).
-  const d = {"brief":"# test-dispatch: smoke-test the standalone-executors dispatch mod\n\n- Jira: none\n- Repo / worktree: E:\\manager-task\\test-dispatch\\sandbox (new empty git repo, throwaway)\n- Branch: main\n- Executor: (set by start_executor)\n- Session: caef30cc-68f2-4182-b6e9-ad51cda2e1c3; conversations: d1d9911f-6a4f-48ba-94e2-22cc19e5e98c (earlier: caef30cc-68f2-4182-b6e9-ad51cda2e1c3)\n- Allowed: commit locally: yes (sandbox only) / push: no\n\n## Goal\nProve the manager ↔ executor loop works: executor starts in the sandbox, does a trivial change, asks one question, reports DONE.\n\n## References\n- none\n\n## Constraints\n- Work only inside E:\\manager-task\\test-dispatch\\sandbox. Touch nothing else.\n- Talk to Eric in Traditional Chinese, briefly; tables with short cells.\n- Never print secret values; don't test credentials found in code.\n- Commit/push only as allowed above, and only after Eric's yes.\n- Hard-to-undo or outward-facing actions need Eric's yes first.\n- Never commit local-only changes in C:\\Users\\Eric\\iBuypower.NextJS ($projects.ts, .env.local) or the InternalApiKey line in Web.config.\n- Explain the approach before changing things Eric hasn't approved.\n- GitHub: iBuypowerUS repos → EricChuang1019; newlife70723 repos → personal account.\n\n## Done when\n- sandbox/hello.txt exists with one line \"dispatch ok\".\n- Executor sent one NEEDS_INPUT (ask Eric which word to add as a 2nd line), applied the answer, then reported STATUS: DONE.\n- progress.md updated by the executor.\n","progress":"# Progress: test-dispatch\n\n## Now\nTask done. hello.txt has 2 lines; not committed (commit only on Eric's request).\n\n## Done\n- 2026-12-08 11:25 Brief and progress created by manager.\n- 2026-12-08 Executor started (msg #6). Created sandbox/hello.txt with \"dispatch ok\".\n- 2026-12-08 Asked Eric for 2nd-line word (NEEDS_INPUT). Answer (msg #8): \"done\". Added as line 2.\n\n## Next\n- None. Handed off (msg #10): note in hand-off/2026-12-08-1126-test-dispatch-smoke-test-done.md. Commit locally only if Eric asks.\n- 2026-12-08 11:37 Resumed from that note, checked hello.txt and found it unchanged. Handed off again (msg #12): note in hand-off/2026-12-08-1137-test-dispatch-handed-off-again.md.\n\n## Questions\n- (none)\n","ctx":"{\"ctx\":7,\"at\":\"2026-12-08T03:37:58.006Z\"}\n","reports":"{\"at\":\"2026-12-08T03:24:44.730Z\",\"session\":\"caef30cc-68f2-4182-b6e9-ad51cda2e1c3\",\"answer\":\"STATUS: NEEDS_INPUT #6\\nSummary:\\n- I created `E:\\\\manager-task\\\\test-dispatch\\\\sandbox\\\\hello.txt`. It has one line: \\\"dispatch ok\\\", and I checked it with cat.\\n- Nothing is committed yet.\\n- `progress.md` is updated, and the question below is also under \\\"## Questions\\\".\\n\\nQuestions:\\n1. 第 2 行要加哪個字？請回一個字（英文或中文都可以）。\"}\n{\"at\":\"2026-12-08T03:25:15.950Z\",\"session\":\"caef30cc-68f2-4182-b6e9-ad51cda2e1c3\",\"answer\":\"STATUS: DONE #8\\nSummary:\\n- `sandbox\\\\hello.txt` now has two lines: \\\"dispatch ok\\\" and \\\"done\\\". I checked the file contents with cat.\\n- I asked one NEEDS_INPUT question (#6) and added Eric's answer (#8) as the second line, as the brief asks.\\n- `progress.md` is updated: the task is done and there are no open questions.\\n- Nothing is committed. The brief allows a local commit in the sandbox only after Eric says yes; send \\\"Commit test-dispatch\\\" if he wants one.\"}\n{\"at\":\"2026-12-08T03:26:52.446Z\",\"session\":\"caef30cc-68f2-4182-b6e9-ad51cda2e1c3\",\"answer\":\"STATUS: HANDED_OFF #10\\nSummary:\\n- Hand-off note: `E:\\\\manager-task\\\\test-dispatch\\\\hand-off\\\\2026-12-08-1126-test-dispatch-smoke-test-done.md`\\n- The task was already done before the hand-off: `sandbox\\\\hello.txt` has two lines, \\\"dispatch ok\\\" and \\\"done\\\".\\n- `hello.txt` is not committed, and the sandbox repo has no commits yet.\\n- `progress.md` is updated with a pointer to the note.\\n- Nothing is left to do unless Eric asks for a local commit. Push is not allowed by the brief.\"}\n{\"at\":\"2026-12-08T03:38:00.476Z\",\"session\":\"d1d9911f-6a4f-48ba-94e2-22cc19e5e98c\",\"answer\":\"STATUS: HANDED_OFF #12\\nSummary: The task was already done and nothing changed. `sandbox/hello.txt` has two lines, \\\"dispatch ok\\\" and \\\"done\\\", and is not committed yet. I updated progress.md and wrote the hand-off note.\\nNote: E:\\\\manager-task\\\\test-dispatch\\\\hand-off\\\\2026-12-08-1137-test-dispatch-handed-off-again.md\"}\n","given":"{\"count\":4}\n","claude":"# Task test-dispatch\n\n(Written by the dispatch mod each time the executor starts; changes here are not kept.)\n\nYou are the executor of task test-dispatch. This folder is its task folder: brief.md, progress.md, hand-off notes and reports.\n\nBefore anything else, read brief.md and progress.md in this folder, and the newest note in hand-off\\ if there is one.\n\nThe task's repo, added to this session: E:\\manager-task\\test-dispatch\\sandbox. Work there.\n","n1":"TASK: Smoke-test the dispatch mod: write sandbox/hello.txt, ask Eric one question, apply the answer, report DONE.\n# Hand-off: test-dispatch smoke test done\n\n- Written: 2026-12-08 11:26, from the last 3 exchanges (all of them)\n- Project folder: E:\\manager-task\\test-dispatch\\sandbox\n- Task folder: E:\\manager-task\\test-dispatch\n- Git branch: main (no commits yet)\n\n## Where the work stands\nDone. sandbox/hello.txt has 2 lines: \"dispatch ok\", \"done\". NEEDS_INPUT (#6) was asked and answered (#8: \"done\"). STATUS: DONE was reported (#8). progress.md is up to date.\n\n## Next step\nNothing. If Eric asks \"Commit test-dispatch\": prepare a local commit of hello.txt in the sandbox, return NEEDS_INPUT \"Commit?\", and commit only after his yes. Push is not allowed.\n\n## What the person wants\nA working manager ↔ executor loop proven in a throwaway sandbox. Reply in Traditional Chinese, brief, short tables.\n\n## Watch out\n- Touch nothing outside the sandbox (and the task folder's progress/hand-off files).\n- Commit only after Eric's yes; never push.\n\n## Last 5 commits\n(none — the repo has no commits yet)\n\n## Not committed yet\n- ?? hello.txt\n\n## Files changed in these exchanges\n- sandbox/hello.txt (new)\n- progress.md (task folder)\n\n## SDD files\nNone (sandbox has no docs/sdd).\n","n2":"TASK: Smoke-test the dispatch mod: write sandbox/hello.txt, ask Eric one question, apply the answer, report DONE.\n# Hand-off: test-dispatch handed off again\n\n- Written: 2026-12-08 11:37, from the last 2 exchanges (all of this session's)\n- Project folder: E:\\manager-task\\test-dispatch\\sandbox\n- Task folder: E:\\manager-task\\test-dispatch\n- Git branch: main (no commits yet)\n\n## Where the work stands\nDone, unchanged since the previous note (2026-12-08-1126-test-dispatch-smoke-test-done.md). This session resumed from that note, checked sandbox/hello.txt (2 lines: \"dispatch ok\", \"done\"; untracked) and did nothing else. Then the manager asked for a hand-off (#12).\n\n## Next step\nNothing. If Eric asks \"Commit test-dispatch\": prepare a local commit of hello.txt in the sandbox, return NEEDS_INPUT \"Commit?\", and commit only after his yes. Push is not allowed.\n\n## What the person wants\nA working manager ↔ executor loop proven in a throwaway sandbox. Reply in Traditional Chinese, briefly, with short tables.\n\n## Watch out\n- Touch nothing outside the sandbox (and the task folder's progress/hand-off files).\n- Commit only after Eric's yes; never push.\n\n## Last 5 commits\n(none: the repo has no commits yet)\n\n## Not committed yet\n- ?? hello.txt\n\n## Files changed in these exchanges\n- progress.md (task folder)\n- this note\n\n## SDD files\nNone (the sandbox has no docs/sdd).\n","tasks":"# Tasks\n\n| Id | Status | Where | Waiting on | Updated |\n|---|---|---|---|---|\n| test-dispatch | done | E:\\manager-task\\test-dispatch | — | 2026-12-08 11:40 |\n| IUW-2008 | needs you | E:\\wt\\IUW-2008（ES.NextJS.MemberSite，CA） | 暫停，延到下週（12/14 週）；Rex 回覆 + #14 問題 1–7 | 2026-12-08 12:02 |\n| IUW-2011 | running | E:\\wt\\IUW-2011-secrets | executor：在暫時 worktree 合併 staging-master 後跑 tsc、next build、docker build（#514，不動真分支）；合併前事項 Eric 跟 Rex 談 | 2026-12-08 22:40 |\n| jira-tidy | needs you | Jira IUW-2004/2008/2011–2016 | IUW-2011 票已精簡重寫，草稿已同步；Eric：下一張審哪張（2012–2016） | 2026-12-08 20:25 |\n| claude-tools | running | E:\\claude-tools\\claude-code-dispatch-standalone（+ claude-code-app-look） | executor：查「展開 test-dispatch 卡片後面板全空」（#519，急）；版面待 ✓；刪除任務 #512 問題 2–4 待答 | 2026-12-08 23:05 |\n\nStatus: `running`, `needs you`, `blocked`, `done`.\nEach task's details are in `tasks/<id>/` (`brief.md`, `progress.md`).\n"} as Record<string, string>
+  const d = {"brief":"# test-dispatch: smoke-test the standalone-executors dispatch mod\n\n- Jira: none\n- Repo / worktree: E:\\manager-task\\test-dispatch\\sandbox (new empty git repo, throwaway)\n- Branch: main\n- Executor: (set by start_executor)\n- Session: caef30cc-68f2-4182-b6e9-ad51cda2e1c3; conversations: d1d9911f-6a4f-48ba-94e2-22cc19e5e98c (earlier: caef30cc-68f2-4182-b6e9-ad51cda2e1c3)\n- Allowed: commit locally: yes (sandbox only) / push: no\n\n## Goal\nProve the manager ↔ executor loop works: executor starts in the sandbox, does a trivial change, asks one question, reports DONE.\n\n## References\n- none\n\n## Constraints\n- Work only inside E:\\manager-task\\test-dispatch\\sandbox. Touch nothing else.\n- Talk to the person in Traditional Chinese, briefly; tables with short cells.\n- Never print secret values; don't test credentials found in code.\n- Commit/push only as allowed above, and only after the person's yes.\n- Hard-to-undo or outward-facing actions need the person's yes first.\n- Never commit local-only changes in C:\\Users\\me\\shop.NextJS ($projects.ts, .env.local) or the InternalApiKey line in Web.config.\n- Explain the approach before changing things the person hasn't approved.\n- GitHub: WorkOrg repos → work-account; newlife70723 repos → personal account.\n\n## Done when\n- sandbox/hello.txt exists with one line \"dispatch ok\".\n- Executor sent one NEEDS_INPUT (ask the person which word to add as a 2nd line), applied the answer, then reported STATUS: DONE.\n- progress.md updated by the executor.\n","progress":"# Progress: test-dispatch\n\n## Now\nTask done. hello.txt has 2 lines; not committed (commit only on the person's request).\n\n## Done\n- 2026-12-08 11:25 Brief and progress created by manager.\n- 2026-12-08 Executor started (msg #6). Created sandbox/hello.txt with \"dispatch ok\".\n- 2026-12-08 Asked the person for 2nd-line word (NEEDS_INPUT). Answer (msg #8): \"done\". Added as line 2.\n\n## Next\n- None. Handed off (msg #10): note in hand-off/2026-12-08-1126-test-dispatch-smoke-test-done.md. Commit locally only if the person asks.\n- 2026-12-08 11:37 Resumed from that note, checked hello.txt and found it unchanged. Handed off again (msg #12): note in hand-off/2026-12-08-1137-test-dispatch-handed-off-again.md.\n\n## Questions\n- (none)\n","ctx":"{\"ctx\":7,\"at\":\"2026-12-08T03:37:58.006Z\"}\n","reports":"{\"at\":\"2026-12-08T03:24:44.730Z\",\"session\":\"caef30cc-68f2-4182-b6e9-ad51cda2e1c3\",\"answer\":\"STATUS: NEEDS_INPUT #6\\nSummary:\\n- I created `E:\\\\manager-task\\\\test-dispatch\\\\sandbox\\\\hello.txt`. It has one line: \\\"dispatch ok\\\", and I checked it with cat.\\n- Nothing is committed yet.\\n- `progress.md` is updated, and the question below is also under \\\"## Questions\\\".\\n\\nQuestions:\\n1. 第 2 行要加哪個字？請回一個字（英文或中文都可以）。\"}\n{\"at\":\"2026-12-08T03:25:15.950Z\",\"session\":\"caef30cc-68f2-4182-b6e9-ad51cda2e1c3\",\"answer\":\"STATUS: DONE #8\\nSummary:\\n- `sandbox\\\\hello.txt` now has two lines: \\\"dispatch ok\\\" and \\\"done\\\". I checked the file contents with cat.\\n- I asked one NEEDS_INPUT question (#6) and added the person's answer (#8) as the second line, as the brief asks.\\n- `progress.md` is updated: the task is done and there are no open questions.\\n- Nothing is committed. The brief allows a local commit in the sandbox only after the person says yes; send \\\"Commit test-dispatch\\\" if he wants one.\"}\n{\"at\":\"2026-12-08T03:26:52.446Z\",\"session\":\"caef30cc-68f2-4182-b6e9-ad51cda2e1c3\",\"answer\":\"STATUS: HANDED_OFF #10\\nSummary:\\n- Hand-off note: `E:\\\\manager-task\\\\test-dispatch\\\\hand-off\\\\2026-12-08-1126-test-dispatch-smoke-test-done.md`\\n- The task was already done before the hand-off: `sandbox\\\\hello.txt` has two lines, \\\"dispatch ok\\\" and \\\"done\\\".\\n- `hello.txt` is not committed, and the sandbox repo has no commits yet.\\n- `progress.md` is updated with a pointer to the note.\\n- Nothing is left to do unless the person asks for a local commit. Push is not allowed by the brief.\"}\n{\"at\":\"2026-12-08T03:38:00.476Z\",\"session\":\"d1d9911f-6a4f-48ba-94e2-22cc19e5e98c\",\"answer\":\"STATUS: HANDED_OFF #12\\nSummary: The task was already done and nothing changed. `sandbox/hello.txt` has two lines, \\\"dispatch ok\\\" and \\\"done\\\", and is not committed yet. I updated progress.md and wrote the hand-off note.\\nNote: E:\\\\manager-task\\\\test-dispatch\\\\hand-off\\\\2026-12-08-1137-test-dispatch-handed-off-again.md\"}\n","given":"{\"count\":4}\n","claude":"# Task test-dispatch\n\n(Written by the dispatch mod each time the executor starts; changes here are not kept.)\n\nYou are the executor of task test-dispatch. This folder is its task folder: brief.md, progress.md, hand-off notes and reports.\n\nBefore anything else, read brief.md and progress.md in this folder, and the newest note in hand-off\\ if there is one.\n\nThe task's repo, added to this session: E:\\manager-task\\test-dispatch\\sandbox. Work there.\n","n1":"TASK: Smoke-test the dispatch mod: write sandbox/hello.txt, ask the person one question, apply the answer, report DONE.\n# Hand-off: test-dispatch smoke test done\n\n- Written: 2026-12-08 11:26, from the last 3 exchanges (all of them)\n- Project folder: E:\\manager-task\\test-dispatch\\sandbox\n- Task folder: E:\\manager-task\\test-dispatch\n- Git branch: main (no commits yet)\n\n## Where the work stands\nDone. sandbox/hello.txt has 2 lines: \"dispatch ok\", \"done\". NEEDS_INPUT (#6) was asked and answered (#8: \"done\"). STATUS: DONE was reported (#8). progress.md is up to date.\n\n## Next step\nNothing. If the person asks \"Commit test-dispatch\": prepare a local commit of hello.txt in the sandbox, return NEEDS_INPUT \"Commit?\", and commit only after his yes. Push is not allowed.\n\n## What the person wants\nA working manager ↔ executor loop proven in a throwaway sandbox. Reply in Traditional Chinese, brief, short tables.\n\n## Watch out\n- Touch nothing outside the sandbox (and the task folder's progress/hand-off files).\n- Commit only after the person's yes; never push.\n\n## Last 5 commits\n(none — the repo has no commits yet)\n\n## Not committed yet\n- ?? hello.txt\n\n## Files changed in these exchanges\n- sandbox/hello.txt (new)\n- progress.md (task folder)\n\n## SDD files\nNone (sandbox has no docs/sdd).\n","n2":"TASK: Smoke-test the dispatch mod: write sandbox/hello.txt, ask the person one question, apply the answer, report DONE.\n# Hand-off: test-dispatch handed off again\n\n- Written: 2026-12-08 11:37, from the last 2 exchanges (all of this session's)\n- Project folder: E:\\manager-task\\test-dispatch\\sandbox\n- Task folder: E:\\manager-task\\test-dispatch\n- Git branch: main (no commits yet)\n\n## Where the work stands\nDone, unchanged since the previous note (2026-12-08-1126-test-dispatch-smoke-test-done.md). This session resumed from that note, checked sandbox/hello.txt (2 lines: \"dispatch ok\", \"done\"; untracked) and did nothing else. Then the manager asked for a hand-off (#12).\n\n## Next step\nNothing. If the person asks \"Commit test-dispatch\": prepare a local commit of hello.txt in the sandbox, return NEEDS_INPUT \"Commit?\", and commit only after his yes. Push is not allowed.\n\n## What the person wants\nA working manager ↔ executor loop proven in a throwaway sandbox. Reply in Traditional Chinese, briefly, with short tables.\n\n## Watch out\n- Touch nothing outside the sandbox (and the task folder's progress/hand-off files).\n- Commit only after the person's yes; never push.\n\n## Last 5 commits\n(none: the repo has no commits yet)\n\n## Not committed yet\n- ?? hello.txt\n\n## Files changed in these exchanges\n- progress.md (task folder)\n- this note\n\n## SDD files\nNone (the sandbox has no docs/sdd).\n","tasks":"# Tasks\n\n| Id | Status | Where | Waiting on | Updated |\n|---|---|---|---|---|\n| test-dispatch | done | E:\\manager-task\\test-dispatch | — | 2026-12-08 11:40 |\n| IUW-2008 | needs you | E:\\wt\\IUW-2008（ES.NextJS.MemberSite，CA） | 暫停，延到下週（12/14 週）；Sam 回覆 + #14 問題 1–7 | 2026-12-08 12:02 |\n| IUW-2011 | running | E:\\wt\\IUW-2011-secrets | executor：在暫時 worktree 合併 staging-master 後跑 tsc、next build、docker build（#514，不動真分支）；合併前事項 Pat 跟 Sam 談 | 2026-12-08 22:40 |\n| jira-tidy | needs you | Jira IUW-2004/2008/2011–2016 | IUW-2011 票已精簡重寫，草稿已同步；Pat：下一張審哪張（2012–2016） | 2026-12-08 20:25 |\n| claude-tools | running | E:\\claude-tools\\claude-code-dispatch-standalone（+ claude-code-app-look） | executor：查「展開 test-dispatch 卡片後面板全空」（#519，急）；版面待 ✓；刪除任務 #512 問題 2–4 待答 | 2026-12-08 23:05 |\n\nStatus: `running`, `needs you`, `blocked`, `done`.\nEach task's details are in `tasks/<id>/` (`brief.md`, `progress.md`).\n"} as Record<string, string>
   const files: Files = new Map([
     ['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\manager-task' })],
     ['C:\\Mgr\\tasks.md', d.tasks ?? ''],
@@ -3128,8 +3128,8 @@ test('notes: notes.md parsed (date, task, 📌, text; other lines left out); NOT
   // /dispatch note, with a task and without.
   const said = ((await $.command.run({ command: 'dispatch', args: 'note [hand-off-repos] check the README', ...RUN })) as { text?: string }).text ?? ''
   expect(said).toMatch(/^Noted in C:\\Mgr\\notes\.md: \d{4}-\d\d-\d\d \[hand-off-repos\] check the README$/)
-  await $.command.run({ command: 'dispatch', args: 'note call Rex', ...RUN })
-  expect(files.get('C:\\Mgr\\notes.md')).toMatch(/\n- \d{4}-\d\d-\d\d call Rex\n$/)
+  await $.command.run({ command: 'dispatch', args: 'note call Sam', ...RUN })
+  expect(files.get('C:\\Mgr\\notes.md')).toMatch(/\n- \d{4}-\d\d-\d\d call Sam\n$/)
   shown = await texts()
   expect(shown).toContain('📝 NOTES (3) ▼')
   expect(shown.some(one => /^hand-off.*📝$/.test(one))).toBe(true)
