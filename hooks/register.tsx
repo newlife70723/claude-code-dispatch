@@ -23,7 +23,7 @@ import { checkContext, contextTokensOf, keepLastCtx } from './core/context'
 import { deleteRefusalOf, deleteTask } from './core/delete'
 import { centredOf, keyRowsOf, shortPathOf } from './core/draw'
 import { checkGit, readGit } from './core/git'
-import { autoNoteFor, changeHandoffSettings, checkPlaces, checkSetupWatch, chooseHandoff, findHandoff, handoffPlaceOf, isHandoffOn, isHandoffSetFor, pressHandoff, settingsPartsOf } from './core/handoff'
+import { autoNoteFor, changeHandoffSettings, checkPlaces, checkSetupWatch, chooseHandoff, findHandoff, handoffPlaceOf, isHandoffOn, isHandoffSetFor, pressHandoff, selfAutoNote, settingsPartsOf } from './core/handoff'
 import { assign, browseTaskRoot, chooseMode, chooseModel, chooseTaskRoot, listText, openPane, pickFolder, settle } from './core/manager'
 import { edgeColourOf, publishMarks } from './core/marks'
 import { commitByPlan, pushByPlan } from './core/plans'
@@ -236,7 +236,7 @@ export const register: Register = on => {
   // SendMessage to one) carries "[#<n>] " the manager wrote; the mod keeps
   // which number went to which task, writes refs.md, and tells the manager
   // the next number with the result.
-  // An executor whose context reached its repo's auto hand-off fill reads a note after its next tool result: once per crossing, never for any other agent or the main loop.
+  // An executor whose context reached its task's auto hand-off fill reads a note after its next tool result: once per crossing, never for any other agent or the manager's main loop (a subagent's fill is measured here; an executor session measures its own).
   on('tool.call', async ($, e, next) => {
     // The manager's own tools (session mode): answered here.
     if (here.isManager && e.agentId === undefined && e.tool.startsWith(TOOL_PREFIX)) {
@@ -248,6 +248,15 @@ export const register: Register = on => {
       const done = await next(e)
       if (done.deny !== undefined) return done
       const note = await autoNoteFor($, e.agentId).catch(() => undefined)
+
+      return note === undefined ? done : { ...done, context: [...(done.context ?? []), note] }
+    }
+    // An executor running as its own session: its own fill against its task's auto hand-off fill.
+    if (!here.isManager && e.agentId === undefined) {
+      const done = await next(e)
+      if (done.deny !== undefined) return done
+      const task = await selfTask($).catch(() => '')
+      const note = task === '' ? undefined : await selfAutoNote($, task).catch(() => undefined)
 
       return note === undefined ? done : { ...done, context: [...(done.context ?? []), note] }
     }

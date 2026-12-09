@@ -1522,7 +1522,7 @@ test("auto hand-off: an executor whose context reaches its repo's auto fill read
 
     return done.context ?? []
   }
-  const NOTE = "[dispatch] Your context is 55% full, and this task's repo has auto hand-off at 50%. Hand off now, as your rules say: write the hand-off note the usual way and return STATUS: HANDED_OFF."
+  const NOTE = "[dispatch] Your context is 55% full, and this task has auto hand-off at 50%. Hand off now, as your rules say: write the hand-off note the usual way and return STATUS: HANDED_OFF."
 
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
@@ -1859,7 +1859,7 @@ const CA_SESSION = '1a2b3c4d-1111-2222-3333-444455556666'
  * sessions (`claude agents --json`), `--bg` starting or waking one, `stop`
  * ending one; sends, prompts, registered tools and commands are kept.
  */
-function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string; env?: Record<string, string>; git?: { branch: string; head: string }; drops?: string[]; toasts?: string[] } = {}) {
+function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string; env?: Record<string, string>; git?: { branch: string; head: string }; drops?: string[]; toasts?: string[]; fill?: () => number } = {}) {
   const store = options.store ?? new Map<string, unknown>()
   if (!store.has('executor-mode')) store.set('executor-mode', 'session')
   engine(on, files, root, [], store, [], options.toasts ?? [], [], [], options.env)
@@ -1936,7 +1936,11 @@ function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, 
     return { text: '' }
   })
   on('session.id', () => ({ value: options.sessionId ?? 'f0000000-0000-0000-0000-000000000000' }))
-  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 1_000_000, tokens: 300_000, percent: 30 }, rateLimits: [] } }))
+  on('session.usage', () => {
+    const percent = options.fill?.() ?? 30
+
+    return { value: { startedAt: 0, context: { window: 1_000_000, tokens: percent * 10_000, percent }, rateLimits: [] } }
+  })
   on('state.set', () => ({ value: { isSet: true as const, version: 1 } }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
 
@@ -2627,6 +2631,54 @@ test('an executor session: each prompt says whose task it is; each answer goes t
   expect((files.get('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl') ?? '').trim().split('\n')).toHaveLength(2)
   expect(commands).toEqual(['clear'])
   expect(prompts.at(-1)?.text).toContain('Continue task CA-graphmail from the hand-off note E:\\wt\\CA-be\\hand-off\\2026-12-08-1200-rotate.md')
+})
+
+test('an executor session tells itself to hand off: its own fill over its task\'s auto fill, once per crossing, after a tool result', async ($, on) => {
+  const NEW = 'abcdef01-0000-0000-0000-000000000000'
+  const files = sessionFiles(`# CA-graphmail\n\n- Repo / worktree: E:\\wt\\CA-be\n- Branch: main\n- Session: ${NEW}; conversations: ${NEW}\n`)
+  const places = 'C:\\Home\\.claude\\hand-off-places.json'
+  files.set(places, JSON.stringify({ 'e:\\wt\\ca-be': { folder: 'E:\\wt\\CA-be\\hand-off', exchanges: 10, commits: 5, auto: 50 } }))
+  const listed = [{ id: '1a2b3c4d', name: 'dispatch-CA-graphmail', sessionId: NEW, pid: 9, status: 'busy' }]
+  let fill = 30
+  sessionEngine(on, 'E:\\wt\\CA-be', files, { sessionId: NEW, listed, fill: () => fill })
+  on('tool.call', () => ({ result: {} }))
+  await $.session.start({ cwd: 'E:\\wt\\CA-be', surface: 'terminal', isInteractive: true })
+  await settled()
+  const noteAfter = async (): Promise<string> => ((await $.tool.call({ tool: 'Bash', command: 'ls' } as never)).context ?? []).join('\n')
+  const NOTE = "[dispatch] Your context is 55% full, and this task has auto hand-off at 50%. Hand off now, as your rules say: write the hand-off note the usual way and return STATUS: HANDED_OFF."
+
+  // Under the fill: nothing.
+  expect(await noteAfter()).toBe('')
+  // Over it: the note once, not again while it stays over.
+  fill = 55
+  expect(await noteAfter()).toBe(NOTE)
+  fill = 60
+  expect(await noteAfter()).toBe('')
+  // Under it again (the hand-off cleared the conversation), then over: once more.
+  fill = 10
+  expect(await noteAfter()).toBe('')
+  fill = 52
+  expect(await noteAfter()).toContain('[dispatch] Your context is 52% full, and this task has auto hand-off at 50%.')
+  // Auto off in the settings: never.
+  fill = 10
+  await noteAfter()
+  files.set(places, JSON.stringify({ 'e:\\wt\\ca-be': { folder: 'E:\\wt\\CA-be\\hand-off', exchanges: 10, commits: 5 } }))
+  fill = 90
+  expect(await noteAfter()).toBe('')
+  // No settings for the task's place: never.
+  files.set(places, JSON.stringify({ 'e:\\elsewhere': { folder: 'E:\\elsewhere\\hand-off', auto: 20 } }))
+  expect(await noteAfter()).toBe('')
+})
+
+test('a session that is no executor gets no auto hand-off note', async ($, on) => {
+  const files = sessionFiles()
+  files.set('C:\\Home\\.claude\\hand-off-places.json', JSON.stringify({ 'e:\\elsewhere': { folder: 'E:\\elsewhere\\hand-off', auto: 20 } }))
+  const listed = [{ id: '99999999', name: 'my own work', sessionId: 'f0000000-0000-0000-0000-000000000000', pid: 3, status: 'busy' }]
+  sessionEngine(on, 'E:\\elsewhere', files, { listed, fill: () => 90 })
+  on('tool.call', () => ({ result: {} }))
+  await $.session.start({ cwd: 'E:\\elsewhere', surface: 'terminal', isInteractive: true })
+  await settled()
+  expect((await $.tool.call({ tool: 'Bash', command: 'ls' } as never)).context ?? []).toEqual([])
 })
 
 test('a session that is no executor writes nothing and adds nothing', async ($, on) => {

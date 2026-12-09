@@ -106,9 +106,38 @@ export function settingsPartsOf(places: string, repo: string): { folder: string;
   }
 }
 
-/** The note an executor reads after a tool result once its context reached the repo's auto hand-off fill. */
+/** The note an executor reads after a tool result once its context reached the task's auto hand-off fill. */
 export const autoHandoffNote = (fill: number, auto: number): string =>
-  `[dispatch] Your context is ${fill}% full, and this task's repo has auto hand-off at ${auto}%. Hand off now, as your rules say: write the hand-off note the usual way and return STATUS: HANDED_OFF.`
+  `[dispatch] Your context is ${fill}% full, and this task has auto hand-off at ${auto}%. Hand off now, as your rules say: write the hand-off note the usual way and return STATUS: HANDED_OFF.`
+
+/**
+ * The auto hand-off note for an executor running as its own background
+ * session (session mode), or undefined. The manager never sees that session's
+ * tool calls, so the executor's own copy of the mod checks: its context fill
+ * ($.session.usage, the number ctx.json keeps) against the auto fill of the
+ * task's hand-off place (its task folder in the task root, else its repo),
+ * read from the places file on each call. Once per crossing, as autoNoteFor:
+ * again only after the fill fell below it (a hand-off's /clear) and rose back.
+ * Not gated on the pane's hand-off choice, which is the manager's.
+ */
+export async function selfAutoNote($: EngineInterface, id: string): Promise<string | undefined> {
+  const folder = handoffPlaceOf(id).folder
+  if (folder === undefined) return undefined
+  const auto = settingsPartsOf((await readPlaces($).catch(() => undefined)) ?? '{}', folder)?.auto
+  if (auto === undefined) return undefined
+  const fill = (await $.session.usage().catch(() => undefined))?.context.percent
+  if (fill === undefined || fill === null || !Number.isFinite(fill)) return undefined
+  const rounded = Math.max(0, Math.min(100, Math.round(fill)))
+  if (rounded < auto) {
+    here.selfAutoSaid = false
+
+    return undefined
+  }
+  if (here.selfAutoSaid) return undefined
+  here.selfAutoSaid = true
+
+  return autoHandoffNote(rounded, auto)
+}
 
 /**
  * The auto hand-off note for the agent that just used a tool, or undefined.

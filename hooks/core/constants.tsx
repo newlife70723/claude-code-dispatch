@@ -117,6 +117,8 @@ export const here = {
   places: '{}',
   /** The executors already told to hand off at this crossing of their repo's auto fill. */
   autoSaid: new Set<string>(),
+  /** An executor session told itself to hand off at this crossing of its task's auto fill. */
+  selfAutoSaid: false,
 }
 
 /**
