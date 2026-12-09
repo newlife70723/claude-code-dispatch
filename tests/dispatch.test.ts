@@ -2055,11 +2055,22 @@ test('start_executor starts a background session in the task\'s repo, keeps it o
   // Stopped: woken by its full first id, no other flag (a flag or a short id starts a copy), then the message.
   expect(await call('stop_executor', { task: 'CA-graphmail' })).toContain('Stopped dispatch-CA-graphmail')
   expect(runs.at(-1)?.argv).toEqual(['claude', 'stop', '1a2b3c4d'])
-  const woken = await call('send_executor', { task: 'CA-graphmail', message: '[#8] And the logs.' })
+  // The options it was started with are kept in its task folder (hidden: snapshots leave it out).
+  expect(JSON.parse(files.get('C:\\Mgr\\tasks\\CA-graphmail\\.dispatch-start.json') ?? '{}')).toMatchObject({ mode: 'auto', model: 'opus', pluginDir: '' })
+  let woken = await call('send_executor', { task: 'CA-graphmail', message: '[#8] And the logs.' })
   expect(woken).toContain('woken from its saved session first')
+  // Nothing changed since its start: nothing more is said.
+  expect(woken).not.toContain('still runs with')
   expect(runs.find(run => run.argv.includes('--resume'))?.argv).toEqual(['claude', '--bg', '--resume', CA_SESSION])
   expect(sends.at(-1)?.text).toBe('[#8] And the logs.')
   expect(listed[0]?.pid).toBe(7)
+  // The model changed since its start: the wake keeps the old one (a wake passes no flag) and says so, and how to get the new one.
+  await $.command.run({ command: 'dispatch', args: 'model sonnet', ...RUN })
+  await call('stop_executor', { task: 'CA-graphmail' })
+  woken = await call('send_executor', { task: 'CA-graphmail', message: '[#9] One more.' })
+  expect(woken).toContain('It still runs with the options it was started with: model opus (now sonnet). A wake cannot change them; to use the new ones, have it hand off, stop it, and start a new executor from the note')
+  expect(runs.filter(run => run.argv.includes('--resume')).at(-1)?.argv).toEqual(['claude', '--bg', '--resume', CA_SESSION])
+  await $.command.run({ command: 'dispatch', args: 'model opus', ...RUN })
   // A task with no session yet: start one first.
   expect(await call('send_executor', { task: 'IUW-2011-secrets', message: '[#9] hi' })).toContain('has no executor session yet')
 

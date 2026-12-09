@@ -286,6 +286,46 @@ export function permissionModeOf(settingsText: string | undefined): string {
 /** The executor's model as `claude --model` takes it; nothing for inherit (the CLI's own). */
 const modelArgs = (): string[] => (here.model === 'inherit' ? [] : ['--model', here.model])
 
+/**
+ * The options an executor session is started with, kept in its task folder
+ * (hidden, so snapshots leave it out): a woken session keeps these (a wake
+ * passes no flag, or it would start a copy), so a wake compares them with
+ * the options in force now.
+ */
+export const START_FILE = '.dispatch-start.json'
+
+export type StartOptions = { mode: string; model: string; pluginDir: string }
+
+/** The options a session started now gets: the permission mode, the model ('inherit': the CLI's own), the plugin folder ('' none). */
+export async function startOptionsOf($: EngineInterface): Promise<StartOptions> {
+  const mode = permissionModeOf(here.folder === undefined ? undefined : await readText($, join(here.folder, ...EXECUTOR_SETTINGS_FILE)))
+
+  return { mode, model: here.model, pluginDir: (await pluginDirArgs($))[1] ?? '' }
+}
+
+/** What differs between the options a session was started with and those in force now, in words; '' where nothing does (or nothing was kept). */
+export function startDifferenceOf(kept: Partial<StartOptions> | undefined, now: StartOptions): string {
+  if (kept === undefined) return ''
+  const changes = [
+    kept.mode !== undefined && kept.mode !== now.mode ? `permission mode ${kept.mode} (now ${now.mode})` : '',
+    kept.model !== undefined && kept.model !== now.model ? `model ${kept.model} (now ${now.model})` : '',
+    kept.pluginDir !== undefined && kept.pluginDir !== now.pluginDir ? `mod copy ${kept.pluginDir === '' ? 'the installed one' : kept.pluginDir} (now ${now.pluginDir === '' ? 'the installed one' : now.pluginDir})` : '',
+  ].filter(one => one !== '')
+
+  return changes.join(', ')
+}
+
+/** The start options kept in the task folder; undefined where none (a session started before they were kept) or unreadable. */
+async function keptStartOf($: EngineInterface, id: string): Promise<Partial<StartOptions> | undefined> {
+  try {
+    const kept: unknown = JSON.parse((await readText($, join(dirOf(id), START_FILE))) ?? '')
+
+    return kept !== null && typeof kept === 'object' ? (kept as Partial<StartOptions>) : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** The first message an executor session gets: the manager's, with the task folder. */
 export const firstMessageOf = (message: string, taskFolder: string): string => `${message.trim()}\n\nTask folder: ${taskFolder}`
 
@@ -334,6 +374,7 @@ export async function startExecutor($: EngineInterface, id: string, message: str
   const sessionId = listed?.sessionId?.toLowerCase()
   if (sessionId === undefined) return `${name} started (${short}) but does not show in the session list yet; try ${TOOL_PREFIX}send_executor in a moment.`
   await keepConversation($, id, sessionId, sessionId)
+  await $.fs.write(join(dirOf(id), START_FILE), `${JSON.stringify({ ...(await startOptionsOf($)), at: new Date().toISOString() }, null, 2)}\n`).catch(() => undefined)
   const sent = await $.session.send({ to: name, text: firstMessageOf(message, taskFolderOf(id)) }).catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
 
   return sent.isDelivered
@@ -357,6 +398,9 @@ export async function sendExecutor($: EngineInterface, id: string, message: stri
     if ((await waitListed($, one => (one.name ?? '').toLowerCase() === name.toLowerCase())) === undefined)
       return `Not delivered: ${name} could not be woken (claude answered "${(ran?.out ?? '').trim().slice(0, 300)}").`
     woke = ' (woken from its saved session first)'
+    const differs = startDifferenceOf(await keptStartOf($, id), await startOptionsOf($))
+    if (differs !== '')
+      woke += `. It still runs with the options it was started with: ${differs}. A wake cannot change them; to use the new ones, have it hand off, stop it, and start a new executor from the note`
   }
   const sent = await $.session.send({ to: name, text: message }).catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
 
