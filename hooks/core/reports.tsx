@@ -182,7 +182,13 @@ export function reportsOf(text: string): { at: string; answer: string }[] {
 }
 
 /** What the manager reads for one report. */
-export const reportTextOf = (id: string, answer: string): string => `[dispatch] Report from ${id} (its executor session):\n\n${answer.trim() === '' ? '(an empty final message)' : answer.trim()}`
+export const reportTextOf = (id: string, answer: string, lastSent?: number): string => {
+  // A report answering an older message than the last one sent to the task says so, so it is not read as the answer to the newest.
+  const number = reportNumberOf(answer)
+  const older = number !== undefined && lastSent !== undefined && number < lastSent ? ` for #${number} (older: #${lastSent} was sent to it since; its answer comes in a report of its own)` : ''
+
+  return `[dispatch] Report from ${id} (its executor session)${older}:\n\n${answer.trim() === '' ? '(an empty final message)' : answer.trim()}`
+}
 
 /**
  * Hands one prompt to the session: undefined where it entered (or was queued
@@ -245,7 +251,7 @@ export async function deliverReports($: EngineInterface): Promise<void> {
       }
       if (stored !== count || kept !== count) await keep()
       for (const report of isStopped ? [] : reports.slice(count)) {
-        const problem = await handOver($, reportTextOf(task.id, report.answer))
+        const problem = await handOver($, reportTextOf(task.id, report.answer, (await sentRefs($))[key]))
         if (problem !== undefined) {
           // Not given: not counted. Nothing more this pass (the order stays); the next pass after RETRY_MS tries this report again.
           here.deliveryProblem = problem

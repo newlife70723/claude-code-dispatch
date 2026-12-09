@@ -66,6 +66,8 @@ export const here = {
   /** The chosen tab of the manager's pane (a module id), kept in the store; read from there once. */
   tab: 'manager',
   isTabRead: false,
+  /** Per task (id in lower case): the outcome of the last ✓ / ↑ press, shown on its card for GIT_MARK_MS. */
+  gitMarks: {} as Record<string, { text: string; isOk: boolean; at: number }>,
   notes: [] as Note[],
   /** The NOTES header pressed open: the unpinned notes show too. */
   isNotesOpen: false,
@@ -269,3 +271,6 @@ export const TAB_CHOICE = 'pane-tab'
 export const PIXEL_TAB_CELLS = 8
 /** What an icon of a tab not chosen is dimmed toward: the dark of the pane. */
 export const PANE_DIM = '#1a1b26'
+
+/** How long the outcome of a ✓ / ↑ press stays on the card. */
+export const GIT_MARK_MS = 180_000

@@ -26,6 +26,9 @@ import type { PaneModule } from './index'
 import { PANE_DIM, PIXEL_TAB_CELLS } from '../core/constants'
 import { pixelCellsOf } from '../core/draw'
 
+import { RED } from '../core/board'
+import { GIT_MARK_MS } from '../core/constants'
+
 /**
  * The manager's view of the pane: ≡ FOLDER and the task root, NOTES, the
  * counters and the status strip, NEW TASK and RESTORE, the cards (or the
@@ -121,6 +124,9 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
         // Reports written and not given to the manager yet: said in place of the fill, in amber, until they are.
         const unsent = here.unsent[id.toLowerCase()] ?? 0
         if (unsent > 0) return <Text color={AMBER}>{`${unsent} unsent`.padStart(ctxCells)}</Text>
+        // The outcome of the last ✓ / ↑ press, for a few minutes: green ✓ pushed / ✓ commit, red ✗ push / ✗ commit.
+        const mark = here.gitMarks[id.toLowerCase()]
+        if (mark !== undefined && Date.now() - mark.at < GIT_MARK_MS) return <Text color={mark.isOk ? GREEN : RED}>{mark.text.padStart(ctxCells)}</Text>
         const live = here.ctx[id]
         const kept = here.board.lastCtx[id]
         const fill = live ?? kept
@@ -233,7 +239,7 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
                       $.ui.invalidate('ui.render')
                       const has = fresh === undefined ? undefined : kind === 'commit' ? fresh.changes : fresh.ahead
                       if (has === undefined) $.ui.toast(`${one.id}: git could not read ${repo}`)
-                      if (has === false) $.ui.toast(`${one.id}: nothing to ${kind}`)
+                      if (has === false) $.ui.toast(kind === 'commit' ? `${one.id}: nothing to commit: no files changed in ${repo}` : `${one.id}: nothing to push: ${repo} has no commits that are not on the remote`)
                       if (has !== true) return
                     }
                     // A plan from the executor: the mod shows it and, on the person's yes, runs git. None: the request goes to the prompt.
@@ -248,6 +254,9 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
                       return
                     }
                     $.ui.toast(done)
+                    // The outcome stays on the card a while: ✓ when git ran, ✗ when it was refused or failed (a plain "not now" leaves none).
+                    const isOk = / (committed|pushed) /.test(done)
+                    if (isOk || !done.includes('(your answer)')) here.gitMarks[one.id.toLowerCase()] = { text: `${isOk ? '✓' : '✗'} ${kind === 'commit' ? 'commit' : isOk ? 'pushed' : 'push'}`, isOk, at: Date.now() }
                     here.git.set(repo, { state: await readGit($, repo).catch(() => undefined), at: Date.now() })
                     // The plan is marked done now: the key follows git again.
                     if (here.folder !== undefined) here.board = await readBoard($, here.folder, here.chosen)

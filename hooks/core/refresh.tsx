@@ -10,6 +10,8 @@ import { keepRootRules } from './sessions'
 import { readNotes } from '../modules/notes'
 import { refreshModules } from './tabs'
 
+import { GIT_MARK_MS } from './constants'
+
 /** Reads the files again; redraws, and says so where a task newly waits for the person. */
 export async function refresh($: EngineInterface): Promise<void> {
   if (here.folder === undefined) return
@@ -33,6 +35,10 @@ export async function refresh($: EngineInterface): Promise<void> {
   await deliverReports($).catch(() => undefined)
   await readNotes($).catch(() => undefined)
   await refreshModules($).catch(() => undefined)
+  // A ✓ / ↑ outcome past its time leaves the card.
+  const expired = Object.entries(here.gitMarks).filter(([, mark]) => Date.now() - mark.at >= GIT_MARK_MS)
+  for (const [key] of expired) delete here.gitMarks[key]
+  if (expired.length > 0) $.ui.invalidate('ui.render')
   await keepRootRules($).catch(() => undefined)
   await checkGit($, isChanged)
 }

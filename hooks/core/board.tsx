@@ -8,7 +8,7 @@ import { keepExecutorFiles, managerRules } from './rules'
 import { claude, reposOf, sessionOf } from './sessions'
 import { join, keyOf } from './util'
 
-const RED = '#e5534b'
+export const RED = '#e5534b'
 
 /** What the keys put in the prompt: the person sends it, the manager relays it to the task's executor. */
 export const commitText = (id: string): string => `Commit ${id}`

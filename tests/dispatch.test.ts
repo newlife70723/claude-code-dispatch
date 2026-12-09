@@ -404,12 +404,17 @@ function briefFiles(): Files {
 }
 
 /** A repo as git status sees it: files not committed, and commits ahead of the upstream (none: no upstream). */
-type Repo = { changes: string[]; ahead: number | 'no upstream' }
+type Repo = { changes: string[]; ahead: number | 'no upstream'; onOrigin?: number }
 
-/** git as the pane asks it (`status --porcelain=v2 --branch`), answering from `repo` as it is at the call; every call is kept. */
+/** git as the pane asks it (`status --porcelain=v2 --branch`), answering from `repo` as it is at the call; every call is kept. `onOrigin`: origin has the branch, this many commits behind HEAD (no upstream set). */
 function git(on: Parameters<TestBody>[1], repo: Repo, calls: string[][] = []): void {
   on('process.run', (_, e) => {
     calls.push([...e.argv, e.init?.cwd ?? ''])
+    if (e.argv[1] === 'rev-list') {
+      return repo.onOrigin === undefined
+        ? { value: { exitCode: 128, stdout: '', stderr: 'fatal: bad revision', isStdoutTruncated: false, isStderrTruncated: false } }
+        : { value: { exitCode: 0, stdout: `${repo.onOrigin}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     const branch = ['# branch.oid abc123', '# branch.head main']
     if (repo.ahead !== 'no upstream') branch.push('# branch.upstream origin/main', `# branch.ab +${repo.ahead} -0`)
     const out = [...branch, ...repo.changes.map(path => `1 .M N... 100644 100644 100644 abc abc ${path}`)].join('\n')
@@ -520,7 +525,7 @@ test('after a commit, /dispatch reads git again: ↑ turns pressable and puts "P
   repo.ahead = 0
   await ahead.press({ key: 'push-hand-off-repos' })
   for (let turn = 0; turn < 200 && toasts.length === 0; turn++) await Promise.resolve()
-  expect(toasts).toEqual(['hand-off-repos: nothing to push'])
+  expect(toasts).toEqual(['hand-off-repos: nothing to push: C:\\Users\\Eric\\claude-code-hand-off has no commits that are not on the remote'])
   expect(fills).toEqual(['Push hand-off-repos'])
   await ahead.unmount()
 })
@@ -532,6 +537,24 @@ test('a branch never pushed has commits to push', async ($, on) => {
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
   const pane = await $.ui.mount(PANE)
+  expect(gitKeys(await pane.findAll({ type: 'Button' }))).toEqual(['push-hand-off-repos'])
+  await pane.unmount()
+})
+
+test('a branch pushed without an upstream (as ↑ pushes) is compared with origin\'s branch of its name: nothing ahead, ↑ dim; commits after it, ↑ lit', async ($, on) => {
+  const repo: Repo = { changes: [], ahead: 'no upstream', onOrigin: 0 }
+  engine(on, briefFiles(), 'C:\\Mgr')
+  git(on, repo)
+
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  let pane = await $.ui.mount(PANE)
+  expect(gitKeys(await pane.findAll({ type: 'Button' }))).toEqual([])
+  await pane.unmount()
+  repo.onOrigin = 2
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  pane = await $.ui.mount(PANE)
   expect(gitKeys(await pane.findAll({ type: 'Button' }))).toEqual(['push-hand-off-repos'])
   await pane.unmount()
 })
@@ -648,6 +671,12 @@ test('✓ and ↑ with the executor\'s plan: the plan is shown in a question; on
   files.set(planPath, JSON.stringify({ ...plan, head: '9999999999999999999999999999999999999999' }))
   await press('commit-hand-off-repos')
   expect(toasts.at(-1)).toContain('hand-off-repos: not committed: the repo moved since the plan')
+  // A refusal leaves ✗ commit on the card.
+  {
+    const shown = await $.ui.mount(PANE)
+    expect((await shown.findAll({ type: 'Text', text: /✗ commit$/ })).length).toBe(1)
+    await shown.unmount()
+  }
   expect(asked).toHaveLength(0)
   // A file outside the repo, or a .env file: refused.
   files.set(planPath, JSON.stringify({ ...plan, files: ['..\\other\\x.ts', '.env.local'] }))
@@ -676,6 +705,12 @@ test('✓ and ↑ with the executor\'s plan: the plan is shown in a question; on
   expect(commit?.stdin).toBe(`${plan.message}\n`)
   expect(calls.find(one => one.argv[1] === 'add')?.argv).toEqual(['git', 'add', '--', 'hooks/register.tsx', 'README.md'])
   expect(toasts.at(-1)).toBe('hand-off-repos: committed c0ffee1')
+  // The card says it for a while: ✓ commit.
+  {
+    const shown = await $.ui.mount(PANE)
+    expect((await shown.findAll({ type: 'Text', text: /✓ commit$/ })).length).toBe(1)
+    await shown.unmount()
+  }
   expect(fills.at(-1)).toBe('[hand-off-repos] committed c0ffee1 "Reports-given count" (by ✓, not pushed)')
   expect(JSON.parse(files.get(planPath) ?? '{}').done).toBe('c0ffee1234567890c0ffee1234567890c0ffee12')
   expect(gitRuns()).not.toContain('push')
@@ -692,6 +727,12 @@ test('✓ and ↑ with the executor\'s plan: the plan is shown in a question; on
   expect(calls.find(one => one.argv[1] === 'push')?.argv).toEqual(['git', 'push', 'origin', 'main'])
   expect(state.pushed).toBe(true)
   expect(fills.at(-1)).toBe('[hand-off-repos] pushed main to origin (by ↑)')
+  // The card says it for a while: ✓ pushed.
+  {
+    const shown = await $.ui.mount(PANE)
+    expect((await shown.findAll({ type: 'Text', text: /✓ pushed$/ })).length).toBe(1)
+    await shown.unmount()
+  }
 })
 
 test('a plan may name any repo on the brief\'s Repo line: the waiting plan lights ✓ though the first repo is clean, and git runs in the named repo; a repo not on the line is refused', async ($, on) => {
@@ -2027,7 +2068,8 @@ test('DISPATCH_FOLDER names the manager folder: dispatch.json is neither read no
   const bg = runs.find(run => run.argv.includes('--bg'))?.argv ?? []
   const at = bg.indexOf('--plugin-dir')
   expect(at).toBeGreaterThan(0)
-  expect(bg[at + 1]).toContain('claude-code-dispatch-standalone')
+  // The mod's own folder, wherever this copy is (the worktree or the installed copy), written the Windows way.
+  expect(bg[at + 1]).toMatch(/^[A-Za-z]:\\./)
   expect(bg[at + 1]).not.toContain('/')
   expect(files.get('C:\\Home\\.claude\\dispatch.json')).toBe(dispatchJson)
 })
@@ -2647,6 +2689,24 @@ test('a report a hook drops is not counted: the card says it waits and why, the 
   const pane = await $.ui.mount(PANE)
   expect(await pane.findAll({ type: 'Text', text: /unsent|not given to the manager/ })).toEqual([])
   await pane.unmount()
+})
+
+test('a report for an older number than the last message sent to the task says so; the newest one does not', async ($, on) => {
+  const files = sessionFiles()
+  const row = (answer: string): string => JSON.stringify({ at: '2026-12-09T01:00:00Z', session: CA_SESSION, answer })
+  files.set('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl', `${row('STATUS: DONE #659\nSummary: the old one.')}\n`)
+  const store = new Map<string, unknown>([['ref-sent', { 'ca-graphmail': 660 }]])
+  const { prompts } = sessionEngine(on, 'C:\\Mgr', files, { store })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const reports = (): string[] => prompts.filter(one => one.text.startsWith('[dispatch] Report from')).map(one => one.text.split('\n')[0] ?? '')
+  expect(reports()).toEqual(['[dispatch] Report from CA-graphmail (its executor session) for #659 (older: #660 was sent to it since; its answer comes in a report of its own):'])
+  files.set('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl', `${files.get('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl') ?? ''}${row('STATUS: NEEDS_INPUT #660\nQuestions: 1. ok?')}\n`)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  expect(reports().at(-1)).toBe('[dispatch] Report from CA-graphmail (its executor session):')
+  // The manager's rules say how to read one.
+  expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('answers an older message: handle it as that answer, and wait for the report to #<m>')
 })
 
 test('the count of given reports is kept in the store and in the task folder; the larger trusted one wins and goes back to both; a count above the lines is not trusted', async ($, on) => {

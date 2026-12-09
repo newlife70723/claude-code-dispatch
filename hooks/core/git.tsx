@@ -26,8 +26,15 @@ export function gitStateOf(porcelain: string): GitState {
 /** A repo's git state, read-only; undefined where git could not read it. */
 export async function readGit($: EngineInterface, repo: string): Promise<GitState | undefined> {
   const ran = await $.process.run(['git', 'status', '--porcelain=v2', '--branch'], { cwd: repo }).catch(() => undefined)
+  if (ran === undefined || ran.exitCode !== 0) return undefined
+  const state = gitStateOf(ran.stdout)
+  // No upstream set (a branch pushed without -u, as the mod's ↑ does): compare with origin's branch of the same name, where there is one.
+  const head = /^# branch\.head (.+)$/m.exec(ran.stdout)?.[1]?.trim()
+  const hasUpstream = /^# branch\.upstream /m.test(ran.stdout)
+  if (!state.ahead || hasUpstream || head === undefined || head === '(detached)') return state
+  const count = await $.process.run(['git', 'rev-list', '--count', `refs/remotes/origin/${head}..HEAD`], { cwd: repo }).catch(() => undefined)
 
-  return ran === undefined || ran.exitCode !== 0 ? undefined : gitStateOf(ran.stdout)
+  return count !== undefined && count.exitCode === 0 && /^\d+$/.test(count.stdout.trim()) ? { ...state, ahead: Number(count.stdout.trim()) > 0 } : state
 }
 
 /**
