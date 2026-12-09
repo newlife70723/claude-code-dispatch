@@ -25,6 +25,8 @@ export async function chooseTab($: EngineInterface, id: string): Promise<string>
   // A new look at that tab: what it shows of the sessions is read again.
   here.sessionsRead = undefined
   here.isTabRead = true
+  // The person looks at the secretary: a request waiting to be sent is tried again at once (not after SECRETARY_RETRY_MS).
+  if (tab === 'secretary') here.secretaryTriedAt = 0
   await $.store.set(TAB_CHOICE, tab).catch(() => undefined)
   await refreshModule($, tab).catch(() => undefined)
   $.ui.invalidate('ui.render')

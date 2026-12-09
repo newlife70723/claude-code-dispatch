@@ -31,6 +31,8 @@ export type SecretaryRequest = {
   status: 'waiting' | 'approved' | 'refused' | 'done' | 'failed'
   approvedAt?: string
   how?: 'question' | 'once' | 'on'
+  /** When the mod delivered it to the secretary; an approved request without it waits to be sent. */
+  sentAt?: string
 }
 export type Toggles = { on: Record<string, string>; once: { capability: string; requestId: string; until: string }[] }
 export type Proposal = { id: string; at: string; by: string; name: string; rules: string[]; risk: Risk; why: string; status: 'waiting' | 'approved' | 'refused' }
@@ -259,7 +261,8 @@ export async function readySecretary($: EngineInterface, folder: string): Promis
   const kept = await readJson<{ sessionId?: string; settings?: string }>($, fileOf(folder, 'session.json'), {})
   const live = await secretaryLive($)
   if (live !== undefined && kept.settings === settings) return 'running'
-  if (live !== undefined && live.status === 'busy') return 'busy: the new permissions apply after its current request'
+  // Busy by its listing, or by the mod's own record: a request sent and not reported (the listing may still say idle just after a send).
+  if (live !== undefined && (live.status === 'busy' || inFlightOf(await readRequests($, folder), Date.now()) !== undefined)) return 'busy: the new permissions apply after its current request'
   if (live?.id !== undefined) await claude($, ['stop', live.id]).catch(() => undefined)
   const name = sessionNameOf(SECRETARY)
   const ran =
@@ -275,10 +278,65 @@ export async function readySecretary($: EngineInterface, folder: string): Promis
   return kept.sessionId !== undefined ? 'woken with the permissions now in force' : 'started'
 }
 
-/** Sends an approved request to the secretary (started or woken first). */
-export async function sendRequest($: EngineInterface, folder: string, request: SecretaryRequest): Promise<string> {
+/**
+ * Approving, refusing and sending run one at a time (a tab key and the
+ * mod's question, or two approvals 2 s apart, would otherwise race: one
+ * start stopping the other, or one request sent twice).
+ */
+let secretaryLine: Promise<unknown> = Promise.resolve()
+
+function inLine<T>(work: () => Promise<T>): Promise<T> {
+  const next = secretaryLine.then(work, work)
+  secretaryLine = next.catch(() => undefined)
+
+  return next
+}
+
+/** How long the mod waits before it tries again to start a secretary that would not start, for a request still waiting to be sent. */
+export const SECRETARY_RETRY_MS = 2 * 60 * 1000
+
+/** Approved requests not sent yet, oldest approval first; after ONCE_MS they are left (their once grant is over). */
+export function pendingOf(requests: readonly SecretaryRequest[], now: number): SecretaryRequest[] {
+  return requests
+    .filter(one => one.status === 'approved' && one.sentAt === undefined && one.approvedAt !== undefined && now - Date.parse(one.approvedAt) < ONCE_MS)
+    .sort((a, b) => Date.parse(a.approvedAt ?? '') - Date.parse(b.approvedAt ?? ''))
+}
+
+/** The request the secretary works on: sent, not reported, within ONCE_MS of its sending. */
+export function inFlightOf(requests: readonly SecretaryRequest[], now: number): SecretaryRequest | undefined {
+  return requests.find(one => one.status === 'approved' && one.sentAt !== undefined && now - Date.parse(one.sentAt) < ONCE_MS)
+}
+
+/**
+ * Sends the oldest approved request not sent yet, one at a time: none while
+ * another is with the secretary (the next goes after its report, with the
+ * settings then in force). Where the secretary does not start (not trusted,
+ * say), the request is kept and tried again (keepSecretaryCurrent). Answers
+ * what became of each request it handled, by id. Call it in line.
+ */
+async function sendPending($: EngineInterface, folder: string): Promise<Record<string, string>> {
+  const requests = await readRequests($, folder)
+  const now = Date.now()
+  const next = pendingOf(requests, now)[0]
+  if (next === undefined) return {}
+  const busy = inFlightOf(requests, now)
+  if (busy !== undefined) return { [next.id]: `Approved; it is sent to the secretary after request ${busy.id}, which it works on now (one at a time).` }
+  here.secretaryTriedAt = now
   const ready = await readySecretary($, folder)
-  if (ready.startsWith('not started')) return `Approved, but the secretary is ${ready}.`
+  if (ready.startsWith('not started')) {
+    await logSecretary($, folder, { event: 'not sent', request: next.id, why: ready })
+    const trust = /not trust/i.test(ready)
+      ? ` Ask the person whether to trust ${secretaryDirOf(folder)}; on their yes call ${TOOL_PREFIX}open_trust_window with task "${SECRETARY}", and tell them to accept Claude's trust question in the window and then type /exit there.`
+      : ''
+
+    return { [next.id]: `Approved, but the secretary is ${ready}.${trust} The request is kept and sent once the secretary runs (tried again every ${SECRETARY_RETRY_MS / 60_000} minutes).` }
+  }
+
+  return { [next.id]: await deliver($, folder, next, ready) }
+}
+
+/** Delivers one approved request to the running secretary and marks it sent; undelivered, it stays waiting to be sent. */
+async function deliver($: EngineInterface, folder: string, request: SecretaryRequest, ready: string): Promise<string> {
   const text = [
     `[secretary] request ${request.id} (from ${request.task} ${request.ref}, capability ${request.capability}, approved by the person at ${request.approvedAt ?? '?'}): ${request.what}`,
     'Commands, exactly these:',
@@ -286,12 +344,29 @@ export async function sendRequest($: EngineInterface, folder: string, request: S
   ].join('\n')
   const sent = await $.session.send({ to: sessionNameOf(SECRETARY), text }).catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
   await logSecretary($, folder, { event: 'sent', request: request.id, task: request.task, ref: request.ref, delivered: sent.isDelivered })
+  if (!sent.isDelivered) return `Approved, but not delivered to the secretary: ${sent.reason}. The request is kept and sent again.`
+  await keepRequest($, folder, { ...request, sentAt: new Date().toISOString() })
 
-  return sent.isDelivered ? `Sent to the secretary (${ready}). Its report comes back as "[dispatch] Report from secretary".` : `Approved, but not delivered to the secretary: ${sent.reason}`
+  return `Sent to the secretary (${ready}). Its report comes back as "[dispatch] Report from secretary".`
 }
 
-/** Approves a waiting or asked request (how: the mod's question, or a tab key once / on) and sends it. */
-export async function approveRequest($: EngineInterface, folder: string, request: SecretaryRequest, how: 'question' | 'once' | 'on'): Promise<string> {
+/** Where a request is no longer waiting (decided already, by a tab key or the question): what to answer instead of deciding it again. */
+async function decidedOf($: EngineInterface, folder: string, id: string): Promise<string | undefined> {
+  const now = (await readRequests($, folder)).find(one => one.id === id)
+  if (now === undefined || now.status === 'waiting') return undefined
+  const when = now.approvedAt === undefined ? '' : ` (approved at ${now.approvedAt}${now.how === undefined ? '' : `, ${now.how === 'question' ? "in the mod's question" : `by ${now.how === 'on' ? 'Keep on' : 'Allow once'}`}`})`
+
+  return `Request ${id} is ${now.status} already${when}; nothing done again.`
+}
+
+/** Approves a waiting request (how: the mod's question, or a tab key once / on) and sends it, or queues it; one decided already is left as it is. */
+export function approveRequest($: EngineInterface, folder: string, request: SecretaryRequest, how: 'question' | 'once' | 'on'): Promise<string> {
+  return inLine(() => approveNow($, folder, request, how))
+}
+
+async function approveNow($: EngineInterface, folder: string, request: SecretaryRequest, how: 'question' | 'once' | 'on'): Promise<string> {
+  const decided = await decidedOf($, folder, request.id)
+  if (decided !== undefined) return decided
   const now = new Date()
   if (how !== 'question') {
     const toggles = await readToggles($, folder)
@@ -303,12 +378,19 @@ export async function approveRequest($: EngineInterface, folder: string, request
   const approved: SecretaryRequest = { ...request, status: 'approved', approvedAt: now.toISOString(), how }
   await keepRequest($, folder, approved)
   await logSecretary($, folder, { event: 'approved', request: request.id, task: request.task, ref: request.ref, how, commands: request.commands })
+  const said = await sendPending($, folder)
 
-  return sendRequest($, folder, approved)
+  return said[request.id] ?? `Approved; it is sent to the secretary after the requests approved before it (one at a time).`
 }
 
-/** Refuses a request (a tab key, or "Not now" in the question). */
-export async function refuseRequest($: EngineInterface, folder: string, request: SecretaryRequest): Promise<string> {
+/** Refuses a waiting request (a tab key, or "Not now" in the question); one decided already is left as it is. */
+export function refuseRequest($: EngineInterface, folder: string, request: SecretaryRequest): Promise<string> {
+  return inLine(() => refuseNow($, folder, request))
+}
+
+async function refuseNow($: EngineInterface, folder: string, request: SecretaryRequest): Promise<string> {
+  const decided = await decidedOf($, folder, request.id)
+  if (decided !== undefined) return decided
   await keepRequest($, folder, { ...request, status: 'refused' })
   await logSecretary($, folder, { event: 'refused', request: request.id, task: request.task, ref: request.ref })
 
@@ -377,20 +459,27 @@ export async function decideProposal($: EngineInterface, folder: string, proposa
   await logSecretary($, folder, { event: isApproved ? 'proposal approved' : 'proposal refused', proposal: proposal.id })
 }
 
-/** A secretary report reached the manager: its request is done (or failed), and a once grant for it ends. */
-export async function secretaryReported($: EngineInterface, folder: string, answer: string): Promise<void> {
+/** A secretary report reached the manager: its request is done (or failed), a once grant for it ends, and the next approved request is sent. */
+export function secretaryReported($: EngineInterface, folder: string, answer: string): Promise<void> {
+  return inLine(() => reportedNow($, folder, answer))
+}
+
+async function reportedNow($: EngineInterface, folder: string, answer: string): Promise<void> {
   const id = /\brequest\s+(r[0-9a-z]+)\b/i.exec(answer)?.[1]
   if (id === undefined) return
   const request = (await readRequests($, folder)).find(one => one.id === id)
   if (request !== undefined) await keepRequest($, folder, { ...request, status: /^\s*STATUS:\s*DONE\b/m.test(answer) ? 'done' : 'failed' })
   const toggles = await readToggles($, folder)
   const left = toggles.once.filter(grant => grant.requestId !== id)
-  if (left.length !== toggles.once.length) {
+  const isGrantEnded = left.length !== toggles.once.length
+  if (isGrantEnded) {
     await writeToggles($, folder, { ...toggles, once: left })
     await logSecretary($, folder, { event: 'once grant ended', request: id })
-    await readySecretary($, folder).catch(() => undefined)
   }
   await logSecretary($, folder, { event: 'reported', request: id, status: /^\s*STATUS:\s*([A-Z_]+)/m.exec(answer)?.[1] ?? '?' })
+  // The next approved request goes now (with the settings in force); with none, the settings follow the ended grant.
+  if (pendingOf(await readRequests($, folder), Date.now()).length > 0) await sendPending($, folder).catch(() => undefined)
+  else if (isGrantEnded) await readySecretary($, folder).catch(() => undefined)
 }
 
 /**
@@ -493,5 +582,12 @@ export async function keepSecretaryCurrent($: EngineInterface, folder: string): 
   const settings = await keepSecretaryFiles($, folder)
   const kept = await readJson<{ settings?: string }>($, fileOf(folder, 'session.json'), {})
   const live = await secretaryLive($)
+  // An approved request not sent yet (the secretary would not start, or was busy): sent now, or the start tried again every SECRETARY_RETRY_MS.
+  const requests = await readRequests($, folder)
+  if (pendingOf(requests, now).length > 0 && inFlightOf(requests, now) === undefined && (live !== undefined || now - here.secretaryTriedAt >= SECRETARY_RETRY_MS)) {
+    await inLine(() => sendPending($, folder)).catch(() => undefined)
+
+    return
+  }
   if (live !== undefined && live.status !== 'busy' && kept.settings !== undefined && kept.settings !== settings) await readySecretary($, folder).catch(() => undefined)
 }

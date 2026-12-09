@@ -46,8 +46,8 @@ const SESSION_TOOLS = [
   },
   {
     name: 'open_trust_window',
-    description: "Opens a terminal window in a task's repo running Claude, so the person answers Claude's own folder-trust question. Only after the person said yes.",
-    inputSchema: { type: 'object', properties: { task: { type: 'string', description: 'The task id.' } }, required: ['task'] },
+    description: "Opens a terminal window in a task's repo (or, for task \"secretary\", the secretary's folder) running Claude, so the person answers Claude's own folder-trust question. Only after the person said yes.",
+    inputSchema: { type: 'object', properties: { task: { type: 'string', description: 'The task id, or "secretary".' } }, required: ['task'] },
   },
   {
     name: 'snapshot_task',

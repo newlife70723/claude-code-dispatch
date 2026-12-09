@@ -3533,6 +3533,123 @@ test('secretary tab: a waiting request shows Allow once / Keep on / Refuse (high
   for (const event of ['"switched on"', '"approved"', '"refused"', '"proposal approved"']) expect(log).toContain(event)
 })
 
+test('secretary requests are never lost or sent twice: two allowed 2 s apart before it ever ran are both sent, one at a time; one allowed in the tab while its question is open is not approved or sent again; one approved while it will not start (not trusted) is kept and sent once it runs', async ($, on) => {
+  const files = sessionFiles()
+  const dir = 'C:\\Mgr\\secretary'
+  const toasts: string[] = []
+  const options = { listed: [] as Record<string, unknown>[], isTrusted: true, toasts }
+  const { sends, runs, listed } = sessionEngine(on, 'C:\\Mgr', files, options)
+  let answer = 'Approve'
+  // Set by a step: what the tab does while the question is open (the person pressed Allow once there first).
+  let whileAsked: (() => void) | undefined
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+    whileAsked?.()
+
+    return { result: { answers: { [question]: answer } } } as never
+  })
+  const requestsPath = `${dir}\\requests.jsonl`
+  const lines = (): Record<string, unknown>[] => (files.get(requestsPath) ?? '').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>)
+  const lastOf = (id: string): Record<string, unknown> | undefined => lines().filter(one => one.id === id).at(-1)
+  const ago = (seconds: number): string => new Date(Date.now() - seconds * 1000).toISOString()
+  const report = async (id: string): Promise<void> => {
+    files.set(`${dir}\\reports.jsonl`, `${files.get(`${dir}\\reports.jsonl`) ?? ''}${JSON.stringify({ at: new Date().toISOString(), session: 's', answer: `STATUS: DONE request ${id}\nDone.` })}\n`)
+    await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+    await settled()
+  }
+  const call = async (input: Record<string, unknown>): Promise<string> => String((await $.tool.call({ tool: 'mcp__dispatch__request_secretary', ...input } as never)).result ?? '')
+  const edit = { id: 'redit1', at: ago(60), task: 'IUW-2011', ref: '#963', what: 'Edit the description', commands: ['mcp__claude_ai_Atlassian_Rovo__editJiraIssue {"issueIdOrKey":"IUW-2011"}'], capability: 'jira-edit', status: 'waiting' }
+  const comment = { id: 'rcomment1', at: ago(58), task: 'IUW-2011', ref: '#963', what: 'Add the release comment', commands: ['mcp__claude_ai_Atlassian_Rovo__addCommentToJiraIssue {"issueIdOrKey":"IUW-2011"}'], capability: 'jira-comment', status: 'waiting' }
+  files.set(requestsPath, `${JSON.stringify(edit)}\n${JSON.stringify(comment)}\n`)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.command.run({ command: 'dispatch', args: 'tab secretary', ...RUN })
+  await settled()
+
+  // As rmxfv479e and rmxfv498h: Allow once on both, the second pressed before the first is through, the secretary never started.
+  const pane = await $.ui.mount(PANE)
+  await Promise.all([pane.press({ key: 'once-redit1' }), pane.press({ key: 'once-rcomment1' })])
+  await pane.unmount()
+  for (let turn = 0; turn < 40 && sends.length === 0; turn++) await settled()
+  await settled()
+  // One start, nothing stopped, and the first one sent; the second waits for its report.
+  const starts = (): number => runs.filter(run => run.argv.includes('--bg') && !run.argv.includes('--resume')).length
+  expect(starts()).toBe(1)
+  expect(runs.filter(run => run.argv[1] === 'stop')).toHaveLength(0)
+  expect(sends).toHaveLength(1)
+  expect(sends[0]?.text).toContain('[secretary] request redit1 ')
+  expect(lastOf('redit1')).toMatchObject({ status: 'approved', how: 'once', sentAt: expect.any(String) })
+  expect(lastOf('rcomment1')).toMatchObject({ status: 'approved', how: 'once' })
+  expect(lastOf('rcomment1')?.sentAt).toBeUndefined()
+  expect(toasts).toContain('Approved; it is sent to the secretary after request redit1, which it works on now (one at a time).')
+  // Its report: the second goes now, with the comment grant in the settings.
+  await report('redit1')
+  expect(lastOf('redit1')?.status).toBe('done')
+  expect(sends).toHaveLength(2)
+  expect(sends[1]?.text).toContain('[secretary] request rcomment1 ')
+  expect(lastOf('rcomment1')?.sentAt).toEqual(expect.any(String))
+  const settings = JSON.parse(files.get(`${dir}\\.claude\\settings.local.json`) ?? '{}') as { permissions: { allow: string[] } }
+  expect(settings.permissions.allow).toContain('mcp__claude_ai_Atlassian_Rovo__addCommentToJiraIssue')
+  await report('rcomment1')
+  expect(sends).toHaveLength(2)
+
+  // As rmxfvm2pk: jira-edit on, so the mod asks; while the question is open the person allows it in the tab (sent there).
+  files.set(`${dir}\\toggles.json`, JSON.stringify({ on: { 'jira-edit': new Date().toISOString() }, once: [] }))
+  whileAsked = () => {
+    const asked = lines().at(-1) ?? {}
+    files.set(requestsPath, `${files.get(requestsPath) ?? ''}${JSON.stringify({ ...asked, status: 'approved', approvedAt: new Date().toISOString(), how: 'once', sentAt: new Date().toISOString() })}\n`)
+  }
+  const again = await call({ task: 'IUW-2011', ref: '#975', what: 'Re-send the edit', commands: edit.commands, capability: 'jira-edit' })
+  const id = String(lines().at(-1)?.id ?? '')
+  expect(again).toMatch(new RegExp(`^Request ${id} is approved already \\(approved at .+, by Allow once\\); nothing done again\\.$`))
+  expect(lines().filter(one => one.id === id && one.status === 'approved')).toHaveLength(1)
+  expect(sends).toHaveLength(2)
+  // "Not now" in a question the tab answered first refuses nothing either.
+  answer = 'Not now'
+  expect(await call({ task: 'IUW-2011', ref: '#976', what: 'Once more', commands: edit.commands, capability: 'jira-edit' })).toContain('is approved already')
+  const onceMore = String(lines().at(-1)?.id ?? '')
+  expect(lines().some(one => one.status === 'refused')).toBe(false)
+  await report(id)
+  await report(onceMore)
+  whileAsked = undefined
+  answer = 'Approve'
+
+  // Not trusted: the secretary stopped and will not start; the approved request is kept, the answer says how to trust it.
+  for (const one of listed) delete one.pid
+  options.isTrusted = false
+  // A new look reads the session list again (it is shared for up to 2 s).
+  await $.command.run({ command: 'dispatch', args: 'tab secretary', ...RUN })
+  await settled()
+  const sentBefore = sends.length
+  const kept = await call({ task: 'IUW-2011', ref: '#977', what: 'Edit after trust', commands: edit.commands, capability: 'jira-edit' })
+  const keptId = String(lines().at(-1)?.id ?? '')
+  expect(kept).toContain('Approved, but the secretary is not started: Claude does not trust C:\\Mgr\\secretary yet')
+  expect(kept).toContain('call mcp__dispatch__open_trust_window with task "secretary"')
+  expect(kept).toContain('The request is kept and sent once the secretary runs')
+  expect(lastOf(keptId)).toMatchObject({ status: 'approved' })
+  expect(lastOf(keptId)?.sentAt).toBeUndefined()
+  expect(sends.length).toBe(sentBefore)
+  expect(files.get(`${dir}\\log.jsonl`) ?? '').toContain('"not sent"')
+  // Still not trusted: a look at the tab tries again (it does not start) and keeps it.
+  await $.command.run({ command: 'dispatch', args: 'tab secretary', ...RUN })
+  await settled()
+  expect(sends.length).toBe(sentBefore)
+  expect(lastOf(keptId)?.sentAt).toBeUndefined()
+  // Trusted now: the next look starts the secretary and sends the kept request (the tick does too, every 2 minutes).
+  options.isTrusted = true
+  await $.command.run({ command: 'dispatch', args: 'tab secretary', ...RUN })
+  for (let turn = 0; turn < 40 && sends.length === sentBefore; turn++) await settled()
+  expect(sends.length).toBe(sentBefore + 1)
+  expect(sends.at(-1)?.text).toContain(`[secretary] request ${keptId} `)
+  expect(lastOf(keptId)?.sentAt).toEqual(expect.any(String))
+  // open_trust_window for the secretary opens its own folder.
+  const opened = String((await $.tool.call({ tool: 'mcp__dispatch__open_trust_window', task: 'secretary' } as never)).result ?? '')
+  expect(opened).toContain('A window opened in C:\\Mgr\\secretary running Claude')
+  expect(opened).toContain('the mod starts the secretary and sends the waiting request by itself')
+})
+
 test('one read of the session list serves each look: the cards and the secretary tab share it; stopping reads it fresh, and the next look reads it again', async ($, on) => {
   const files = sessionFiles()
   files.set('C:\\Mgr\\secretary\\session.json', JSON.stringify({ sessionId: 'abcd0000-0000-0000-0000-000000000001' }))

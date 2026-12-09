@@ -7,6 +7,7 @@ import { readGit } from './git'
 import { firstLineOf, personSaysYes } from './plans'
 import { stampOf } from './refs'
 import { sessionStateOf } from './reports'
+import { SECRETARY, secretaryDirOf } from './secretary'
 import { claude, listSessions, liveOf, placeOf, sessionNameOf } from './sessions'
 import { join, keyOf } from './util'
 
@@ -151,14 +152,18 @@ export function trustDirOf(cwd: string): string {
 
 /** open_trust_window: a PowerShell window running claude in the folder to trust, so the person answers Claude's own trust question. */
 export async function openTrustWindow($: EngineInterface, id: string): Promise<string> {
-  const place = await placeOf($, id)
+  // Task "secretary": the secretary's own folder.
+  const isSecretary = id.toLowerCase() === SECRETARY && here.folder !== undefined
+  const place = isSecretary ? { cwd: secretaryDirOf(here.folder as string) } : await placeOf($, id)
   if (place === undefined) return `${id}'s brief.md names no repo.`
-  const cwd = trustDirOf(place.cwd)
+  const cwd = isSecretary ? place.cwd : trustDirOf(place.cwd)
   const quoted = cwd.replace(/'/g, "''")
   const ran = await $.process
     .run(['powershell.exe', '-NoProfile', '-Command', `Start-Process powershell.exe -WorkingDirectory '${quoted}' -ArgumentList '-NoExit','-Command','claude'`], { timeoutMs: 30_000 })
     .catch(() => undefined)
+  // The secretary is tried again at the next look, not after the usual wait.
+  if (isSecretary) here.secretaryTriedAt = 0
   if (ran === undefined || ran.exitCode !== 0) return `No window could be opened. The person can run claude in ${cwd} themselves and accept its trust question.`
 
-  return `A window opened in ${cwd} running Claude. The person accepts its trust question there, then types /exit. Then start the executor again.`
+  return `A window opened in ${cwd} running Claude. The person accepts its trust question there, then types /exit. ${isSecretary ? 'Then the mod starts the secretary and sends the waiting request by itself (within a few minutes).' : 'Then start the executor again.'}`
 }

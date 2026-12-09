@@ -72,6 +72,8 @@ export const here = {
   gitMarks: {} as Record<string, { text: string; isOk: boolean; at: number }>,
   /** In the secretary session: the request it works on now (from its last "[secretary] request <id>" prompt). */
   secretaryRequest: undefined as string | undefined,
+  /** In the manager: when the mod last tried to start the secretary for a request waiting to be sent (0: never). */
+  secretaryTriedAt: 0,
   notes: [] as Note[],
   /** The NOTES header pressed open: the unpinned notes show too. */
   isNotesOpen: false,
