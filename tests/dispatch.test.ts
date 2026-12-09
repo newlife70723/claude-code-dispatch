@@ -3128,7 +3128,7 @@ test('notes: notes.md parsed (date, task, 📌, text; other lines left out); NOT
   expect(rules).toContain('C:\\Mgr\\notes-deleted.md')
 })
 
-test('tabs: a round pixel icon per module at the top (a compass for manager, a ticket for jira; half blocks, no frame), the chosen one bright, the rest dimmed, kept in the store; jira shows tickets.json one row each, cut by cells, or how it gets filled, or why it cannot be read; /dispatch tab', async ($, on) => {
+test('tabs: an icon per module at the top, 8 × 8 pixels in half blocks, one colour each, nothing drawn outside the shape (a compass for manager, a blue tile with empty chevrons for jira, a clipboard for secretary; no frame) with its English label under it, the chosen one bright, the rest dimmed, kept in the store; jira shows tickets.json one row each, cut by cells, or how it gets filled, or why it cannot be read; /dispatch tab', async ($, on) => {
   const files = sessionFiles()
   const store = new Map<string, unknown>()
   sessionEngine(on, 'C:\\Mgr', files, { store })
@@ -3149,40 +3149,57 @@ test('tabs: a round pixel icon per module at the top (a compass for manager, a t
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
 
-  // The tab row first: two pixel icons (8 cells × 4 rows of half blocks, round, no frame) in tab order, each one key; the manager's bright, jira's dimmed.
-  const iconOf = async (id: string): Promise<{ rows: string[]; colours: string[] }> => {
+  // The tab row first: per module an icon of 8 cells × 4 rows (no frame) with its English label under it, in tab order, each one key; the manager's bright, the others dimmed.
+  const iconOf = async (id: string): Promise<{ rows: string[]; lit: string[]; off: string[]; marks: string[]; label: string; isBold: boolean }> => {
     const pane = await $.ui.mount(PANE)
     const key = (await pane.findAll({ type: 'Button', key: `tab-${id}` })) as unknown as { children: unknown[] }[]
     await pane.unmount()
     expect(key).toHaveLength(1)
-    // The key holds one Text: a Text per cell (its colours), "\n" between the rows.
-    type Cell = { props?: Record<string, unknown>; children?: unknown[] }
-    const cells = ((key[0]?.children[0] as Cell | undefined)?.children ?? []) as (Cell | string)[]
+    // The key holds one Text: per row its padding, a Text per run of cells of one colour, a newline; then the label's Text.
+    type Part = { props?: Record<string, unknown>; children?: unknown[] }
+    const parts = ((key[0]?.children[0] as Part | undefined)?.children ?? []) as (Part | string)[]
+    const label = parts.at(-1) as Part
     const rows = ['']
-    const colours = new Set<string>()
-    for (const one of cells) {
-      if (typeof one === 'string') rows.push('')
+    const [lit, off, marks] = [new Set<string>(), new Set<string>(), new Set<string>()]
+    for (const one of parts.slice(0, -1)) {
+      if (one === '\n') rows.push('')
+      else if (typeof one === 'string') rows[rows.length - 1] += one
       else {
-        rows[rows.length - 1] += String(one.children?.[0] ?? '')
-        for (const colour of [one.props?.color, one.props?.backgroundColor]) if (typeof colour === 'string') colours.add(colour)
+        const dot = String(one.children?.[0] ?? '')
+        const colour = String(one.props?.color ?? '')
+        rows[rows.length - 1] += dot
+        if (colour !== '') (colour === '#3b4050' ? off : lit).add(colour)
+        // A cell in two colours (a half block's background).
+        if (typeof one.props?.backgroundColor === 'string') marks.add(`${colour} on ${one.props.backgroundColor}`)
       }
     }
+    rows.pop()
 
-    return { rows, colours: [...colours] }
+    return { rows, lit: [...lit], off: [...off], marks: [...marks], label: String(label.children?.[0] ?? ''), isBold: label.props?.weight === 'bold' }
   }
   let manager = await iconOf('manager')
   let jira = await iconOf('jira')
-  // 8 cells × 4 rows; round: the four corners empty.
-  expect(manager.rows.map(row => [...row].length)).toEqual([8, 8, 8, 8])
-  expect(jira.rows.map(row => [...row].length)).toEqual([8, 8, 8, 8])
-  expect(manager.rows).toEqual([' ▄▀▀▀▀▄ ', '███▀▀███', '███▀▀███', ' ▀▀▀▀▀▀ '])
-  expect(jira.rows).toEqual([' ▄████▄ ', '███▀████', '█▀████▀█', ' ▀████▀ '])
-  expect([manager.rows[0]?.[0], manager.rows[0]?.[7], manager.rows[3]?.[0], manager.rows[3]?.[7]]).toEqual([' ', ' ', ' ', ' '])
-  expect(manager.colours).toContain('#e0af68')
-  expect(jira.colours).not.toContain('#2f6fe4')
+  const secretary = await iconOf('secretary')
+  // Each icon: 8 × 8 pixels in half blocks, 8 cells × 4 rows, drawn by hand in one colour; nothing drawn outside the shape (no grey).
+  expect(manager.rows.map(row => row.trimEnd())).toEqual([' \u2584\u2580\u2580\u2580\u2580\u2584', '\u2588 \u2584\u2588\u2588\u2584 \u2588', '\u2588  \u2588\u2588  \u2588', ' \u2580\u2584\u2584\u2584\u2584\u2580'])
+  expect(jira.rows.map(row => row.trimEnd())).toEqual(['\u2584\u2588\u2588\u2588\u2580\u2580\u2580\u2584', '\u2588\u2588\u2580\u2580\u2580\u2588 \u2588', '\u2588\u2580\u2580\u2588 \u2588\u2588\u2588', '\u2580\u2588\u2584\u2588\u2588\u2588\u2588\u2580'])
+  expect(secretary.rows.map(row => row.trimEnd())).toEqual([' \u2584\u2588\u2588\u2588\u2588\u2584', ' \u2588 \u2584\u2584 \u2588', ' \u2588 \u2584\u2584 \u2588', ' \u2588\u2584\u2584\u2584\u2584\u2588'])
+  for (const one of [manager, jira, secretary]) {
+    expect(one.off).toEqual([])
+    expect(one.marks).toEqual([])
+  }
+  expect(secretary.rows.map(row => row.length)).toEqual([9, 9, 9, 9])
+  expect([manager.label, jira.label, secretary.label]).toEqual(['Manager ', '  Jira  ', 'Secretary'])
+  // The chosen tab: its shape in its own colour, its label bold; the others' shapes dimmed, not bold.
+  expect(manager.lit).toEqual(['#e0af68'])
+  expect(manager.isBold).toBe(true)
+  expect(manager.marks).toEqual([])
+  expect(jira.lit).toHaveLength(1)
+  expect(jira.lit).not.toContain('#2f6fe4')
+  expect(jira.isBold).toBe(false)
   let shown = await texts()
   expect(await $.ui.mount(PANE).then(async one => { const frames = await one.findAll({ type: 'Box', key: 'tab-box-manager' }); await one.unmount(); return frames })).toEqual([])
-  expect(shown.findIndex(one => /[▀▄█]/.test(one))).toBeLessThan(shown.findIndex(one => one.includes('≡ FOLDER')))
+  expect(shown.findIndex(one => one === 'Secretary')).toBeLessThan(shown.findIndex(one => one.includes('≡ FOLDER')))
   expect(shown.some(one => one.startsWith('── manager ─'))).toBe(true)
   expect(shown).toContain('need you')
 
@@ -3192,8 +3209,9 @@ test('tabs: a round pixel icon per module at the top (a compass for manager, a t
   // Now jira's icon is bright (its blue), the manager's dimmed.
   manager = await iconOf('manager')
   jira = await iconOf('jira')
-  expect(jira.colours).toContain('#2f6fe4')
-  expect(manager.colours).not.toContain('#e0af68')
+  expect(jira.lit).toEqual(['#2f6fe4'])
+  expect(jira.isBold).toBe(true)
+  expect(manager.lit).not.toContain('#e0af68')
   shown = await texts()
   expect(shown).toContain('── jira '.padEnd(49, '─'))
   expect(shown).toContain('No tickets yet.')
@@ -3223,7 +3241,7 @@ test('tabs: a round pixel icon per module at the top (a compass for manager, a t
   await settled()
   shown = await texts()
   expect(shown.some(one => one.startsWith(`${ticketsPath} could not be read: not valid JSON`))).toBe(true)
-  expect(shown.some(one => /[▀▄█]/.test(one))).toBe(true)
+  expect(shown).toContain('Secretary')
 
   // /dispatch tab: back to the manager; an unknown tab says which there are and shows the manager.
   const said = ((await $.command.run({ command: 'dispatch', args: 'tab nope', ...RUN })) as { text?: string }).text ?? ''
@@ -3302,19 +3320,19 @@ test('secretary: request_secretary checks the capability and the commands; off, 
 
   // An unknown capability, or a command that does not fit it: refused before anything is asked.
   expect(await call({ task: 'CA-graphmail', ref: '#5', what: 'x', commands: ['az storage blob upload -f a'], capability: 'nope' })).toContain('No capability "nope"')
-  expect(await call({ task: 'CA-graphmail', ref: '#5', what: 'x', commands: ['az group delete -n x'], capability: 'az-upload' })).toContain('do not fit Azure 上傳')
+  expect(await call({ task: 'CA-graphmail', ref: '#5', what: 'x', commands: ['az group delete -n x'], capability: 'az-upload' })).toContain('do not fit Azure upload')
   expect(asked).toEqual([])
 
   // Off: it waits for the person in the secretary tab.
   const waiting = await call({ task: 'CA-graphmail', ref: '#5', what: 'Upload the build', commands: ['az storage blob upload -f dist\\app.zip -c builds'], capability: 'az-upload' })
-  expect(waiting).toContain('Waiting for the person in the secretary tab: 需要：Azure 上傳')
+  expect(waiting).toContain('Waiting for the person in the secretary tab: Needs: Azure upload')
   expect(requests().at(-1)?.status).toBe('waiting')
   expect(asked).toEqual([])
 
   // On (switched on in toggles.json): the mod's question names the exact commands; Approve starts the secretary and sends the request.
   files.set(`${dir}\\toggles.json`, JSON.stringify({ on: { 'az-upload': new Date().toISOString() }, once: [] }))
   const sent = await call({ task: 'CA-graphmail', ref: '#6', what: 'Upload the build', commands: ['az storage blob upload -f dist\\app.zip -c builds'], capability: 'az-upload' })
-  expect(asked[0]).toContain('Secretary request from CA-graphmail #6 (Azure 上傳):')
+  expect(asked[0]).toContain('Secretary request from CA-graphmail #6 (Azure upload):')
   expect(asked[0]).toContain('  az storage blob upload -f dist\\app.zip -c builds')
   expect(sent).toContain('Sent to the secretary')
   const bg = runs.find(run => run.argv.includes('--bg'))
@@ -3344,10 +3362,10 @@ test('secretary: request_secretary checks the capability and the commands; off, 
   expect(requests().filter(one => one.id === id).at(-1)?.status).toBe('done')
   const log = files.get(`${dir}\\log.jsonl`) ?? ''
   for (const event of ['"approved"', '"sent"', '"refused"', '"reported"']) expect(log).toContain(event)
-  expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('## The secretary (小秘書)')
+  expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('## The secretary')
 })
 
-test('secretary tab: a waiting request shows 開啟一次 / 一直開啟 / 拒絕 (high: no 一直開啟); toggles switch low and mid capabilities (high has none), a mid one is off after 2 h; proposals 核准 / 拒絕; trash batches listed', async ($, on) => {
+test('secretary tab: a waiting request shows Allow once / Keep on / Refuse (high: no Keep on); toggles switch low and mid capabilities (high has none), a mid one is off after 2 h; proposals Approve / Refuse; trash batches listed', async ($, on) => {
   const files = sessionFiles()
   const dir = 'C:\\Mgr\\secretary'
   const listed: Record<string, unknown>[] = []
@@ -3358,7 +3376,7 @@ test('secretary tab: a waiting request shows 開啟一次 / 一直開啟 / 拒�
   files.set(`${dir}\\requests.jsonl`, `${JSON.stringify(upload)}\n${JSON.stringify(mail)}\n`)
   // jira-comment (mid) was switched on 3 h ago: past 2 h, it is off; az-read (low) stays on.
   files.set(`${dir}\\toggles.json`, JSON.stringify({ on: { 'jira-comment': ago(3), 'az-read': ago(30) }, once: [] }))
-  const proposal = { id: 'p1', at: ago(0), by: 'manager', name: 'Jenkins 讀取', rules: ['Bash(jenkins-cli get-job:*)'], risk: 'low', why: 'read job state', status: 'waiting' }
+  const proposal = { id: 'p1', at: ago(0), by: 'manager', name: 'Jenkins read', rules: ['Bash(jenkins-cli get-job:*)'], risk: 'low', why: 'read job state', status: 'waiting' }
   files.set(`${dir}\\proposals.jsonl`, `${JSON.stringify(proposal)}\n`)
   files.set('E:\\_trash\\secretary\\2026-12-09\\rdel1 #12\\manifest.json', JSON.stringify({ items: [{ path: 'a' }, { path: 'b' }] }))
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
@@ -3384,38 +3402,38 @@ test('secretary tab: a waiting request shows 開啟一次 / 一直開啟 / 拒�
     (files.get(`${dir}\\requests.jsonl`) ?? '').trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>).filter(one => one.id === id).at(-1)
 
   let { texts, keys } = await view()
-  // The needs blocks: the mid request has all three keys, the high one no 一直開啟.
-  expect(texts.some(one => one.startsWith('需要：Azure 上傳  ← CA-graphmail #8'))).toBe(true)
-  expect(texts.some(one => one.startsWith('需要：寄信  ← IUW-2011 #9'))).toBe(true)
+  // The needs blocks: the mid request has all three keys, the high one no Keep on.
+  expect(texts.some(one => one.startsWith('Needs: Azure upload  ← CA-graphmail #8'))).toBe(true)
+  expect(texts.some(one => one.startsWith('Needs: Mail send  ← IUW-2011 #9'))).toBe(true)
   expect(keys).toEqual(expect.arrayContaining(['once-rup1', 'on-rup1', 'refuse-rup1', 'once-rmail1', 'refuse-rmail1']))
   expect(keys).not.toContain('on-rmail1')
   // Toggles: low and mid ones have a key, high ones none; the mid one past 2 h is off, the low one on.
   expect(keys).toEqual(expect.arrayContaining(['toggle-jira-read', 'toggle-jira-comment', 'toggle-az-read', 'toggle-az-upload']))
   expect(keys.filter(key => ['toggle-mail-send', 'toggle-az-any', 'toggle-delete-e'].includes(key))).toEqual([])
   expect(keys).toEqual(expect.arrayContaining(['approve-p1', 'deny-p1']))
-  expect(texts.some(one => one.startsWith('新能力提案：Jenkins 讀取 (low, by manager)'))).toBe(true)
-  expect(texts).toContain('2026-12-09 rdel1 #12 · 2 項')
+  expect(texts.some(one => one.startsWith('Proposal: Jenkins read (low, by manager)'))).toBe(true)
+  expect(texts).toContain('2026-12-09 rdel1 #12 · 2 items')
 
   // A low capability switched on at once (no secretary running: applies when it starts).
   await press('toggle-jira-read')
   expect(Object.keys(toggles().on)).toContain('jira-read')
-  // 一直開啟 on the mid request: on, with its time left shown; the request approved and sent to a started secretary.
+  // Keep on, on the mid request: on, with its time left shown; the request approved and sent to a started secretary.
   await press('on-rup1')
   expect(Object.keys(toggles().on)).toContain('az-upload')
   expect(lastOf('rup1')).toMatchObject({ status: 'approved', how: 'on' })
   expect(sends.at(-1)?.to).toBe('dispatch-secretary')
   expect(sends.at(-1)?.text).toContain('[secretary] request rup1 (from CA-graphmail #8, capability az-upload')
   ;({ texts, keys } = await view())
-  expect(texts.some(one => /^Azure 上傳 \((119|120) 分\)/.test(one))).toBe(true)
-  // 拒絕 on the high request: refused, nothing sent, nothing switched on.
+  expect(texts.some(one => /^Azure upload \((119|120) min left\)/.test(one))).toBe(true)
+  // Refuse on the high request: refused, nothing sent, nothing switched on.
   const sent = sends.length
   await press('refuse-rmail1')
   expect(lastOf('rmail1')).toMatchObject({ status: 'refused' })
   expect(sends.length).toBe(sent)
   expect(Object.keys(toggles().on)).not.toContain('mail-send')
-  // 核准 on the proposal: it joins the catalog (off), with a key of its own.
+  // Approve on the proposal: it joins the catalog (off), with a key of its own.
   await press('approve-p1')
-  expect(JSON.parse(files.get(`${dir}\\capabilities.json`) ?? '{}').added).toEqual([expect.objectContaining({ id: 'x-p1', name: 'Jenkins 讀取', risk: 'low' })])
+  expect(JSON.parse(files.get(`${dir}\\capabilities.json`) ?? '{}').added).toEqual([expect.objectContaining({ id: 'x-p1', name: 'Jenkins read', risk: 'low' })])
   ;({ texts, keys } = await view())
   expect(keys).toContain('toggle-x-p1')
   expect(keys).not.toContain('approve-p1')

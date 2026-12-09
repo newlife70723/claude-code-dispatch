@@ -23,8 +23,8 @@ import { drawModule, paneModules } from './index'
 
 import type { PixelIcon } from '../core/draw'
 import type { PaneModule } from './index'
-import { PANE_DIM, PIXEL_TAB_CELLS } from '../core/constants'
-import { pixelCellsOf } from '../core/draw'
+import { PANE_DIM } from '../core/constants'
+import { pixelCellsOf, pixelLinesOf } from '../core/draw'
 
 import { RED } from '../core/board'
 import { GIT_MARK_MS } from '../core/constants'
@@ -753,30 +753,45 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
      */
     const modules = paneModules()
     const chosen = modules.find(one => one.id === here.tab) ?? modules[0]
-    // Pixel icons where every module's fits (8 cells and a gap each); a narrower pane gets one glyph per tab.
-    const isPixelTabs = room - FRAME_CELLS + 1 >= modules.length * (PIXEL_TAB_CELLS + 1)
+    // Icons (pixels in half blocks) with their label where every module's fits (its width and a gap each); a narrower pane gets one glyph per tab.
+    const iconWidthOf = (one: (typeof modules)[number]): number | undefined => (one.pixels === undefined ? undefined : pixelCellsOf(one.pixels))
+    const tabCells = modules.map(one => {
+      const width = iconWidthOf(one)
+
+      return width === undefined ? 2 : Math.max(one.label.length, width)
+    })
+    const isIconTabs = room - FRAME_CELLS + 1 >= tabCells.reduce((sum, cells) => sum + cells + 1, 0)
     const tabRow = (
       <Box key="tab-row" flexDirection="column">
         <Box flexDirection="row" columnGap={1}>
-          {modules.slice(0, Math.max(1, Math.floor((room - FRAME_CELLS + 1) / (isPixelTabs ? PIXEL_TAB_CELLS + 1 : 3)))).map(one => {
+          {modules.slice(0, isIconTabs ? modules.length : Math.max(1, Math.floor((room - FRAME_CELLS + 1) / 3))).map((one, at) => {
             const isChosen = one.id === chosen?.id
-            // The whole icon is the key: one Text of its rows (half blocks, each cell's colours), bright when chosen, dimmed when not.
-            const cells = isPixelTabs && one.pixels !== undefined ? pixelCellsOf(one.pixels, isChosen ? undefined : PANE_DIM) : undefined
+            // The whole icon is the key: one Text of its rows (its colour, dimmed when not chosen), its English label under it.
+            const cells = tabCells[at] ?? 8
+            const dimTo = isChosen ? undefined : PANE_DIM
+            const width = iconWidthOf(one) ?? 0
+            const pad = Math.floor((cells - width) / 2)
+            const lines = isIconTabs && one.pixels !== undefined ? pixelLinesOf(one.pixels, dimTo) : undefined
 
             return (
               <Button key={`tab-${one.id}`} plain label={`Show the ${one.title} tab`} onPress={() => void chooseTab($, one.id).catch(() => undefined)}>
-                {cells === undefined ? (
+                {lines === undefined ? (
                   <Text color={isChosen ? CALM : TRACK} weight={isChosen ? 'bold' : undefined}>{` ${one.icon}`}</Text>
                 ) : (
                   <Text>
-                    {cells.flatMap((row, y) => [
-                      ...row.map((cell, x) => (
-                        <Text key={`px-${one.id}-${y}-${x}`} {...(cell.fg === undefined ? {} : { color: cell.fg })} {...(cell.bg === undefined ? {} : { backgroundColor: cell.bg })}>
-                          {cell.char}
+                    {lines.flatMap((runs, y) => [
+                      ' '.repeat(pad),
+                      ...runs.map((run, x) => (
+                        <Text key={`icon-${one.id}-${y}-${x}`} {...(run.colour === undefined ? {} : { color: run.colour })} {...(run.background === undefined ? {} : { backgroundColor: run.background })}>
+                          {run.text}
                         </Text>
                       )),
-                      ...(y < cells.length - 1 ? ['\n'] : []),
+                      ' '.repeat(Math.max(0, cells - pad - width)),
+                      '\n',
                     ])}
+                    <Text color={isChosen ? CALM : TRACK} weight={isChosen ? 'bold' : undefined}>
+                      {centredOf(one.label, cells)}
+                    </Text>
                   </Text>
                 )}
               </Button>
@@ -835,13 +850,13 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
     )
 }
 
-/** The manager tab's icon: a compass in a round dial (8×8), the north needle red. */
+/** The manager tab's icon: a compass, its ring and needle, in amber (8 × 8 pixels in half blocks). */
 export const MANAGER_ICON: PixelIcon = {
-  palette: { o: '#e0af68', d: '#24283b', n: '#f7768e', s: '#c0caf5', c: '#e0af68' },
-  rows: ['..oooo..', '.oddndo.', 'oddnnddo', 'oddccddo', 'oddccddo', 'oddssddo', '.odssdo.', '..oooo..'],
+  rows: ['..####..', '.#....#.', '#..##..#', '#.####.#', '#..##..#', '#..##..#', '.#....#.', '..####..'],
+  palette: { '#': '#e0af68' },
 }
 
 /** The manager's own view, as a module (drawn by drawManagerPane). */
 export function managerModule(): PaneModule {
-  return { id: 'manager', icon: '🧭', title: 'manager', pixels: MANAGER_ICON }
+  return { id: 'manager', icon: '🧭', title: 'manager', label: 'Manager', pixels: MANAGER_ICON }
 }

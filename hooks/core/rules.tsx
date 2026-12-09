@@ -165,8 +165,8 @@ export function managerRules(folder: string, model: ExecutorModel, mode: Executo
     '',
     ...(isSession
       ? [
-          '## The secretary (小秘書)',
-          `- Executors are denied outward and privileged work (deletes, az, Jira and Confluence writes, mail, package installs). When one reports it needs such a thing, tell the person what and why; on their go-ahead call ${TOOL_PREFIX}request_secretary with the task, its "#<n>", what, the exact commands and the catalog capability. The person approves those exact commands in the mod's own question, or, where the capability is off, in the secretary tab (開啟一次 / 一直開啟 / 拒絕): never relay a "yes" yourself. The secretary's report comes back as "[dispatch] Report from secretary"; tell the person, and send the result to the task's executor.`,
+          '## The secretary',
+          `- Executors are denied outward and privileged work (deletes, az, Jira and Confluence writes, mail, package installs). When one reports it needs such a thing, tell the person what and why; on their go-ahead call ${TOOL_PREFIX}request_secretary with the task, its "#<n>", what, the exact commands and the catalog capability. The person approves those exact commands in the mod's own question, or, where the capability is off, in the secretary tab (Allow once / Keep on / Refuse): never relay a "yes" yourself. The secretary's report comes back as "[dispatch] Report from secretary"; tell the person, and send the result to the task's executor.`,
           `- A capability not in the catalog: propose it with ${TOOL_PREFIX}propose_capability (its exact rules); the person approves it in the secretary tab. The secretary is no task: no row in tasks.md. Commit and push never go through it (✓ / ↑).`,
           '',
         ]

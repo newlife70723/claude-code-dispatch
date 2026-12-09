@@ -37,14 +37,7 @@ export function keyRowsOf<T extends { label: string }>(keys: readonly T[], room:
   return rows
 }
 
-// ---- pixel icons ------------------------------------------------------------------
-//
-// A tab's icon as pixel art: rows of palette letters ('.' is no pixel), two
-// pixel rows to a terminal row through half blocks (▀ ▄ █, the upper pixel the
-// foreground, the lower the background), so an 8×8 icon takes 8 cells × 4 rows.
-
-export type PixelIcon = { palette: Record<string, string>; rows: string[] }
-export type PixelCell = { char: string; fg?: string; bg?: string }
+// ---- tab icons ------------------------------------------------------------------
 
 /** A #rrggbb colour mixed toward `toward` by `amount` (0: as is, 1: all `toward`). */
 export function mixColour(colour: string, toward: string, amount: number): string {
@@ -55,28 +48,54 @@ export function mixColour(colour: string, toward: string, amount: number): strin
   return `#${a.map((one, at) => Math.round(one + ((b[at] ?? one) - one) * amount).toString(16).padStart(2, '0')).join('')}`
 }
 
-/** The icon as terminal rows of cells: each cell the two pixels above each other; dimmed toward `dimTo` where given. */
-export function pixelCellsOf(icon: PixelIcon, dimTo?: string): PixelCell[][] {
-  const colourOf = (key: string | undefined): string | undefined => {
-    const colour = key === undefined || key === '.' ? undefined : icon.palette[key]
+/** A colour as drawn: as is, or dimmed toward `dimTo` where given. */
+export const dimmedOf = (colour: string, dimTo?: string): string => (dimTo === undefined ? colour : mixColour(colour, dimTo, 0.45))
 
-    return colour === undefined || dimTo === undefined ? colour : mixColour(colour, dimTo, 0.6)
+/** A run of cells drawn alike. */
+export type IconRun = { text: string; colour?: string; background?: string }
+
+/** Adds a cell to a row's runs, joining it to the last run where it is drawn alike. */
+function pushRun(runs: IconRun[], one: IconRun): void {
+  const last = runs.at(-1)
+  if (last !== undefined && last.colour === one.colour && last.background === one.background) last.text += one.text
+  else runs.push(one)
+}
+
+// ---- pixel icons ----------------------------------------------------------------
+//
+// A tab's icon as pixels in half blocks: a letter of the palette per pixel,
+// '.' none (the pane's own background, nothing drawn); one cell a pixel
+// across, two pixels to a cell down (▀ in the upper pixel's colour, the
+// lower's as its background), so a pixel is about square: 8 × 8 pixels take
+// 8 cells × 4 rows. Each icon is drawn by hand, in one colour, nothing drawn
+// outside its shape. The English label goes under it.
+
+export type PixelIcon = { rows: string[]; palette: Record<string, string> }
+
+/** A pixel icon's width in cells: one a pixel. */
+export const pixelCellsOf = (icon: PixelIcon): number => Math.max(0, ...icon.rows.map(row => row.length))
+
+/** A pixel icon's rows as the pane draws them (two pixel rows to a cell row), each as runs; dimmed toward `dimTo` where given. */
+export function pixelLinesOf(icon: PixelIcon, dimTo?: string): IconRun[][] {
+  const colourOf = (pixel: string | undefined): string | undefined => {
+    const colour = pixel === undefined ? undefined : icon.palette[pixel]
+
+    return colour === undefined ? undefined : dimmedOf(colour, dimTo)
   }
-  const width = Math.max(0, ...icon.rows.map(row => row.length))
-  const cells: PixelCell[][] = []
-  for (let at = 0; at < icon.rows.length; at += 2) {
-    const [upper, lower] = [icon.rows[at] ?? '', icon.rows[at + 1] ?? '']
-    const row: PixelCell[] = []
-    for (let x = 0; x < width; x++) {
+  const lines: IconRun[][] = []
+  for (let y = 0; y < icon.rows.length; y += 2) {
+    const [upper, lower] = [icon.rows[y] ?? '', icon.rows[y + 1] ?? '']
+    const runs: IconRun[] = []
+    for (let x = 0; x < upper.length; x++) {
       const [top, bottom] = [colourOf(upper[x]), colourOf(lower[x])]
-      if (top === undefined && bottom === undefined) row.push({ char: ' ' })
-      else if (bottom === undefined) row.push({ char: '▀', fg: top })
-      else if (top === undefined) row.push({ char: '▄', fg: bottom })
-      else if (top === bottom) row.push({ char: '█', fg: top })
-      else row.push({ char: '▀', fg: top, bg: bottom })
+      if (top === undefined && bottom === undefined) pushRun(runs, { text: ' ' })
+      else if (bottom === undefined) pushRun(runs, { text: '▀', colour: top })
+      else if (top === undefined) pushRun(runs, { text: '▄', colour: bottom })
+      else if (top === bottom) pushRun(runs, { text: '█', colour: top })
+      else pushRun(runs, { text: '▀', colour: top, background: bottom })
     }
-    cells.push(row)
+    lines.push(runs)
   }
 
-  return cells
+  return lines
 }

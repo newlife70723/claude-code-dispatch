@@ -99,10 +99,10 @@ export function drawJira($: EngineInterface, e: RenderInput<'Pane'>, room: numbe
   )
 }
 
-/** The jira tab's icon: our own ticket (a stub with a perforation and side notches) on a round blue disc (8×8). */
+/** The jira tab's icon: 8 × 8 pixels in half blocks (8 cells × 4 rows), one colour: a blue tile, three chevrons stepping down to the left and the corners left empty. */
 export const JIRA_ICON: PixelIcon = {
-  palette: { b: '#2f6fe4', w: '#e6edf7', h: '#1a4fb8' },
-  rows: ['..bbbb..', '.bbbbbb.', 'bwwwwwwb', 'bwwhwwwb', 'bbwhwwbb', 'bwwhwwwb', '.bbbbbb.', '..bbbb..'],
+  rows: ['.BBBBBB.', 'BBBB...B', 'BBBBBB.B', 'BB...B.B', 'BBBB.BBB', 'B..B.BBB', 'BB.BBBBB', '.BBBBBB.'],
+  palette: { B: '#2f6fe4' },
 }
 
 /** The jira module: the tab, its refresh, and the manager's rule for filling it. */
@@ -111,6 +111,7 @@ export function jiraModule(): PaneModule {
     id: 'jira',
     icon: '🎫',
     title: 'jira',
+    label: 'Jira',
     pixels: JIRA_ICON,
     rules: folder => [
       `- The DISPATCH pane's jira tab shows ${jiraFileOf(folder)}. When the person asks to refresh jira (or about their tickets), read Jira with your Atlassian connector (a JQL the person agrees, e.g. their open tickets) and write that file as {"at": "<ISO time>", "query": "<the JQL>", "tickets": [{"key", "summary", "status", "assignee", "updated", "url"}]} (key, summary and status needed). Never put a token or password in it.`,

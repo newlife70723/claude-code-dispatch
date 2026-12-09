@@ -13,15 +13,15 @@ const RED = '#e5534b'
 
 // ---- the secretary tab ------------------------------------------------------------
 //
-// Top to bottom: requests that wait for a capability that is off (需要：…
-// with 開啟一次 / 一直開啟 / 拒絕), proposed capabilities (核准 / 拒絕), the
+// Top to bottom: requests that wait for a capability that is off (Needs: …
+// with Allow once / Keep on / Refuse), proposed capabilities (Approve / Refuse), the
 // catalog with each capability's switch, the session and the last requests,
 // the last log lines, and the batches in the trash.
 
-/** The secretary tab's icon: a clipboard with a pen, on a round green disc (8×8). */
+/** The secretary tab's icon: a clipboard, its clip on top and two lines, in green (8 × 8 pixels in half blocks). */
 export const SECRETARY_ICON: PixelIcon = {
-  palette: { g: '#2f9e6f', c: '#e6edf7', l: '#8aa1b8', p: '#e0af68' },
-  rows: ['..gggg..', '.gccccg.', 'gcllcpgg', 'gccccpgg', 'gcllcpgg', 'gccccggg', '.gccccg.', '..gggg..'],
+  rows: ['..####..', '.######.', '.#....#.', '.#.##.#.', '.#....#.', '.#.##.#.', '.#....#.', '.######.'],
+  palette: { '#': '#2f9e6f' },
 }
 
 /** What the tab shows, read on the pane's tick. */
@@ -115,53 +115,53 @@ export function drawSecretary($: EngineInterface, e: RenderInput<'Pane'>, room: 
 
         return (
           <Box key={`need-${request.id}`} flexDirection="column" borderStyle="round" borderColor={AMBER} paddingX={1} marginBottom={1}>
-            <Text color={AMBER} weight="bold">{fitCells(`需要：${nameOf(request.capability)}  ← ${request.task} ${request.ref}`, room - 4)}</Text>
+            <Text color={AMBER} weight="bold">{fitCells(`Needs: ${nameOf(request.capability)}  ← ${request.task} ${request.ref}`, room - 4)}</Text>
             <Text wrap="wrap">{request.what}</Text>
             {request.commands.map((command, at) => (
               <Text key={`need-${request.id}-${at}`} color={MUTED}>{fitCells(`  ${command}`, room - 4)}</Text>
             ))}
             <Box flexDirection="row" columnGap={1}>
-              {key(`once-${request.id}`, '開啟一次', GREEN, () => act(approveRequest($, folder, request, 'once')))}
-              {!isHigh && key(`on-${request.id}`, '一直開啟', CALM, () => act(approveRequest($, folder, request, 'on')))}
-              {key(`refuse-${request.id}`, '拒絕', RED, () => act(refuseRequest($, folder, request)))}
+              {key(`once-${request.id}`, 'Allow once', GREEN, () => act(approveRequest($, folder, request, 'once')))}
+              {!isHigh && key(`on-${request.id}`, 'Keep on', CALM, () => act(approveRequest($, folder, request, 'on')))}
+              {key(`refuse-${request.id}`, 'Refuse', RED, () => act(refuseRequest($, folder, request)))}
             </Box>
           </Box>
         )
       })}
-      {/* Proposed capabilities: the person's 核准 adds one to the catalog, off. */}
+      {/* Proposed capabilities: the person's Approve adds one to the catalog, off. */}
       {proposals.map(proposal => (
         <Box key={`proposal-${proposal.id}`} flexDirection="column" borderStyle="round" borderColor={CALM} paddingX={1} marginBottom={1}>
-          <Text color={CALM} weight="bold">{fitCells(`新能力提案：${proposal.name} (${proposal.risk}, by ${proposal.by})`, room - 4)}</Text>
+          <Text color={CALM} weight="bold">{fitCells(`Proposal: ${proposal.name} (${proposal.risk}, by ${proposal.by})`, room - 4)}</Text>
           {proposal.rules.map((rule, at) => (
             <Text key={`proposal-${proposal.id}-${at}`} color={MUTED}>{fitCells(`  ${rule}`, room - 4)}</Text>
           ))}
           {proposal.why !== '' && <Text wrap="wrap" color={MUTED}>{proposal.why}</Text>}
           <Box flexDirection="row" columnGap={1}>
-            {key(`approve-${proposal.id}`, '核准', GREEN, () => act(decideProposal($, folder, proposal, true)))}
-            {key(`deny-${proposal.id}`, '拒絕', RED, () => act(decideProposal($, folder, proposal, false)))}
+            {key(`approve-${proposal.id}`, 'Approve', GREEN, () => act(decideProposal($, folder, proposal, true)))}
+            {key(`deny-${proposal.id}`, 'Refuse', RED, () => act(decideProposal($, folder, proposal, false)))}
           </Box>
         </Box>
       ))}
       {/* The catalog: each capability's switch (high: once only, from a request). */}
-      <Text color={MUTED} weight="bold">能力</Text>
+      <Text color={MUTED} weight="bold">Capabilities</Text>
       {state.catalog.map(capability => {
         const isOn = active.has(capability.id)
         const since = state.toggles.on[capability.id]
         const left = capability.risk === 'mid' && since !== undefined && isOn ? Math.max(0, Math.round((MID_ON_MS - (Date.now() - Date.parse(since))) / 60_000)) : undefined
-        const keyText = capability.risk === 'high' ? (isOn ? 'once' : '—') : isOn ? '關' : '開'
+        const keyText = capability.risk === 'high' ? (isOn ? 'once' : '—') : isOn ? 'off' : 'on'
 
         return (
           <Box key={`cap-${capability.id}`} flexDirection="row">
             <Text color={isOn ? GREEN : TRACK}>{isOn ? '● ' : '○ '}</Text>
             <Box flexGrow={1} flexShrink={1}>
-              <Text color={isOn ? undefined : MUTED}>{fitCells(`${capability.name}${left === undefined ? '' : ` (${left} 分)`}`, Math.max(8, room - 12))}</Text>
+              <Text color={isOn ? undefined : MUTED}>{fitCells(`${capability.name}${left === undefined ? '' : ` (${left} min left)`}`, Math.max(8, room - 13))}</Text>
             </Box>
             <Text color={RISK_COLOUR[capability.risk]}>{capability.risk.padEnd(5)}</Text>
             {capability.risk === 'high' ? (
-              <Text color={TRACK}>{` ${keyText.padEnd(4)}`}</Text>
+              <Text color={TRACK}>{` ${keyText}`.padEnd(6)}</Text>
             ) : (
               <Button key={`toggle-${capability.id}`} plain label={`${isOn ? 'Switch off' : 'Switch on'} ${capability.name}`} onPress={() => act(setCapability($, folder, capability.id, !isOn))}>
-                <Text color={isOn ? AMBER : GREEN} weight="bold">{` [${keyText}]`}</Text>
+                <Text color={isOn ? AMBER : GREEN} weight="bold">{` [${keyText}]`.padEnd(6)}</Text>
               </Button>
             )}
           </Box>
@@ -169,7 +169,7 @@ export function drawSecretary($: EngineInterface, e: RenderInput<'Pane'>, room: 
       })}
       {/* The session and the last requests. */}
       <Box marginTop={1}>
-        <Text color={MUTED} weight="bold">{`請求 · secretary ${state.session}`}</Text>
+        <Text color={MUTED} weight="bold">{`Requests · secretary ${state.session}`}</Text>
       </Box>
       {recent.length === 0 && <Text color={MUTED}>No requests yet.</Text>}
       {recent.map(request => (
@@ -180,7 +180,7 @@ export function drawSecretary($: EngineInterface, e: RenderInput<'Pane'>, room: 
       {/* The last log lines (written by the mod). */}
       {state.log.length > 0 && (
         <Box marginTop={1}>
-          <Text color={MUTED} weight="bold">紀錄</Text>
+          <Text color={MUTED} weight="bold">Log</Text>
         </Box>
       )}
       {state.log
@@ -194,12 +194,12 @@ export function drawSecretary($: EngineInterface, e: RenderInput<'Pane'>, room: 
       {/* The trash batches (E:\_trash\secretary), newest first; nothing is purged. */}
       {state.trash.length > 0 && (
         <Box marginTop={1}>
-          <Text color={MUTED} weight="bold">回收區 E:\_trash\secretary</Text>
+          <Text color={MUTED} weight="bold">Trash E:\_trash\secretary</Text>
         </Box>
       )}
       {state.trash.map(batch => (
         <Text key={`trash-${batch.name}`} color={MUTED}>
-          {fitCells(`${batch.name} · ${batch.items} 項`, room)}
+          {fitCells(`${batch.name} · ${batch.items} items`, room)}
         </Text>
       ))}
     </Box>
@@ -208,5 +208,5 @@ export function drawSecretary($: EngineInterface, e: RenderInput<'Pane'>, room: 
 
 /** The secretary module (tab). */
 export function secretaryModule(): PaneModule {
-  return { id: 'secretary', icon: '📋', title: 'secretary', pixels: SECRETARY_ICON }
+  return { id: 'secretary', icon: '📋', title: 'secretary', label: 'Secretary', pixels: SECRETARY_ICON }
 }

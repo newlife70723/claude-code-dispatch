@@ -271,8 +271,6 @@ export const RESTORE_KEY = ' ≡ RESTORE '
 /** The $.store key of the chosen tab. */
 export const TAB_CHOICE = 'pane-tab'
 
-/** A pixel tab icon's width in cells (8 pixels across). */
-export const PIXEL_TAB_CELLS = 8
 /** What an icon of a tab not chosen is dimmed toward: the dark of the pane. */
 export const PANE_DIM = '#1a1b26'
 

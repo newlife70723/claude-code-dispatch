@@ -67,7 +67,7 @@ const SESSION_TOOLS = [
   {
     name: 'request_secretary',
     description:
-      'Asks the secretary (a background session of its own) to do outward or privileged work an executor may not: Azure uploads, Jira writes, deletes under E:\\ (moved to a trash), mail and the like. The person approves the exact commands in the mod\'s own question, or, where the capability is off, in the secretary tab (開啟一次 / 一直開啟 / 拒絕). The report comes back as "[dispatch] Report from secretary".',
+      'Asks the secretary (a background session of its own) to do outward or privileged work an executor may not: Azure uploads, Jira writes, deletes under E:\\ (moved to a trash), mail and the like. The person approves the exact commands in the mod\'s own question, or, where the capability is off, in the secretary tab (Allow once / Keep on / Refuse). The report comes back as "[dispatch] Report from secretary".',
     inputSchema: {
       type: 'object',
       properties: {

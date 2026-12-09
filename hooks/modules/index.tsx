@@ -18,8 +18,10 @@ export type PaneModule = {
   id: string
   /** One glyph or emoji: the tab where the pane is too narrow for the pixel icons. */
   icon: string
-  /** The tab's pixel icon (8×8: 8 cells × 4 rows), round; drawn bright when chosen, dimmed when not. */
+  /** The tab's icon: 8 × 8 pixels in half blocks (8 cells × 4 rows), drawn by hand in one colour; bright when chosen, dimmed when not. */
   pixels?: PixelIcon
+  /** The English word under the icon. */
+  label: string
   /** Shown under the tab row, and as the tab's label. */
   title: string
   /** Lines added to the manager's rules (.dispatch/manager.md). */
