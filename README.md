@@ -10,6 +10,8 @@ This is an unofficial mod, not made or supported by Anthropic.
 /plugin install dispatch --marketplace newlife70723/claude-code-dispatch
 ```
 
+Working on the mod from a clone, with a copy installed in `~/.claude/skills/dispatch`: `node scripts/install-check.mjs [installed folder]` lists each file where the installed copy differs from the clone (`.claude-plugin/plugin.json`, `hooks/`, `tests/`, `types/`, `README.md`; line endings ignored): changed, missing there, or there but not here. It exits 0 when they match and 1 when they do not. It only reads; copying is up to you, and Claude loads the copy only when it starts.
+
 ## Set up
 
 Once installed, the **DISPATCH** pane opens beside the conversation (in a wide terminal) and says **Not assigned**:
