@@ -3426,6 +3426,8 @@ test('secretary tab: a waiting request shows Allow once / Keep on / Refuse (high
   expect(keys).toEqual(expect.arrayContaining(['approve-p1', 'deny-p1']))
   expect(texts.some(one => one.startsWith('Proposal: Jenkins read (low, by manager)'))).toBe(true)
   expect(texts).toContain('2026-12-09 rdel1 #12 · 2 items')
+  // Never started: the tab says when it starts.
+  expect(texts).toContain('Secretary: not started yet; it starts with the first request you approve.')
 
   // A low capability switched on at once (no secretary running: applies when it starts).
   await press('toggle-jira-read')
@@ -3438,6 +3440,17 @@ test('secretary tab: a waiting request shows Allow once / Keep on / Refuse (high
   expect(sends.at(-1)?.text).toContain('[secretary] request rup1 (from CA-graphmail #8, capability az-upload')
   ;({ texts, keys } = await view())
   expect(texts.some(one => /^Azure upload \((119|120) min left\)/.test(one))).toBe(true)
+  // Started by that request: idle; at work: working; its session gone: stopped, woken by the next request.
+  expect(texts).toContain('Secretary: idle, waiting for a request.')
+  const secretarySession = listed.find(one => one.name === 'dispatch-secretary') ?? {}
+  secretarySession.status = 'busy'
+  await $.command.run({ command: 'dispatch', args: 'tab secretary', ...RUN })
+  expect((await view()).texts).toContain('Secretary: working on a request.')
+  delete secretarySession.pid
+  await $.command.run({ command: 'dispatch', args: 'tab secretary', ...RUN })
+  expect((await view()).texts).toContain('Secretary: stopped; the next request you approve wakes it.')
+  secretarySession.pid = 9
+  secretarySession.status = 'idle'
   // Refuse on the high request: refused, nothing sent, nothing switched on.
   const sent = sends.length
   await press('refuse-rmail1')

@@ -33,7 +33,18 @@ export const secretaryState: {
   log: { at: string; event: string; request?: string; tool?: string; input?: string; capability?: string }[]
   trash: { name: string; items: number }[]
   session: string
-} = { catalog: [], toggles: { on: {}, once: [] }, requests: [], proposals: [], log: [], trash: [], session: 'not started' }
+} = { catalog: [], toggles: { on: {}, once: [] }, requests: [], proposals: [], log: [], trash: [], session: '' }
+
+/**
+ * The secretary's session in words, for the tab: it starts only with the
+ * first request the person approves, and a stopped one is woken by the next.
+ */
+export function sessionTextOf(state: 'new' | 'stopped' | 'working' | 'idle'): string {
+  if (state === 'new') return 'Secretary: not started yet; it starts with the first request you approve.'
+  if (state === 'stopped') return 'Secretary: stopped; the next request you approve wakes it.'
+
+  return state === 'working' ? 'Secretary: working on a request.' : 'Secretary: idle, waiting for a request.'
+}
 
 /** Reads the secretary's files for its tab; keeps its settings current (a mid capability ran out, a once grant passed). */
 export async function refreshSecretary($: EngineInterface): Promise<void> {
@@ -68,6 +79,8 @@ export async function refreshSecretary($: EngineInterface): Promise<void> {
   // No secretary folder yet: no session to look for (the session list is a process run, not read on every tick for nothing).
   const hasFolder = await $.fs.exists(dir).catch(() => false)
   const live = hasFolder ? await secretaryLive($).catch(() => undefined) : undefined
+  // Started once before: its session.json keeps the session it is woken by.
+  const wasStarted = hasFolder && (await $.fs.exists(join(dir, 'session.json')).catch(() => false))
   const next = {
     catalog: await catalogOf($, folder),
     toggles: await readToggles($, folder),
@@ -75,7 +88,7 @@ export async function refreshSecretary($: EngineInterface): Promise<void> {
     proposals: await readProposals($, folder),
     log,
     trash: trash.slice(-5).reverse(),
-    session: live === undefined ? 'stopped' : live.status === 'busy' ? 'working' : 'idle',
+    session: sessionTextOf(live === undefined ? (wasStarted ? 'stopped' : 'new') : live.status === 'busy' ? 'working' : 'idle'),
   }
   if (JSON.stringify(next) === JSON.stringify(secretaryState)) return
   Object.assign(secretaryState, next)
@@ -169,8 +182,13 @@ export function drawSecretary($: EngineInterface, e: RenderInput<'Pane'>, room: 
       })}
       {/* The session and the last requests. */}
       <Box marginTop={1}>
-        <Text color={MUTED} weight="bold">{`Requests · secretary ${state.session}`}</Text>
+        <Text color={MUTED} weight="bold">Requests</Text>
       </Box>
+      {state.session !== '' && (
+        <Text color={MUTED} wrap="wrap">
+          {state.session}
+        </Text>
+      )}
       {recent.length === 0 && <Text color={MUTED}>No requests yet.</Text>}
       {recent.map(request => (
         <Text key={`request-${request.id}`} color={request.status === 'failed' || request.status === 'refused' ? RED : request.status === 'done' ? GREEN : undefined}>
