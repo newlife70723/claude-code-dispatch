@@ -3468,6 +3468,38 @@ test('secretary tab: a waiting request shows Allow once / Keep on / Refuse (high
   for (const event of ['"switched on"', '"approved"', '"refused"', '"proposal approved"']) expect(log).toContain(event)
 })
 
+test('one read of the session list serves each look: the cards and the secretary tab share it; stopping reads it fresh, and the next look reads it again', async ($, on) => {
+  const files = sessionFiles()
+  files.set('C:\\Mgr\\secretary\\session.json', JSON.stringify({ sessionId: 'abcd0000-0000-0000-0000-000000000001' }))
+  const listed: Record<string, unknown>[] = [
+    { id: '5ec00001', name: 'dispatch-secretary', sessionId: 'abcd0000-0000-0000-0000-000000000001', pid: 3, status: 'idle' },
+    { id: '1a2b3c4d', name: 'dispatch-CA-graphmail', sessionId: CA_SESSION, pid: 9, status: 'idle' },
+  ]
+  const { runs } = sessionEngine(on, 'C:\\Mgr', files, { listed })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.command.run({ command: 'dispatch', args: 'tab secretary', ...RUN })
+  const reads = (): number => runs.filter(run => run.argv[0] === 'claude' && run.argv[1] === 'agents').length
+
+  // /dispatch looks at the cards' sessions and refreshes the secretary tab: one read for both, each time.
+  let before = reads()
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  expect(reads() - before).toBe(1)
+  before = reads()
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  expect(reads() - before).toBe(1)
+
+  // Stopping reads the list fresh, and its `claude stop` clears the shared one: the next look reads again at once.
+  before = reads()
+  expect(String((await $.tool.call({ tool: 'mcp__dispatch__stop_executor', task: 'CA-graphmail' } as never)).result ?? '')).toContain('Stopped dispatch-CA-graphmail')
+  expect(reads() - before).toBe(1)
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  expect(reads() - before).toBe(2)
+})
+
 test('secretary session: secretary_delete moves only paths under E:\\ listed in an approved delete request to E:\\_trash\\secretary\\<date>\\<request>, keeping the path, with a manifest; every tool call goes into its log', async ($, on) => {
   const files = sessionFiles()
   const session = 'abcd0000-0000-0000-0000-000000000001'

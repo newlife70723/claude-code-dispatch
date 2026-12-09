@@ -65,6 +65,8 @@ export const here = {
   /** The notes in the manager folder's notes.md, as last read. */
   /** The chosen tab of the manager's pane (a module id), kept in the store; read from there once. */
   tab: 'manager',
+  /** The session list as recentSessions last read it, with when; a claude command that may change the sessions clears it. */
+  sessionsRead: undefined as { at: number; listed: Listed[] } | undefined,
   isTabRead: false,
   /** Per task (id in lower case): the outcome of the last ✓ / ↑ press, shown on its card for GIT_MARK_MS. */
   gitMarks: {} as Record<string, { text: string; isOk: boolean; at: number }>,

@@ -7,7 +7,7 @@ import { CTX_FILE, DELIVERED, GIVEN_FILE, RETRY_MS, SENT_REF_NUMBER, here } from
 import { openTrustWindow } from './delete'
 import { firstLineOf } from './plans'
 import { countOf, inRefTurn, keepSent, refLineOf, reportNumberOf, seeRef, sendNote, sentRefs, writeRefLine } from './refs'
-import { givenCountOf, givenFileCountOf, keepConversation, listSessions, liveOf, sendExecutor, sessionNameOf, startExecutor, stopExecutor, taskFolderOf } from './sessions'
+import { givenCountOf, givenFileCountOf, keepConversation, listSessions, liveOf, recentSessions, sendExecutor, sessionNameOf, startExecutor, stopExecutor, taskFolderOf } from './sessions'
 import { packSnapshot } from './snapshots'
 import { join } from './util'
 
@@ -317,7 +317,7 @@ export async function deliverReports($: EngineInterface): Promise<void> {
 
 /** In the manager, session mode: which tasks have a running executor session, for the cards. */
 export async function checkSessions($: EngineInterface): Promise<void> {
-  const listed = await listSessions($)
+  const listed = await recentSessions($)
   if (listed === undefined) return
   const live: Record<string, Listed> = {}
   for (const task of here.board.tasks) {

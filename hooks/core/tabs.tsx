@@ -22,6 +22,8 @@ export async function readTab($: EngineInterface): Promise<void> {
 export async function chooseTab($: EngineInterface, id: string): Promise<string> {
   const tab = tabOf(id)
   here.tab = tab
+  // A new look at that tab: what it shows of the sessions is read again.
+  here.sessionsRead = undefined
   here.isTabRead = true
   await $.store.set(TAB_CHOICE, tab).catch(() => undefined)
   await refreshModule($, tab).catch(() => undefined)

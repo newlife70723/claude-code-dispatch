@@ -62,6 +62,8 @@ export function listedOf(text: string): Listed[] | undefined {
 }
 
 export async function claude($: EngineInterface, args: readonly string[], cwd?: string, timeoutMs = 30_000): Promise<{ exitCode: number; out: string } | undefined> {
+  // Anything but a read of the list may start, wake or stop a session: the shared list is read again next time.
+  if (args[0] !== 'agents') here.sessionsRead = undefined
   const ran = await $.process.run(['claude', ...args], { ...(cwd === undefined ? {} : { cwd }), timeoutMs }).catch(() => undefined)
 
   return ran === undefined ? undefined : { exitCode: ran.exitCode, out: `${ran.stdout}\n${ran.stderr}` }
@@ -72,6 +74,25 @@ export async function listSessions($: EngineInterface, isAll = false): Promise<L
   const ran = await claude($, ['agents', '--json', ...(isAll ? ['--all'] : [])], undefined, 15_000)
 
   return ran === undefined || ran.exitCode !== 0 ? undefined : listedOf(ran.out.trim())
+}
+
+/** The longest one read of the session list is shared; each look (a refresh, /dispatch, a tab chosen) starts with a fresh read anyway. */
+const LIST_REUSE_MS = 2_000
+
+/**
+ * The running sessions, read once per look (a refresh, /dispatch, a tab
+ * chosen, each of which clears the shared list first) and shared by what it
+ * shows: the cards' sessions and the secretary tab; never older than
+ * LIST_REUSE_MS. Starting, waking and stopping read the list fresh
+ * (listSessions), and any other claude command clears the shared one.
+ */
+export async function recentSessions($: EngineInterface): Promise<Listed[] | undefined> {
+  const kept = here.sessionsRead
+  if (kept !== undefined && Date.now() - kept.at < LIST_REUSE_MS) return kept.listed
+  const listed = await listSessions($)
+  here.sessionsRead = listed === undefined ? undefined : { at: Date.now(), listed }
+
+  return listed
 }
 
 /** The task's executor session, while it runs. */

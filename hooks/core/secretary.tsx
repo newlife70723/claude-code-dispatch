@@ -2,7 +2,7 @@ import type { EngineInterface } from 'claude-code'
 import { TOOL_PREFIX, here } from './constants'
 import { readText } from './config'
 import { rulePathOf } from './permissions'
-import { claude, listSessions, liveOf, sessionNameOf, waitListed } from './sessions'
+import { claude, liveOf, recentSessions, sessionNameOf, waitListed } from './sessions'
 import { stampOf } from './refs'
 import { join } from './util'
 
@@ -238,7 +238,7 @@ export function riskOfProposal(rules: readonly string[], said: Risk): Risk {
 
 /** Whether the secretary session is running, and its listing. */
 export async function secretaryLive($: EngineInterface): Promise<{ id?: string; status?: string; state?: string } | undefined> {
-  return liveOf(await listSessions($), SECRETARY)
+  return liveOf(await recentSessions($), SECRETARY)
 }
 
 /**

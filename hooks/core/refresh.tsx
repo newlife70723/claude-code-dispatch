@@ -15,6 +15,8 @@ import { GIT_MARK_MS } from './constants'
 /** Reads the files again; redraws, and says so where a task newly waits for the person. */
 export async function refresh($: EngineInterface): Promise<void> {
   if (here.folder === undefined) return
+  // A new look: the session list is read once, then shared by the cards and the tabs.
+  here.sessionsRead = undefined
   const board = await readBoard($, here.folder, here.chosen)
   const needs = new Set(board.tasks.filter(needsPerson).map(task => task.id))
   const fresh = [...needs].filter(id => !here.needs.has(id))

@@ -164,6 +164,8 @@ export const register: Register = on => {
     if (noted !== null) return { text: await addNote($, noted[1] ?? '', new Date()) }
     // /dispatch close: no card open (the way back where an open card cannot be drawn).
     if (/^close$/i.test(args)) here.expanded = undefined
+    // A new look: the session list is read once, then shared by the cards and the tabs.
+    here.sessionsRead = undefined
     here.board = await readBoard($, here.folder, here.chosen)
     await readNotes($).catch(() => undefined)
     await refreshModules($).catch(() => undefined)
