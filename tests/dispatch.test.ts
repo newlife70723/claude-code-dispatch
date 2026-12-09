@@ -3181,3 +3181,43 @@ test('tabs: a round pixel icon per module at the top (a compass for manager, a t
   expect(rules).toContain(`The DISPATCH pane's jira tab shows ${ticketsPath}`)
   expect(rules).toContain('Never put a token or password in it.')
 })
+
+test('an open card whose progress.md is huge (a 50,000-character Now, 120 questions, as claude-tools\' was when its card blanked the pane) stays far under the engine\'s 100,000-character drawing bound: NOW cut to its first lines, ASK to its first 5 questions', async ($, on) => {
+  const files = sessionFiles()
+  const now = Array.from({ length: 400 }, (_, at) => `2026-12-09 [#${700 + at}]: step ${at} done; tests pass, the install matches, nothing pushed, waiting for the person.`).join('\n')
+  const questions = Array.from({ length: 120 }, (_, at) => `- ${at}. Press ✓ to commit step ${at}? ${'x'.repeat(150)}`).join('\n')
+  files.set('C:\\Mgr\\tasks\\CA-graphmail\\progress.md', `# Progress: CA-graphmail\n\n## Now\n${now}\n\n## Next\n- More.\n\n## Questions\n${questions}\n`)
+  expect(now.length).toBeGreaterThan(40_000)
+  sessionEngine(on, 'C:\\Mgr', files)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
+  await settled()
+  const pane = await $.ui.mount(PANE)
+  const tree = await pane.drawn()
+  const shown = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
+  await pane.unmount()
+  expect(JSON.stringify(tree).length).toBeLessThan(40_000)
+  const nowText = shown.find(one => one.startsWith('2026-12-09 [#700]')) ?? ''
+  expect(nowText.length).toBeLessThanOrEqual(602)
+  expect(nowText.endsWith(' …')).toBe(true)
+  expect(shown.filter(one => /^\d+\. \d+\. Press ✓/.test(one))).toHaveLength(5)
+  expect(shown).toContain('… 115 more questions in progress.md')
+
+  // The ways back without a restart: /dispatch show <no such task> and /dispatch close both close every card, and say so.
+  const run = async (args: string): Promise<string> => ((await $.command.run({ command: 'dispatch', args, ...RUN })) as { text?: string }).text ?? ''
+  const isOpen = async (): Promise<boolean> => {
+    const one = await $.ui.mount(PANE)
+    const open = (await one.findAll({ type: 'Text', text: ' ▴ ' })).length > 0
+    await one.unmount()
+
+    return open
+  }
+  expect(await isOpen()).toBe(true)
+  expect(await run('show none')).toBe('No task "none": every card is closed.')
+  expect(await isOpen()).toBe(false)
+  expect(await run('show CA-graphmail')).toBe('The pane shows CA-graphmail, its card open.')
+  expect(await isOpen()).toBe(true)
+  expect(await run('close')).toBe('Every card is closed.')
+  expect(await isOpen()).toBe(false)
+})

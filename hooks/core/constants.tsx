@@ -274,3 +274,10 @@ export const PANE_DIM = '#1a1b26'
 
 /** How long the outcome of a ✓ / ↑ press stays on the card. */
 export const GIT_MARK_MS = 180_000
+
+/** The open card's NOW: at most this many characters (its first lines). */
+export const NOW_CAP = 600
+/** The open card's NEXT, and each ASK question: at most this many characters. */
+export const LINE_CAP = 300
+/** The open card's ASK: at most this many questions. */
+export const ASK_CAP = 5

@@ -29,6 +29,9 @@ import { pixelCellsOf } from '../core/draw'
 import { RED } from '../core/board'
 import { GIT_MARK_MS } from '../core/constants'
 
+import { ASK_CAP, LINE_CAP, NOW_CAP } from '../core/constants'
+import { cappedOf } from '../core/util'
+
 /**
  * The manager's view of the pane: ≡ FOLDER and the task root, NOTES, the
  * counters and the status strip, NEW TASK and RESTORE, the cards (or the
@@ -399,9 +402,15 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
                       <Text color={MUTED}>No progress.md yet.</Text>
                     </Box>
                   )}
-                  {isOpen && detail !== undefined && detail.now !== '' && line('NOW', detail.now, CALM)}
-                  {isOpen && detail !== undefined && detail.next[0] !== undefined && line('NEXT', detail.next[0], TRACK, MUTED)}
-                  {isOpen && detail?.questions.map((question, at) => <Box key={`ask-${one.id}-${at}`}>{line(at === 0 ? 'ASK' : '', `${at + 1}. ${question}`, AMBER, AMBER)}</Box>)}
+                  {/*
+                    NOW, NEXT and ASK, capped: a progress.md can hold tens of thousands of
+                    characters, and a drawing past the engine's bounds (100,000 characters)
+                    blanks the whole pane. NOW shows its first lines, ASK its first questions.
+                  */}
+                  {isOpen && detail !== undefined && detail.now !== '' && line('NOW', cappedOf(detail.now, NOW_CAP), CALM)}
+                  {isOpen && detail !== undefined && detail.next[0] !== undefined && line('NEXT', cappedOf(detail.next[0], LINE_CAP), TRACK, MUTED)}
+                  {isOpen && detail?.questions.slice(0, ASK_CAP).map((question, at) => <Box key={`ask-${one.id}-${at}`}>{line(at === 0 ? 'ASK' : '', `${at + 1}. ${cappedOf(question, LINE_CAP)}`, AMBER, AMBER)}</Box>)}
+                  {isOpen && detail !== undefined && detail.questions.length > ASK_CAP && <Text color={MUTED}>{`… ${detail.questions.length - ASK_CAP} more questions in progress.md`}</Text>}
                 </Box>
               )
               } catch (error) {

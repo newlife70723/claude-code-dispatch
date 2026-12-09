@@ -44,3 +44,12 @@ export function fitCells(text: string, room: number): string {
 
   return `${kept}…`
 }
+
+/** A text cut to `cap` characters at a line or word end, with … where cut. */
+export function cappedOf(text: string, cap: number): string {
+  if (text.length <= cap) return text
+  const cut = text.slice(0, cap)
+  const at = Math.max(cut.lastIndexOf('\n'), cut.lastIndexOf(' '))
+
+  return `${(at > cap / 2 ? cut.slice(0, at) : cut).trimEnd()} …`
+}

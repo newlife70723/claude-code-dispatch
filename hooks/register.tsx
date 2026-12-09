@@ -173,13 +173,17 @@ export const register: Register = on => {
     if (here.isManager && here.mode === 'session') await checkSessions($).catch(() => undefined)
     await deliverReports($).catch(() => undefined)
     await checkGit($, true).catch(() => undefined)
-    // The task named opens its card; a name that matches no task opens none.
-    if (show !== null && here.board.chosen?.toLowerCase() === here.chosen?.toLowerCase()) here.expanded = here.board.chosen
+    // The task named opens its card; a name that matches no task (/dispatch show none) closes every card, as /dispatch close does.
+    const isShown = show !== null && here.board.chosen?.toLowerCase() === here.chosen?.toLowerCase()
+    if (isShown) here.expanded = here.board.chosen
+    if (show !== null && !isShown) here.expanded = undefined
     $.ui.invalidate('ui.render')
     if (!here.isManager) return { text: `Manager folder: ${here.folder}\n${listText(here.board)}\nStart Claude there to work as the manager.` }
     await $.ui.open({ id: PANE, title: TITLE, columns: WIDTH, backgroundColor: 'transparent' }).catch(() => undefined)
+    if (show !== null) return { text: isShown ? `The pane shows ${here.board.chosen ?? ''}, its card open.` : `No task "${(show[1] ?? '').trim()}": every card is closed.` }
+    if (/^close$/i.test(args)) return { text: 'Every card is closed.' }
 
-    return { text: show !== null ? `The pane shows ${here.board.chosen ?? show[1] ?? ''}.` : listText(here.board) }
+    return { text: listText(here.board) }
   })
 
   // Observe only: a subagent's model response says how full its context is. The stream and its result pass unchanged.
