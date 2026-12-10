@@ -23,8 +23,8 @@ import { drawModule, paneModules } from './index'
 
 import type { PixelIcon } from '../core/draw'
 import type { PaneModule } from './index'
-import { PANE_DIM } from '../core/constants'
-import { pixelCellsOf, pixelLinesOf } from '../core/draw'
+import { PANE_DIM, SNAKE_COLOUR, SNAKE_STEP_MS, TAB_GAP } from '../core/constants'
+import { LIT, badgeTextOf, litOf, pixelCellsOf, pixelLinesOf, snakeAtOf, trimRunsOf } from '../core/draw'
 
 import { RED } from '../core/board'
 import { GIT_MARK_MS } from '../core/constants'
@@ -760,10 +760,10 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
 
       return width === undefined ? 2 : Math.max(one.label.length, width)
     })
-    const isIconTabs = room - FRAME_CELLS + 1 >= tabCells.reduce((sum, cells) => sum + cells + 1, 0)
+    const isIconTabs = room - FRAME_CELLS + TAB_GAP >= tabCells.reduce((sum, cells) => sum + cells + TAB_GAP, 0)
     const tabRow = (
       <Box key="tab-row" flexDirection="column">
-        <Box flexDirection="row" columnGap={1}>
+        <Box flexDirection="row" columnGap={isIconTabs ? TAB_GAP : 1}>
           {modules.slice(0, isIconTabs ? modules.length : Math.max(1, Math.floor((room - FRAME_CELLS + 1) / 3))).map((one, at) => {
             const isChosen = one.id === chosen?.id
             // The whole icon is the key: one Text of its rows (its colour, dimmed when not chosen), its English label under it.
@@ -771,24 +771,39 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
             const dimTo = isChosen ? undefined : PANE_DIM
             const width = iconWidthOf(one) ?? 0
             const pad = Math.floor((cells - width) / 2)
-            const lines = isIconTabs && one.pixels !== undefined ? pixelLinesOf(one.pixels, dimTo) : undefined
+            // What waits for the person: a badge on the top-right corner, amber; while the tab's work runs, a lit snake round the outline (bright even when not chosen).
+            const badge = badgeTextOf(one.badge?.() ?? 0)
+            const isBusy = one.outline !== undefined && one.busy?.() === true
+            const icon = one.pixels !== undefined && isBusy && one.outline !== undefined ? litOf(one.pixels, one.outline, snakeAtOf(one.outline.length, SNAKE_STEP_MS, Date.now()), SNAKE_COLOUR) : one.pixels
+            const lines = isIconTabs && icon !== undefined ? pixelLinesOf(icon, dimTo, [LIT]) : undefined
+            const right = Math.max(0, cells - pad - width)
 
             return (
-              <Button key={`tab-${one.id}`} plain label={`Show the ${one.title} tab`} onPress={() => void chooseTab($, one.id).catch(() => undefined)}>
+              <Button key={`tab-${one.id}`} plain label={`Show the ${one.title} tab${badge === '' ? '' : ` (${badge} waiting)`}`} onPress={() => void chooseTab($, one.id).catch(() => undefined)}>
                 {lines === undefined ? (
-                  <Text color={isChosen ? CALM : TRACK} weight={isChosen ? 'bold' : undefined}>{` ${one.icon}`}</Text>
+                  <Text color={isChosen ? CALM : TRACK} weight={isChosen ? 'bold' : undefined}>
+                    {` ${one.icon}`}
+                    {badge === '' ? '' : <Text color={AMBER} weight="bold">{badge}</Text>}
+                  </Text>
                 ) : (
                   <Text>
-                    {lines.flatMap((runs, y) => [
-                      ' '.repeat(pad),
-                      ...runs.map((run, x) => (
-                        <Text key={`icon-${one.id}-${y}-${x}`} {...(run.colour === undefined ? {} : { color: run.colour })} {...(run.background === undefined ? {} : { backgroundColor: run.background })}>
-                          {run.text}
-                        </Text>
-                      )),
-                      ' '.repeat(Math.max(0, cells - pad - width)),
-                      '\n',
-                    ])}
+                    {lines.flatMap((runs, y) => {
+                      // The badge takes the right margin first, then the icon's last cells on its top row.
+                      const corner = y === 0 ? badge : ''
+                      const shown = corner === '' ? runs : trimRunsOf(runs, Math.max(0, corner.length - right))
+
+                      return [
+                        ' '.repeat(pad),
+                        ...shown.map((run, x) => (
+                          <Text key={`icon-${one.id}-${y}-${x}`} {...(run.colour === undefined ? {} : { color: run.colour })} {...(run.background === undefined ? {} : { backgroundColor: run.background })}>
+                            {run.text}
+                          </Text>
+                        )),
+                        ' '.repeat(Math.max(0, right - corner.length)),
+                        ...(corner === '' ? [] : [<Text key={`badge-${one.id}`} color={AMBER} weight="bold">{corner}</Text>]),
+                        '\n',
+                      ]
+                    })}
                     <Text color={isChosen ? CALM : TRACK} weight={isChosen ? 'bold' : undefined}>
                       {centredOf(one.label, cells)}
                     </Text>

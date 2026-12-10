@@ -2,7 +2,8 @@ import type { EngineInterface } from 'claude-code'
 import type { Board } from './types'
 import { isExecutorModel, keepRules, layOut } from './board'
 import { envFolder, readConfig, readText, rootOf, writeConfig } from './config'
-import { DEFAULT_MODEL, DISMISSED, EXECUTOR_MODELS, HANDOFF_CHOICE, PANE, RULES_FILE, TITLE, WIDTH, here } from './constants'
+import { DEFAULT_MODEL, DISMISSED, EXECUTOR_MODELS, HANDOFF_CHOICE, PANE, RULES_FILE, SNAKE_STEP_MS, TITLE, WIDTH, here } from './constants'
+import { isAnyTabBusy } from '../modules/index'
 import { findHandoff } from './handoff'
 import { refresh } from './refresh'
 import { registerTools } from './reports'
@@ -144,6 +145,10 @@ export async function settle($: EngineInterface, isOpening: boolean): Promise<vo
     here.isWatching = true
     try {
       $.clock.every(READ_EVERY_MS, () => void refresh($).catch(() => undefined))
+      // A tab's busy snake moves one step: drawn again only while some tab's work runs.
+      $.clock.every(SNAKE_STEP_MS, () => {
+        if (here.isManager && isAnyTabBusy()) $.ui.invalidate('ui.render')
+      })
     } catch {
       // no clock: the pane reads the files when /dispatch is run
     }

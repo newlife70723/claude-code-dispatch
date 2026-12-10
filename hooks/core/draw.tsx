@@ -75,12 +75,12 @@ export type PixelIcon = { rows: string[]; palette: Record<string, string> }
 /** A pixel icon's width in cells: one a pixel. */
 export const pixelCellsOf = (icon: PixelIcon): number => Math.max(0, ...icon.rows.map(row => row.length))
 
-/** A pixel icon's rows as the pane draws them (two pixel rows to a cell row), each as runs; dimmed toward `dimTo` where given. */
-export function pixelLinesOf(icon: PixelIcon, dimTo?: string): IconRun[][] {
+/** A pixel icon's rows as the pane draws them (two pixel rows to a cell row), each as runs; dimmed toward `dimTo` where given, but for the palette letters in `bright`. */
+export function pixelLinesOf(icon: PixelIcon, dimTo?: string, bright: readonly string[] = []): IconRun[][] {
   const colourOf = (pixel: string | undefined): string | undefined => {
     const colour = pixel === undefined ? undefined : icon.palette[pixel]
 
-    return colour === undefined ? undefined : dimmedOf(colour, dimTo)
+    return colour === undefined ? undefined : dimmedOf(colour, pixel !== undefined && bright.includes(pixel) ? undefined : dimTo)
   }
   const lines: IconRun[][] = []
   for (let y = 0; y < icon.rows.length; y += 2) {
@@ -98,4 +98,49 @@ export function pixelLinesOf(icon: PixelIcon, dimTo?: string): IconRun[][] {
   }
 
   return lines
+}
+
+// ---- the busy snake and the count badge -------------------------------------------
+
+/** The palette letter of the snake's lit pixels (drawn bright, never dimmed). */
+export const LIT = '*'
+
+/** How many pixels of the outline the snake lights. */
+export const SNAKE_LENGTH = 3
+
+/** Where the snake's head is now on a path of `length` pixels: one step each `stepMs`, from the clock. */
+export const snakeAtOf = (length: number, stepMs: number, now: number): number => (length === 0 ? 0 : Math.floor(now / stepMs) % length)
+
+/** The icon with SNAKE_LENGTH pixels of `path` (x, y), ending at `head`, lit in `colour`. */
+export function litOf(icon: PixelIcon, path: readonly (readonly [number, number])[], head: number, colour: string): PixelIcon {
+  const rows = icon.rows.map(row => [...row])
+  for (let back = 0; back < Math.min(SNAKE_LENGTH, path.length); back++) {
+    const [x, y] = path[(head - back + path.length) % path.length] ?? [0, 0]
+    const row = rows[y]
+    if (row !== undefined && x < row.length) row[x] = LIT
+  }
+
+  return { rows: rows.map(row => row.join('')), palette: { ...icon.palette, [LIT]: colour } }
+}
+
+/** A count as a badge: '' for none, the digit, or 9+ past nine. */
+export const badgeTextOf = (count: number): string => (count <= 0 ? '' : count > 9 ? '9+' : String(count))
+
+/** A row's runs with its last `cells` cells taken off (to make room for a badge in the corner). */
+export function trimRunsOf(runs: readonly IconRun[], cells: number): IconRun[] {
+  const kept = runs.map(run => ({ ...run }))
+  let left = cells
+  while (left > 0 && kept.length > 0) {
+    const last = kept[kept.length - 1] as IconRun
+    const chars = [...last.text]
+    if (chars.length <= left) {
+      left -= chars.length
+      kept.pop()
+    } else {
+      last.text = chars.slice(0, chars.length - left).join('')
+      left = 0
+    }
+  }
+
+  return kept
 }

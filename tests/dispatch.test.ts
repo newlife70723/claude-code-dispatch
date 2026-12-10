@@ -3250,13 +3250,24 @@ test('tabs: an icon per module at the top, 8 × 8 pixels in half blocks, one col
   // Each icon: 8 × 8 pixels in half blocks, 8 cells × 4 rows, drawn by hand in one colour; nothing drawn outside the shape (no grey).
   expect(manager.rows.map(row => row.trimEnd())).toEqual([' \u2584\u2580\u2580\u2580\u2580\u2584', '\u2588 \u2584\u2588\u2588\u2584 \u2588', '\u2588  \u2588\u2588  \u2588', ' \u2580\u2584\u2584\u2584\u2584\u2580'])
   expect(jira.rows.map(row => row.trimEnd())).toEqual(['\u2584\u2588\u2588\u2588\u2580\u2580\u2580\u2584', '\u2588\u2588\u2580\u2580\u2580\u2588 \u2588', '\u2588\u2580\u2580\u2588 \u2588\u2588\u2588', '\u2580\u2588\u2584\u2588\u2588\u2588\u2588\u2580'])
-  expect(secretary.rows.map(row => row.trimEnd())).toEqual([' \u2584\u2588\u2588\u2588\u2588\u2584', ' \u2588 \u2584\u2584 \u2588', ' \u2588 \u2584\u2584 \u2588', ' \u2588\u2584\u2584\u2584\u2584\u2588'])
+  expect(secretary.rows.map(row => row.trimEnd())).toEqual([' \u2584\u2584\u2588\u2588\u2588\u2584\u2584', ' \u2588 \u2584\u2584\u2584 \u2588', ' \u2588 \u2584\u2584\u2584 \u2588', ' \u2588\u2584\u2584\u2584\u2584\u2584\u2588'])
+  // The clipboard is as wide as its label (9): the same margin left and right on every row (it sat one cell left before).
+  for (const row of secretary.rows) expect(row.length - row.trimEnd().length).toBe(row.length - row.trimStart().length)
   for (const one of [manager, jira, secretary]) {
     expect(one.off).toEqual([])
     expect(one.marks).toEqual([])
   }
   expect(secretary.rows.map(row => row.length)).toEqual([9, 9, 9, 9])
   expect([manager.label, jira.label, secretary.label]).toEqual(['Manager ', '  Jira  ', 'Secretary'])
+  // Tab order: Manager, Secretary, Jira, three cells apart.
+  {
+    const pane = await $.ui.mount(PANE)
+    const keys = ((await pane.findAll({ type: 'Button' })) as unknown as { key?: string }[]).map(one => String(one.key ?? '')).filter(key => key.startsWith('tab-'))
+    const row = (await pane.findAll({ type: 'Box', key: 'tab-row' })) as unknown as { children: { props?: Record<string, unknown> }[] }[]
+    await pane.unmount()
+    expect(keys).toEqual(['tab-manager', 'tab-secretary', 'tab-jira'])
+    expect(row[0]?.children[0]?.props?.columnGap).toBe(3)
+  }
   // The chosen tab: its shape in its own colour, its label bold; the others' shapes dimmed, not bold.
   expect(manager.lit).toEqual(['#e0af68'])
   expect(manager.isBold).toBe(true)
@@ -3312,7 +3323,7 @@ test('tabs: an icon per module at the top, 8 × 8 pixels in half blocks, one col
 
   // /dispatch tab: back to the manager; an unknown tab says which there are and shows the manager.
   const said = ((await $.command.run({ command: 'dispatch', args: 'tab nope', ...RUN })) as { text?: string }).text ?? ''
-  expect(said).toBe('No tab "nope"; the tabs are manager, jira, secretary. Showing manager.')
+  expect(said).toBe('No tab "nope"; the tabs are manager, secretary, jira. Showing manager.')
   expect(store.get('pane-tab')).toBe('manager')
   expect(((await $.command.run({ command: 'dispatch', args: 'tab JIRA', ...RUN })) as { text?: string }).text).toBe('Tab: jira')
   await press('tab-manager')
@@ -3531,6 +3542,78 @@ test('secretary tab: a waiting request shows Allow once / Keep on / Refuse (high
   expect(keys.filter(key => key.endsWith('rup1') || key.endsWith('rmail1'))).toEqual([])
   const log = files.get(`${dir}\\log.jsonl`) ?? ''
   for (const event of ['"switched on"', '"approved"', '"refused"', '"proposal approved"']) expect(log).toContain(event)
+})
+
+test('the secretary icon: a badge with the count of requests waiting for the person on its top-right corner (9+ past nine); while it works, a lit snake on its outline, bright even when the tab is not chosen; idle, none', async ($, on) => {
+  const files = sessionFiles()
+  const dir = 'C:\\Mgr\\secretary'
+  const listed: Record<string, unknown>[] = []
+  sessionEngine(on, 'C:\\Mgr', files, { listed })
+  const waiting = (n: number): string => Array.from({ length: n }, (_, at) => JSON.stringify({ id: `rw${at}`, at: new Date().toISOString(), task: 'T', ref: `#${at}`, what: 'x', commands: ['az storage blob upload -f a'], capability: 'az-upload', status: 'waiting' })).join('\n')
+  type Part = { props?: Record<string, unknown>; children?: unknown[] }
+  const iconParts = async (): Promise<{ rows: string[]; badge: Part[]; colours: string[]; label: string }> => {
+    const pane = await $.ui.mount(PANE)
+    const key = (await pane.findAll({ type: 'Button', key: 'tab-secretary' })) as unknown as { children: unknown[]; props?: Record<string, unknown> }[]
+    await pane.unmount()
+    const parts = ((key[0]?.children[0] as Part | undefined)?.children ?? []) as (Part | string)[]
+    const rows = ['']
+    const colours = new Set<string>()
+    const badge: Part[] = []
+    for (const one of parts.slice(0, -1)) {
+      if (one === '\n') rows.push('')
+      else if (typeof one === 'string') rows[rows.length - 1] += one
+      else {
+        rows[rows.length - 1] += String(one.children?.[0] ?? '')
+        for (const colour of [one.props?.color, one.props?.backgroundColor]) if (typeof colour === 'string') colours.add(colour)
+        if (one.props?.weight === 'bold') badge.push(one)
+      }
+    }
+    rows.pop()
+
+    return { rows, badge, colours: [...colours], label: String(key[0]?.props?.label ?? '') }
+  }
+  const look = async (): Promise<void> => {
+    await $.command.run({ command: 'dispatch', args: '', ...RUN })
+    await settled()
+  }
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // None waiting: no badge; the icon's top row as drawn.
+  let icon = await iconParts()
+  expect(icon.badge).toEqual([])
+  expect(icon.rows[0]).toBe(' \u2584\u2584\u2588\u2588\u2588\u2584\u2584 ')
+  const idleRows = icon.rows
+  // One waiting: "1" in amber, bold, in the top-right cell (the icon keeps its width); the key's label says it.
+  files.set(`${dir}\\requests.jsonl`, `${waiting(1)}\n`)
+  await look()
+  icon = await iconParts()
+  expect(icon.rows[0]).toBe(' \u2584\u2584\u2588\u2588\u2588\u2584\u2584' + '1')
+  expect(icon.rows.map(row => row.length)).toEqual([9, 9, 9, 9])
+  expect(icon.badge.map(one => [one.children?.[0], one.props?.color])).toEqual([['1', '#e0af4f']])
+  expect(icon.label).toBe('Show the secretary tab (1 waiting)')
+  // Twelve: "9+", taking the icon's last cell too.
+  files.set(`${dir}\\requests.jsonl`, `${waiting(12)}\n`)
+  await look()
+  icon = await iconParts()
+  expect(icon.rows[0]).toBe(' \u2584\u2584\u2588\u2588\u2588\u2584' + '9+')
+  // Not shown in the snake's colour while it is not working.
+  expect(icon.colours).not.toContain('#c8f7dc')
+
+  // At work (its listing busy): the snake's pale mint shows on the dimmed clipboard (the manager tab is chosen).
+  files.set(`${dir}\\requests.jsonl`, '')
+  files.set(`${dir}\\session.json`, JSON.stringify({ sessionId: 's1' }))
+  listed.push({ id: 'sec1', name: 'dispatch-secretary', sessionId: 's1', pid: 5, status: 'busy', state: 'working', cwd: dir })
+  await look()
+  icon = await iconParts()
+  expect(icon.colours).toContain('#c8f7dc')
+  // Its shape stays the clipboard's: the lit pixels are outline pixels.
+  const cellsOf = (rows: string[]): string[] => rows.map(row => row.replace(/[^ ]/g, '#'))
+  expect(cellsOf(icon.rows)).toEqual(cellsOf(idleRows))
+  // Idle again: no snake.
+  ;(listed[0] as Record<string, unknown>).status = 'idle'
+  await look()
+  expect((await iconParts()).colours).not.toContain('#c8f7dc')
 })
 
 test('secretary requests are never lost or sent twice: two allowed 2 s apart before it ever ran are both sent, one at a time; one allowed in the tab while its question is open is not approved or sent again; one approved while it will not start (not trusted) is kept and sent once it runs', async ($, on) => {

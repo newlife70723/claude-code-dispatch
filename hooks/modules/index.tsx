@@ -18,7 +18,7 @@ export type PaneModule = {
   id: string
   /** One glyph or emoji: the tab where the pane is too narrow for the pixel icons. */
   icon: string
-  /** The tab's icon: 8 × 8 pixels in half blocks (8 cells × 4 rows), drawn by hand in one colour; bright when chosen, dimmed when not. */
+  /** The tab's icon: 8 pixels high (4 rows of half blocks), 8 or 9 across (as wide as its label where that is odd, so it sits in the middle), drawn by hand in one colour; bright when chosen, dimmed when not. */
   pixels?: PixelIcon
   /** The English word under the icon. */
   label: string
@@ -26,12 +26,22 @@ export type PaneModule = {
   title: string
   /** Lines added to the manager's rules (.dispatch/manager.md). */
   rules?: (folder: string) => string[]
+  /** How many things wait for the person in this tab: a badge on the icon's top-right corner (none at 0). */
+  badge?: () => number
+  /** The icon's outline as pixels (x, y) in order round it: a lit "snake" runs along it while busy() says the tab's work runs. */
+  outline?: readonly (readonly [number, number])[]
+  busy?: () => boolean
+}
+
+/** Whether any tab's work runs now (its snake moves: the pane is drawn again each step). */
+export function isAnyTabBusy(): boolean {
+  return paneModules().some(one => one.outline !== undefined && one.busy?.() === true)
 }
 
 
 /** The pane's modules, in tab order. A function, so nothing is read before every file has loaded. */
 export function paneModules(): PaneModule[] {
-  return [managerModule(), jiraModule(), secretaryModule()]
+  return [managerModule(), secretaryModule(), jiraModule()]
 }
 
 /** The chosen module reads what it shows (its files, its state). */

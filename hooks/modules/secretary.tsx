@@ -4,7 +4,7 @@ import type { PaneModule } from './index'
 import type { Capability, Proposal, SecretaryRequest, Toggles } from '../core/secretary'
 import { AMBER, CALM, GREEN, MUTED, TRACK, here } from '../core/constants'
 import { fitCells } from '../core/util'
-import { MID_ON_MS, activeOf, approveRequest, catalogOf, decideProposal, keepSecretaryCurrent, readProposals, readRequests, readToggles, refuseRequest, secretaryDirOf, secretaryLive, setCapability } from '../core/secretary'
+import { MID_ON_MS, activeOf, approveRequest, catalogOf, inFlightOf, decideProposal, keepSecretaryCurrent, readProposals, readRequests, readToggles, refuseRequest, secretaryDirOf, secretaryLive, setCapability } from '../core/secretary'
 import { join } from '../core/util'
 import { readText } from '../core/config'
 
@@ -18,11 +18,30 @@ const RED = '#e5534b'
 // catalog with each capability's switch, the session and the last requests,
 // the last log lines, and the batches in the trash.
 
-/** The secretary tab's icon: a clipboard, its clip on top and two lines, in green (8 × 8 pixels in half blocks). */
+/**
+ * The secretary tab's icon: a clipboard, its clip on top and two lines, in
+ * green (9 × 8 pixels in half blocks: as wide as its label, so it sits in the
+ * middle of its column, the same margin left and right).
+ */
 export const SECRETARY_ICON: PixelIcon = {
-  rows: ['..####..', '.######.', '.#....#.', '.#.##.#.', '.#....#.', '.#.##.#.', '.#....#.', '.######.'],
+  rows: ['...###...', '.#######.', '.#.....#.', '.#.###.#.', '.#.....#.', '.#.###.#.', '.#.....#.', '.#######.'],
   palette: { '#': '#2f9e6f' },
 }
+
+/** The clipboard's outline, clockwise from its top-left corner over the clip: where the busy snake runs. */
+export const SECRETARY_OUTLINE: readonly (readonly [number, number])[] = [
+  [1, 1], [2, 1], [3, 0], [4, 0], [5, 0], [6, 1], [7, 1],
+  [7, 2], [7, 3], [7, 4], [7, 5], [7, 6], [7, 7],
+  [6, 7], [5, 7], [4, 7], [3, 7], [2, 7], [1, 7],
+  [1, 6], [1, 5], [1, 4], [1, 3], [1, 2],
+]
+
+/** Requests waiting for the person's Allow once / Keep on / Refuse: the badge on the icon. */
+export const waitingCountOf = (): number => secretaryState.requests.filter(one => one.status === 'waiting').length
+
+/** The secretary works on a request: its listing says busy, or the mod sent one it has not reported while it runs. */
+export const isSecretaryBusy = (): boolean =>
+  secretaryState.session === sessionTextOf('working') || (secretaryState.session === sessionTextOf('idle') && inFlightOf(secretaryState.requests, Date.now()) !== undefined)
 
 /** What the tab shows, read on the pane's tick. */
 export const secretaryState: {
@@ -226,5 +245,5 @@ export function drawSecretary($: EngineInterface, e: RenderInput<'Pane'>, room: 
 
 /** The secretary module (tab). */
 export function secretaryModule(): PaneModule {
-  return { id: 'secretary', icon: '📋', title: 'secretary', label: 'Secretary', pixels: SECRETARY_ICON }
+  return { id: 'secretary', icon: '📋', title: 'secretary', label: 'Secretary', pixels: SECRETARY_ICON, badge: waitingCountOf, outline: SECRETARY_OUTLINE, busy: isSecretaryBusy }
 }
