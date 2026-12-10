@@ -44,10 +44,10 @@ export function paneModules(): PaneModule[] {
   return [managerModule(), secretaryModule(), jiraModule()]
 }
 
-/** The chosen module reads what it shows (its files, its state). */
-export async function refreshModule($: EngineInterface, id: string): Promise<void> {
+/** A module reads what it shows (its files, its state); `isTick`: on the pane's tick or /dispatch, where it may also act (the secretary sends what waits), not when a tab is chosen. */
+export async function refreshModule($: EngineInterface, id: string, isTick = false): Promise<void> {
   if (id === 'jira') await refreshJira($)
-  if (id === 'secretary') await refreshSecretary($)
+  if (id === 'secretary') await refreshSecretary($, isTick)
 }
 
 /** The chosen module's view under the tab row; undefined: the manager's own view. */

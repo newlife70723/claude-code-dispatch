@@ -1,10 +1,11 @@
 import type { EngineInterface } from 'claude-code'
+import type { Listed } from './types'
 import { TOOL_PREFIX, here } from './constants'
 import { readText } from './config'
 import { rulePathOf } from './permissions'
 import { claude, liveOf, recentSessions, sessionNameOf, waitListed } from './sessions'
 import { stampOf } from './refs'
-import { join } from './util'
+import { join, keyOf } from './util'
 
 // ---- the secretary ---------------------------------------------------------
 //
@@ -244,10 +245,37 @@ export function riskOfProposal(rules: readonly string[], said: Risk): Risk {
   return rules.some(rule => /send|reply|forward|delete|remove|rm |upload|create|update|edit|transition|post|push/i.test(rule)) ? 'high' : said
 }
 
-/** Whether the secretary session is running, and its listing. */
-export async function secretaryLive($: EngineInterface): Promise<{ id?: string; status?: string; state?: string } | undefined> {
-  return liveOf(await recentSessions($), SECRETARY)
+/**
+ * The secretary among running sessions, never by its name alone (a session
+ * can be renamed: on 2026-12-10 every copy was listed as
+ * "secretary-jira-comment-approval", so a lookup by name never found it and
+ * each try started one more): the session session.json keeps (by its id),
+ * else one named dispatch-secretary, else one running in its folder.
+ */
+export function secretaryAmong(listed: readonly Listed[] | undefined, folder: string, keptId: string | undefined): Listed | undefined {
+  const running = (listed ?? []).filter(one => one.pid !== undefined)
+  const kept = (keptId ?? '').toLowerCase()
+  const dir = keyOf(secretaryDirOf(folder))
+
+  return (
+    running.find(one => kept !== '' && (one.sessionId ?? '').toLowerCase() === kept) ??
+    liveOf(running, SECRETARY) ??
+    running.find(one => one.cwd !== undefined && keyOf(one.cwd) === dir)
+  )
 }
+
+/** What session.json keeps: the secretary's session id and the settings it runs with. */
+async function keptSessionOf($: EngineInterface, folder: string): Promise<{ sessionId?: string; settings?: string }> {
+  return readJson<{ sessionId?: string; settings?: string }>($, fileOf(folder, 'session.json'), {})
+}
+
+/** Whether the secretary session is running, and its listing. */
+export async function secretaryLive($: EngineInterface, folder: string): Promise<Listed | undefined> {
+  return secretaryAmong(await recentSessions($), folder, (await keptSessionOf($, folder)).sessionId)
+}
+
+/** The short id `claude --bg` names in its answer ("backgrounded · 1a2b3c4d · …"), or undefined. */
+export const backgroundedIdOf = (out: string): string | undefined => /backgrounded\s*·\s*([0-9a-f]{6,})/i.exec(out)?.[1]?.toLowerCase()
 
 /**
  * Makes sure the secretary runs with the settings now in force: writes them;
@@ -258,11 +286,18 @@ export async function secretaryLive($: EngineInterface): Promise<{ id?: string; 
 export async function readySecretary($: EngineInterface, folder: string): Promise<string> {
   const dir = secretaryDirOf(folder)
   const settings = await keepSecretaryFiles($, folder)
-  const kept = await readJson<{ sessionId?: string; settings?: string }>($, fileOf(folder, 'session.json'), {})
-  const live = await secretaryLive($)
+  const kept = await keptSessionOf($, folder)
+  const live = secretaryAmong(await recentSessions($), folder, kept.sessionId)
+  // The one running is the secretary (found by its folder where session.json named another): session.json follows it.
+  const liveId = live?.sessionId?.toLowerCase()
+  if (liveId !== undefined && liveId !== (kept.sessionId ?? '').toLowerCase()) {
+    await $.fs.write(fileOf(folder, 'session.json'), `${JSON.stringify({ sessionId: liveId, settings: kept.settings }, null, 2)}\n`)
+    kept.sessionId = liveId
+  }
   if (live !== undefined && kept.settings === settings) return 'running'
   // Busy by its listing, or by the mod's own record: a request sent and not reported (the listing may still say idle just after a send).
   if (live !== undefined && (live.status === 'busy' || inFlightOf(await readRequests($, folder), Date.now()) !== undefined)) return 'busy: the new permissions apply after its current request'
+  // Never a second one: the running one is stopped before it is woken again with the new settings.
   if (live?.id !== undefined) await claude($, ['stop', live.id]).catch(() => undefined)
   const name = sessionNameOf(SECRETARY)
   const ran =
@@ -271,7 +306,14 @@ export async function readySecretary($: EngineInterface, folder: string): Promis
       : await claude($, ['--bg', '--name', name, '--permission-mode', 'dontAsk', '--append-system-prompt-file', fileOf(folder, 'rules.md')], dir, 60_000)
   if (ran === undefined) return 'not started: the claude command could not be run'
   if (/not trusted/i.test(ran.out)) return `not started: Claude does not trust ${dir} yet (open Claude there once and accept)`
-  const listed = await waitListed($, one => (one.name ?? '').toLowerCase() === name.toLowerCase())
+  // Found by the id claude names (whatever the session is called), else by session.json's id, else by its name.
+  const short = backgroundedIdOf(ran.out)
+  const keptId = (kept.sessionId ?? '').toLowerCase()
+  const listed = await waitListed($, one => {
+    const sessionId = (one.sessionId ?? '').toLowerCase()
+
+    return (short !== undefined && ((one.id ?? '').toLowerCase() === short || sessionId.startsWith(short))) || (keptId !== '' && sessionId === keptId) || (one.name ?? '').toLowerCase() === name.toLowerCase()
+  })
   if (listed === undefined) return `not started: claude answered "${ran.out.trim().slice(0, 200)}"`
   await $.fs.write(fileOf(folder, 'session.json'), `${JSON.stringify({ sessionId: (listed.sessionId ?? kept.sessionId ?? '').toLowerCase(), settings }, null, 2)}\n`)
 
@@ -325,11 +367,16 @@ async function sendPending($: EngineInterface, folder: string): Promise<Record<s
   const ready = await readySecretary($, folder)
   if (ready.startsWith('not started')) {
     await logSecretary($, folder, { event: 'not sent', request: next.id, why: ready })
-    const trust = /not trust/i.test(ready)
-      ? ` Ask the person whether to trust ${secretaryDirOf(folder)}; on their yes call ${TOOL_PREFIX}open_trust_window with task "${SECRETARY}", and tell them to accept Claude's trust question in the window and then type /exit there.`
-      : ''
+    // Not trusted yet: kept, and tried again once the person has trusted the folder.
+    if (/not trust/i.test(ready)) {
+      const trust = ` Ask the person whether to trust ${secretaryDirOf(folder)}; on their yes call ${TOOL_PREFIX}open_trust_window with task "${SECRETARY}", and tell them to accept Claude's trust question in the window and then type /exit there.`
 
-    return { [next.id]: `Approved, but the secretary is ${ready}.${trust} The request is kept and sent once the secretary runs (tried again every ${SECRETARY_RETRY_MS / 60_000} minutes).` }
+      return { [next.id]: `Approved, but the secretary is ${ready}.${trust} The request is kept and sent once the secretary runs (tried again every ${SECRETARY_RETRY_MS / 60_000} minutes).` }
+    }
+    // Any other failed start: one try per request, never again by itself (a retry could leave one more session each time).
+    await keepRequest($, folder, { ...next, status: 'failed' })
+
+    return { [next.id]: `Approved, but the secretary did not come up (${ready}); the request is not tried again. Tell the person; it can be asked again once the secretary runs.` }
   }
 
   return { [next.id]: await deliver($, folder, next, ready) }
@@ -342,7 +389,10 @@ async function deliver($: EngineInterface, folder: string, request: SecretaryReq
     'Commands, exactly these:',
     ...request.commands.map(command => `- ${command}`),
   ].join('\n')
-  const sent = await $.session.send({ to: sessionNameOf(SECRETARY), text }).catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
+  // Sent to the session by its id (session.json, kept by readySecretary), never by a name it may no longer carry.
+  const sessionId = (await keptSessionOf($, folder)).sessionId
+  const to = sessionId === undefined || sessionId === '' ? sessionNameOf(SECRETARY) : { sessionId }
+  const sent = await $.session.send({ to, text }).catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
   await logSecretary($, folder, { event: 'sent', request: request.id, task: request.task, ref: request.ref, delivered: sent.isDelivered })
   if (!sent.isDelivered) return `Approved, but not delivered to the secretary: ${sent.reason}. The request is kept and sent again.`
   await keepRequest($, folder, { ...request, sentAt: new Date().toISOString() })
@@ -566,7 +616,7 @@ export async function setCapability($: EngineInterface, folder: string, id: stri
   else delete toggles.on[id]
   await writeToggles($, folder, toggles)
   await logSecretary($, folder, { event: isOn ? 'switched on' : 'switched off', capability: id })
-  const live = await secretaryLive($)
+  const live = await secretaryLive($, folder)
   const applied = live === undefined ? 'applies when it next starts' : await readySecretary($, folder)
 
   return `${capability.name} ${isOn ? 'on' : 'off'} (${applied}).`
@@ -581,7 +631,7 @@ export async function keepSecretaryCurrent($: EngineInterface, folder: string): 
   if (left.length !== toggles.once.length) await writeToggles($, folder, { ...toggles, once: left })
   const settings = await keepSecretaryFiles($, folder)
   const kept = await readJson<{ settings?: string }>($, fileOf(folder, 'session.json'), {})
-  const live = await secretaryLive($)
+  const live = await secretaryLive($, folder)
   // An approved request not sent yet (the secretary would not start, or was busy): sent now, or the start tried again every SECRETARY_RETRY_MS.
   const requests = await readRequests($, folder)
   if (pendingOf(requests, now).length > 0 && inFlightOf(requests, now) === undefined && (live !== undefined || now - here.secretaryTriedAt >= SECRETARY_RETRY_MS)) {

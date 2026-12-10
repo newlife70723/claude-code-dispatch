@@ -1921,7 +1921,7 @@ const CA_SESSION = '1a2b3c4d-1111-2222-3333-444455556666'
  * sessions (`claude agents --json`), `--bg` starting or waking one, `stop`
  * ending one; sends, prompts, registered tools and commands are kept.
  */
-function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string; env?: Record<string, string>; git?: { branch: string; head: string }; drops?: string[]; toasts?: string[]; fill?: () => number } = {}) {
+function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string; env?: Record<string, string>; git?: { branch: string; head: string }; drops?: string[]; toasts?: string[]; fill?: () => number; lostStarts?: () => boolean } = {}) {
   const store = options.store ?? new Map<string, unknown>()
   if (!store.has('executor-mode')) store.set('executor-mode', 'session')
   engine(on, files, root, [], store, [], options.toasts ?? [], [], [], options.env)
@@ -1958,6 +1958,8 @@ function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, 
 
       return answer(`stopped ${args[1] ?? ''}`)
     }
+    // A start claude answers but whose session never shows up in the list.
+    if (args.includes('--bg') && options.lostStarts?.() === true) return answer('backgrounded · 99990000 (idle — send a prompt to start)')
     if (args.includes('--bg') && options.isTrusted === false) return answer('Workspace not trusted. Run `claude` in E:\\wt\\CA-be once and accept the trust prompt, then retry.')
     if (args.includes('--resume')) {
       const one = listed.find(each => each.sessionId === args[args.indexOf('--resume') + 1] || each.resume === args[args.indexOf('--resume') + 1])
@@ -3432,7 +3434,8 @@ test('secretary: request_secretary checks the capability and the commands; off, 
   expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Bash(git push:*)', 'mcp__claude_ai_Gmail__send_message', 'Write(//c/Mgr/secretary/toggles.json)']))
   // "az:*" (off) is not denied, as it would block the upload; in dontAsk mode it is refused anyway.
   expect(settings.permissions.deny).not.toContain('Bash(az:*)')
-  expect(sends.at(-1)?.to).toBe('dispatch-secretary')
+  // Sent to the session by its id (session.json), not by a name it may no longer carry.
+  expect(sends.at(-1)?.to).toBe(CA_SESSION)
   const id = requests().at(-1)?.id ?? ''
   expect(sends.at(-1)?.text).toContain(`[secretary] request ${id} (from CA-graphmail #6, capability az-upload`)
   expect(requests().at(-1)).toMatchObject({ status: 'approved', how: 'question' })
@@ -3512,7 +3515,8 @@ test('secretary tab: a waiting request shows Allow once / Keep on / Refuse (high
   await press('on-rup1')
   expect(Object.keys(toggles().on)).toContain('az-upload')
   expect(lastOf('rup1')).toMatchObject({ status: 'approved', how: 'on' })
-  expect(sends.at(-1)?.to).toBe('dispatch-secretary')
+  // Sent to the session by its id (session.json), not by a name it may no longer carry.
+  expect(sends.at(-1)?.to).toBe(CA_SESSION)
   expect(sends.at(-1)?.text).toContain('[secretary] request rup1 (from CA-graphmail #8, capability az-upload')
   ;({ texts, keys } = await view())
   expect(texts.some(one => /^Azure upload \((119|120) min left\)/.test(one))).toBe(true)
@@ -3520,10 +3524,15 @@ test('secretary tab: a waiting request shows Allow once / Keep on / Refuse (high
   expect(texts).toContain('Secretary: idle, waiting for a request.')
   const secretarySession = listed.find(one => one.name === 'dispatch-secretary') ?? {}
   secretarySession.status = 'busy'
-  await $.command.run({ command: 'dispatch', args: 'tab secretary', ...RUN })
+  // A look (/dispatch: the tick's refresh, awaited) reads the session again.
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
   expect((await view()).texts).toContain('Secretary: working on a request.')
+  // Its session id under its state, as the cards show theirs.
+  expect((await view()).texts).toContain('session 1a2b3c4d · claude attach 1a2b3c4d')
   delete secretarySession.pid
-  await $.command.run({ command: 'dispatch', args: 'tab secretary', ...RUN })
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
   expect((await view()).texts).toContain('Secretary: stopped; the next request you approve wakes it.')
   secretarySession.pid = 9
   secretarySession.status = 'idle'
@@ -3715,14 +3724,22 @@ test('secretary requests are never lost or sent twice: two allowed 2 s apart bef
   expect(lastOf(keptId)?.sentAt).toBeUndefined()
   expect(sends.length).toBe(sentBefore)
   expect(files.get(`${dir}\\log.jsonl`) ?? '').toContain('"not sent"')
-  // Still not trusted: a look at the tab tries again (it does not start) and keeps it.
+  // Choosing the tab never starts or sends (it stays quick), the kept request waiting or not.
+  const startsBefore = runs.filter(run => run.argv.includes('--bg')).length
   await $.command.run({ command: 'dispatch', args: 'tab secretary', ...RUN })
+  await settled()
+  expect(runs.filter(run => run.argv.includes('--bg')).length).toBe(startsBefore)
+  // The trust window asked for: the next tick tries again (still not trusted: it does not start) and keeps it.
+  expect(String((await $.tool.call({ tool: 'mcp__dispatch__open_trust_window', task: 'secretary' } as never)).result ?? '')).toContain('A window opened in C:\\Mgr\\secretary')
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
   await settled()
   expect(sends.length).toBe(sentBefore)
   expect(lastOf(keptId)?.sentAt).toBeUndefined()
-  // Trusted now: the next look starts the secretary and sends the kept request (the tick does too, every 2 minutes).
+  expect(lastOf(keptId)?.status).toBe('approved')
+  // Trusted now (the person accepted in that window): the next tick starts the secretary and sends the kept request (the tick tries every 2 minutes).
   options.isTrusted = true
-  await $.command.run({ command: 'dispatch', args: 'tab secretary', ...RUN })
+  await $.tool.call({ tool: 'mcp__dispatch__open_trust_window', task: 'secretary' } as never)
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
   for (let turn = 0; turn < 40 && sends.length === sentBefore; turn++) await settled()
   expect(sends.length).toBe(sentBefore + 1)
   expect(sends.at(-1)?.text).toContain(`[secretary] request ${keptId} `)
@@ -3744,6 +3761,7 @@ test('one read of the session list serves each look: the cards and the secretary
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
   await $.command.run({ command: 'dispatch', args: 'tab secretary', ...RUN })
+  await settled()
   const reads = (): number => runs.filter(run => run.argv[0] === 'claude' && run.argv[1] === 'agents').length
 
   // /dispatch looks at the cards' sessions and refreshes the secretary tab: one read for both, each time.
@@ -3763,6 +3781,87 @@ test('one read of the session list serves each look: the cards and the secretary
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
   await settled()
   expect(reads() - before).toBe(2)
+})
+
+test('a renamed secretary (as on 2026-12-10, listed as "secretary-jira-comment-approval") is still found, by its session id and folder: the request goes to it by id, never a second start; a start that never shows up is one try, not retried; the renamed session knows it is the secretary', async ($, on) => {
+  const files = sessionFiles()
+  const dir = 'C:\\Mgr\\secretary'
+  const session = 'abcd0000-0000-0000-0000-000000000001'
+  const listed: Record<string, unknown>[] = [{ id: 'abcd0000', name: 'secretary-jira-comment-approval', sessionId: session, pid: 3, status: 'idle', cwd: dir }]
+  files.set(`${dir}\\session.json`, JSON.stringify({ sessionId: session }))
+  files.set(`${dir}\\toggles.json`, JSON.stringify({ on: { 'jira-read': new Date().toISOString() }, once: [] }))
+  // Set by a step: a start claude answers but whose session never shows up in the list.
+  let isLost = false
+  const { runs, sends } = sessionEngine(on, 'C:\\Mgr', files, { listed, lostStarts: () => isLost })
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+
+    return { result: { answers: { [question]: 'Approve' } } } as never
+  })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const call = async (ref: string): Promise<string> => String((await $.tool.call({ tool: 'mcp__dispatch__request_secretary', task: 'T', ref, what: 'Read the issue', commands: ['mcp__claude_ai_Atlassian_Rovo__getJiraIssue {"issueIdOrKey":"IUW-2011"}'], capability: 'jira-read' } as never)).result ?? '')
+  const starts = (): string[][] => runs.filter(run => run.argv.includes('--bg')).map(run => [...run.argv])
+  const lastOf = (id: string): Record<string, unknown> | undefined => (files.get(`${dir}\\requests.jsonl`) ?? '').trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>).filter(one => one.id === id).at(-1)
+
+  // Found by session.json's id though renamed: stopped and woken by that id for the new settings (never a second one), and the request goes to it by its id.
+  const said = await call('#1')
+  expect(said).toContain('Sent to the secretary')
+  expect(starts().filter(argv => argv.includes('--name'))).toEqual([])
+  expect(starts()).toEqual([['claude', '--bg', '--resume', session]])
+  expect(runs.filter(run => run.argv[1] === 'stop').map(run => run.argv[2])).toEqual(['abcd0000'])
+  expect(sends).toHaveLength(1)
+  expect(sends[0]?.to).toBe(session)
+
+  // session.json names a session that is gone, and the one running in the folder is another copy: that one is used (and kept in session.json), none started.
+  const one = String(JSON.parse(files.get(`${dir}\\requests.jsonl`)?.trim().split('\n').at(-1) ?? '{}').id ?? '')
+  files.set(`${dir}\\reports.jsonl`, `${JSON.stringify({ at: 'x', session: 's', answer: `STATUS: DONE request ${one}\nRead.` })}\n`)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  delete listed[0]?.pid
+  listed.push({ id: 'c0bb0000', name: 'secretary-jira-comment-approval', sessionId: 'c0bb0000-0000-0000-0000-000000000002', pid: 4, status: 'idle', cwd: dir })
+  const settingsNow = files.get(`${dir}\\.claude\\settings.local.json`) ?? ''
+  files.set(`${dir}\\session.json`, JSON.stringify({ sessionId: session, settings: settingsNow }))
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  const startsBefore = starts().length
+  expect(await call('#2')).toContain('Sent to the secretary (running)')
+  expect(starts().length).toBe(startsBefore)
+  expect(sends.at(-1)?.to).toBe('c0bb0000-0000-0000-0000-000000000002')
+  expect(JSON.parse(files.get(`${dir}\\session.json`) ?? '{}').sessionId).toBe('c0bb0000-0000-0000-0000-000000000002')
+  const two = String(JSON.parse(files.get(`${dir}\\requests.jsonl`)?.trim().split('\n').at(-1) ?? '{}').id ?? '')
+  files.set(`${dir}\\reports.jsonl`, `${files.get(`${dir}\\reports.jsonl`) ?? ''}${JSON.stringify({ at: 'y', session: 's', answer: `STATUS: DONE request ${two}\nRead.` })}\n`)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // None running, and the one started never shows up in the list: one try, the request failed and said so, and the tick does not start again.
+  for (const each of listed) delete each.pid
+  files.set(`${dir}\\session.json`, JSON.stringify({}))
+  isLost = true
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  const before = starts().length
+  const failed = await call('#3')
+  const three = String(JSON.parse(files.get(`${dir}\\requests.jsonl`)?.trim().split('\n').at(-1) ?? '{}').id ?? '')
+  expect(failed).toContain('Approved, but the secretary did not come up')
+  expect(failed).toContain('the request is not tried again')
+  expect(starts().length).toBe(before + 1)
+  expect(lastOf(three)?.status).toBe('failed')
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  expect(starts().length).toBe(before + 1)
+})
+
+test('the secretary session knows itself by its folder when renamed: its own tools are registered', async ($, on) => {
+  const files = sessionFiles()
+  const session = 'abcd0000-0000-0000-0000-000000000001'
+  const listed: Record<string, unknown>[] = [{ id: 'abcd0000', name: 'secretary-jira-comment-approval', sessionId: session, pid: 3, status: 'busy', cwd: 'C:\\Mgr\\secretary' }]
+  const { tools } = sessionEngine(on, 'C:\\Mgr\\secretary', files, { listed, sessionId: session })
+  await $.session.start({ cwd: 'C:\\Mgr\\secretary', surface: 'terminal', isInteractive: true })
+  await settled()
+  expect(tools).toContain('secretary_delete')
 })
 
 test('secretary session: secretary_delete moves only paths under E:\\ listed in an approved delete request to E:\\_trash\\secretary\\<date>\\<request>, keeping the path, with a manifest; every tool call goes into its log', async ($, on) => {

@@ -25,11 +25,10 @@ export async function chooseTab($: EngineInterface, id: string): Promise<string>
   // A new look at that tab: what it shows of the sessions is read again.
   here.sessionsRead = undefined
   here.isTabRead = true
-  // The person looks at the secretary: a request waiting to be sent is tried again at once (not after SECRETARY_RETRY_MS).
-  if (tab === 'secretary') here.secretaryTriedAt = 0
   await $.store.set(TAB_CHOICE, tab).catch(() => undefined)
-  await refreshModule($, tab).catch(() => undefined)
+  // Drawn at once from what the tab read last; it reads again in the background and draws again where that changed. Never a start or a send from here (the tick does those).
   $.ui.invalidate('ui.render')
+  void refreshModule($, tab).catch(() => undefined)
 
   return tab === id.trim().toLowerCase() ? `Tab: ${tab}` : `No tab "${id.trim()}"; the tabs are ${paneModules().map(one => one.id).join(', ')}. Showing ${tab}.`
 }
@@ -38,5 +37,5 @@ export async function chooseTab($: EngineInterface, id: string): Promise<string>
 export async function refreshModules($: EngineInterface): Promise<void> {
   if (!here.isManager) return
   await readTab($)
-  for (const one of paneModules()) await refreshModule($, one.id).catch(() => undefined)
+  for (const one of paneModules()) await refreshModule($, one.id, true).catch(() => undefined)
 }

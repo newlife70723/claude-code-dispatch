@@ -9,7 +9,7 @@ import { firstLineOf } from './plans'
 import { countOf, inRefTurn, keepSent, refLineOf, reportNumberOf, seeRef, sendNote, sentRefs, writeRefLine } from './refs'
 import { givenCountOf, givenFileCountOf, keepConversation, listSessions, liveOf, recentSessions, sendExecutor, sessionNameOf, startExecutor, stopExecutor, taskFolderOf } from './sessions'
 import { packSnapshot } from './snapshots'
-import { join } from './util'
+import { join, keyOf } from './util'
 
 /** Each report of a task's executor session, one JSON line each, appended by the session. */
 const REPORTS_FILE = 'reports.jsonl'
@@ -143,9 +143,12 @@ export async function selfTask($: EngineInterface): Promise<string> {
   if (here.self?.sessionId === sessionId) return here.self.task
   const listed = await listSessions($)
   if (listed === undefined) return ''
-  const name = (listed.find(one => (one.sessionId ?? '').toLowerCase() === sessionId)?.name ?? '').trim()
+  const mine = listed.find(one => (one.sessionId ?? '').toLowerCase() === sessionId)
+  const name = (mine?.name ?? '').trim()
   const prefix = sessionNameOf('')
-  const asked = name.toLowerCase().startsWith(prefix) ? name.slice(prefix.length) : ''
+  // The secretary is known by its folder too: a renamed secretary session is still the secretary.
+  const isSecretaryDir = mine?.cwd !== undefined && keyOf(mine.cwd) === keyOf(secretaryDirOf(here.folder))
+  const asked = name.toLowerCase().startsWith(prefix) ? name.slice(prefix.length) : isSecretaryDir ? SECRETARY : ''
   const task = asked === '' ? '' : (here.board.tasks.find(one => one.id.toLowerCase() === asked.toLowerCase())?.id ?? asked)
   here.self = { sessionId, task }
   if (task !== '' && task !== SECRETARY) await keepConversation($, task, sessionId).catch(() => undefined)

@@ -52,7 +52,12 @@ export const secretaryState: {
   log: { at: string; event: string; request?: string; tool?: string; input?: string; capability?: string }[]
   trash: { name: string; items: number }[]
   session: string
-} = { catalog: [], toggles: { on: {}, once: [] }, requests: [], proposals: [], log: [], trash: [], session: '' }
+  /** The secretary's session id (the running one's, else session.json's); '' before its first start. */
+  sessionId: string
+} = { catalog: [], toggles: { on: {}, once: [] }, requests: [], proposals: [], log: [], trash: [], session: '', sessionId: '' }
+
+/** The line under the session's state: its id, as the cards show theirs, and how to open it. */
+export const sessionIdLineOf = (sessionId: string): string => (sessionId === '' ? '' : `session ${sessionId.slice(0, 8)} · claude attach ${sessionId.slice(0, 8)}`)
 
 /**
  * The secretary's session in words, for the tab: it starts only with the
@@ -65,11 +70,11 @@ export function sessionTextOf(state: 'new' | 'stopped' | 'working' | 'idle'): st
   return state === 'working' ? 'Secretary: working on a request.' : 'Secretary: idle, waiting for a request.'
 }
 
-/** Reads the secretary's files for its tab; keeps its settings current (a mid capability ran out, a once grant passed). */
-export async function refreshSecretary($: EngineInterface): Promise<void> {
+/** Reads the secretary's files for its tab; on the tick (`isTick`) also keeps its settings current and sends what waits (never when the tab is only chosen: that stays quick). */
+export async function refreshSecretary($: EngineInterface, isTick = false): Promise<void> {
   if (here.folder === undefined) return
   const folder = here.folder
-  await keepSecretaryCurrent($, folder).catch(() => undefined)
+  if (isTick) await keepSecretaryCurrent($, folder).catch(() => undefined)
   const dir = secretaryDirOf(folder)
   const log = ((await readText($, join(dir, 'log.jsonl'))) ?? '')
     .split('\n')
@@ -97,7 +102,14 @@ export async function refreshSecretary($: EngineInterface): Promise<void> {
   }
   // No secretary folder yet: no session to look for (the session list is a process run, not read on every tick for nothing).
   const hasFolder = await $.fs.exists(dir).catch(() => false)
-  const live = hasFolder ? await secretaryLive($).catch(() => undefined) : undefined
+  const live = hasFolder ? await secretaryLive($, folder).catch(() => undefined) : undefined
+  // Its session id, as the cards show theirs: the running one's, else the one session.json keeps (woken by it).
+  let keptId = ''
+  try {
+    keptId = String((JSON.parse((await readText($, join(dir, 'session.json'))) ?? '{}') as { sessionId?: unknown }).sessionId ?? '')
+  } catch {
+    // no session.json, or a broken one: no id
+  }
   // Started once before: its session.json keeps the session it is woken by.
   const wasStarted = hasFolder && (await $.fs.exists(join(dir, 'session.json')).catch(() => false))
   const next = {
@@ -108,6 +120,7 @@ export async function refreshSecretary($: EngineInterface): Promise<void> {
     log,
     trash: trash.slice(-5).reverse(),
     session: sessionTextOf(live === undefined ? (wasStarted ? 'stopped' : 'new') : live.status === 'busy' ? 'working' : 'idle'),
+    sessionId: (live?.sessionId ?? keptId).toLowerCase(),
   }
   if (JSON.stringify(next) === JSON.stringify(secretaryState)) return
   Object.assign(secretaryState, next)
@@ -208,6 +221,7 @@ export function drawSecretary($: EngineInterface, e: RenderInput<'Pane'>, room: 
           {state.session}
         </Text>
       )}
+      {state.sessionId !== '' && <Text color={MUTED}>{fitCells(sessionIdLineOf(state.sessionId), room)}</Text>}
       {recent.length === 0 && <Text color={MUTED}>No requests yet.</Text>}
       {recent.map(request => (
         <Text key={`request-${request.id}`} color={request.status === 'failed' || request.status === 'refused' ? RED : request.status === 'done' ? GREEN : undefined}>
