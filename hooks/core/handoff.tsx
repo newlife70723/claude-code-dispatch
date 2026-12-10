@@ -170,7 +170,7 @@ export async function autoNoteFor($: EngineInterface, agentId: string): Promise<
   return autoHandoffNote(fill, auto)
 }
 
-/** Reads the places file again while hand-off is on, for the open card's HAND-OFF box; redraws where it changed. */
+/** Reads the places file again while hand-off is on, for the open card's HAND-OFF panel; redraws where it changed. */
 export async function checkPlaces($: EngineInterface): Promise<void> {
   if (!isHandoffOn()) return
   const places = (await readPlaces($).catch(() => undefined)) ?? '{}'

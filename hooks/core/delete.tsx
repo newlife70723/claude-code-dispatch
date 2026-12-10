@@ -13,7 +13,7 @@ import { join, keyOf } from './util'
 
 // ---- deleting a task ---------------------------------------------------------
 //
-// 🗑 on a card: the task's record goes, recoverably. Its executor session is
+// DELETE in an open card (once 🗑 on its row), for a discarded task: the task's record goes, recoverably. Its executor session is
 // stopped, its folder moved to <parent>\_trash\<id>-<yyyy-MM-dd-HHmm>, its row
 // taken out of tasks.md, the hand-off entry the mod made for its folder and its
 // counts in the store cleared. The repo, worktree and branches, refs.md and
@@ -138,9 +138,160 @@ export async function deleteTask($: EngineInterface, id: string): Promise<string
   if (here.expanded === id) here.expanded = undefined
   here.board = await readBoard($, here.folder, here.chosen)
   $.ui.invalidate('ui.render')
-  await $.prompt.fill({ text: `[${id}] deleted: ${hasDir ? `folder moved to ${trash}` : 'it had no folder'} (by 🗑)` }).catch(() => undefined)
+  await $.prompt.fill({ text: `[${id}] deleted: ${hasDir ? `folder moved to ${trash}` : 'it had no folder'} (by DELETE)` }).catch(() => undefined)
 
   return `${id}: deleted${hasDir ? `, folder in ${trash}` : ''}`
+}
+
+// ---- archiving a task -------------------------------------------------------
+//
+// ARCHIVE in an open card, for a finished (done) task: as delete, but the
+// folder goes to <parent>\_archive\<id>-<yyyy-MM-dd-HHmm> and a row is added
+// to archive.md in the manager folder (id, closed, Jira, branch, outcome,
+// folder). 🗑 / DELETE stays for discarded tasks (_trash).
+
+const ARCHIVE = '_archive'
+
+/** The manager folder's list of archived tasks. */
+export const ARCHIVE_FILE = 'archive.md'
+
+/** The head of a new archive.md. */
+const ARCHIVE_HEAD = '# Archive\n\nTasks archived from the dispatch pane (ARCHIVE), oldest first. Their folders are in `_archive` beside the task folders.\n\n| Id | Closed | Jira | Branch | Outcome | Folder |\n|---|---|---|---|---|---|\n'
+
+/** Where a task folder goes when its task is archived: `_archive` beside it, the id and the local time as its name. */
+export function archivePathOf(dir: string, id: string, at: Date): string {
+  const parent = dir.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]+$/, '')
+
+  return join(parent, ARCHIVE, `${id}-${stampOf(at).replace(' ', '-').replace(':', '')}`)
+}
+
+/** Why the task may not be archived now: delete's reasons, or it is not done. */
+export function archiveRefusalOf(id: string, status: string, live: Listed | undefined): string | undefined {
+  if (!/^done/i.test(status.trim())) return `it is not done (${status.trim() || 'no status'})`
+
+  return deleteRefusalOf(id, live)
+}
+
+/** A brief's "- <name>: <value>" line's value, or undefined. */
+export const briefValueOf = (brief: string, name: string): string | undefined => {
+  const value = new RegExp(`^\\s*-\\s*${name}:\\s*(.+?)\\s*$`, 'im').exec(brief)?.[1]
+
+  return value === undefined || value === '' ? undefined : value
+}
+
+/** One line, at most `cells` characters (… where cut), with no table pipes. */
+const oneLineOf = (text: string, cells = 120): string => {
+  const flat = text.replace(/\s+/g, ' ').replace(/\|/g, '/').trim()
+
+  return flat.length <= cells ? flat : `${flat.slice(0, cells - 1).trimEnd()}…`
+}
+
+/** The first line of a progress.md's "## Now" section (a bullet's text), or undefined. */
+export function nowFirstLineOf(progress: string): string | undefined {
+  let isNow = false
+  for (const line of progress.split(/\r?\n/)) {
+    const head = /^##\s+(.+?)\s*$/.exec(line)
+    if (head !== null) {
+      isNow = /^now\b/i.test(head[1] ?? '')
+      continue
+    }
+    if (isNow && line.trim() !== '') return line.trim().replace(/^[-*]\s+/, '')
+  }
+
+  return undefined
+}
+
+/** A finished task's outcome in one line: the brief's "- Outcome:" line, else progress.md's first Now line, else its tasks.md "Waiting on" cell. */
+export function outcomeOf(brief: string, progress: string, waiting: string): string {
+  return oneLineOf(briefValueOf(brief, 'Outcome') ?? nowFirstLineOf(progress) ?? (waiting.trim() === '' ? '-' : waiting))
+}
+
+/** The archive.md row for a task: id, closed, Jira (a link where it is a URL), branch, outcome, folder. */
+export function archiveRowOf(id: string, closed: string, brief: string, outcome: string, folder: string): string {
+  const jira = briefValueOf(brief, 'Jira')
+  const jiraCell = jira === undefined || /^none$/i.test(jira) ? '-' : /^https?:\/\//i.test(jira) ? `[${jira.replace(/.*\//, '')}](${jira})` : oneLineOf(jira, 60)
+  // The branch name alone: the first token of the brief's "- Branch:" line, before any space or "(" (notes such as "(merged into …)" left out).
+  const branch = briefValueOf(brief, 'Branch')?.trim().split(/[\s(]/)[0] ?? ''
+
+  return `| ${id} | ${closed} | ${jiraCell} | ${branch === '' ? '-' : oneLineOf(branch, 80)} | ${outcome} | ${folder} |`
+}
+
+/** Moves a task folder (PowerShell Move-Item, the parent made first); undefined when done, else why not. */
+async function moveFolder($: EngineInterface, from: string, to: string): Promise<string | undefined> {
+  const quote = (path: string): string => `'${path.replace(/'/g, "''")}'`
+  const parent = to.replace(/[\\/][^\\/]+$/, '')
+  const moved = await $.process
+    .run(['powershell.exe', '-NoProfile', '-Command', `New-Item -ItemType Directory -Force -Path ${quote(parent)} | Out-Null; Move-Item -LiteralPath ${quote(from)} -Destination ${quote(to)} -ErrorAction Stop`], { timeoutMs: 60_000 })
+    .catch(() => undefined)
+
+  return moved !== undefined && moved.exitCode === 0 ? undefined : firstLineOf(moved?.stderr || moved?.stdout || 'PowerShell did not run')
+}
+
+/**
+ * ARCHIVE pressed: refused (a toast) where the task is not done or delete
+ * would be refused; else one question names what happens (with the
+ * archive.md row and the repo warnings), and on the person's yes the task is
+ * archived. Answers what to tell the person.
+ */
+export async function archiveTask($: EngineInterface, id: string): Promise<string> {
+  if (here.folder === undefined) return `${id}: no manager folder`
+  const task = here.board.tasks.find(one => one.id.toLowerCase() === id.toLowerCase())
+  const live = liveOf(await listSessions($), id)
+  const refusal = archiveRefusalOf(id, task?.status ?? '', live)
+  if (refusal !== undefined) return `${id}: not archived: ${refusal}`
+  const dir = here.board.dirs[id] ?? (await findTaskDir($, here.folder, id))
+  const hasDir = await $.fs.exists(dir).catch(() => false)
+  const now = new Date()
+  let to = archivePathOf(dir, id, now)
+  for (let n = 2; hasDir && (await $.fs.exists(to).catch(() => false)); n++) to = `${archivePathOf(dir, id, now)}-${n}`
+  const brief = (await readText($, join(dir, 'brief.md'))) ?? ''
+  const row = archiveRowOf(id, stampOf(now), brief, outcomeOf(brief, (await readText($, join(dir, 'progress.md'))) ?? '', task?.waiting ?? ''), hasDir ? to : '-')
+  const repos = here.board.repoLists?.[id] ?? (here.board.repos[id] === undefined ? [] : [here.board.repos[id] as string])
+  const warnings: string[] = []
+  for (const repo of repos) {
+    const state = await readGit($, repo).catch(() => undefined)
+    if (state === undefined) warnings.push(`  ${repo}: git could not read it`)
+    else {
+      if (state.changes) warnings.push(`  ${repo}: has files not committed`)
+      if (state.ahead) warnings.push(`  ${repo}: has commits not on the remote (or a branch never pushed)`)
+    }
+  }
+  const question = [
+    `Archive the finished task ${id}?`,
+    '',
+    ...(live?.id !== undefined ? [`- Its executor session (${sessionNameOf(id)}) is stopped.`] : []),
+    hasDir ? `- Its folder moves to ${to}.` : `- It has no folder (${dir}).`,
+    `- This row is added to ${join(here.folder, ARCHIVE_FILE)}:`,
+    `  ${row}`,
+    '- Its row leaves tasks.md; its counts and the hand-off entry the mod made for its folder are cleared.',
+    '- Never touched: the repo, worktree and branches, refs.md, the snapshots.',
+    ...(warnings.length > 0 ? ['', 'The repo stays as it is:', ...warnings] : []),
+  ].join('\n')
+  if (!(await personSaysYes($, question, 'Archive', 'Archive'))) return `${id}: not archived (your answer)`
+  if (live?.id !== undefined) {
+    const ran = await claude($, ['stop', live.id])
+    if (ran?.exitCode !== 0) return `${id}: not archived: could not stop ${sessionNameOf(id)}: ${firstLineOf(ran?.out ?? '')}`
+  }
+  if (hasDir) {
+    const problem = await moveFolder($, dir, to)
+    if (problem !== undefined) return `${id}: not archived: the folder could not be moved (${problem}); nothing else changed${live?.id !== undefined ? ' (its session was stopped)' : ''}`
+  }
+  const archivePath = join(here.folder, ARCHIVE_FILE)
+  const before = (await readText($, archivePath)) ?? ARCHIVE_HEAD
+  await $.fs.write(archivePath, `${before}${before.endsWith('\n') ? '' : '\n'}${row}\n`)
+  const tasksPath = join(here.folder, 'tasks.md')
+  await $.fs.write(tasksPath, withoutRow((await readText($, tasksPath)) ?? '', id))
+  await forgetTaskHandoffPlace($, dir).catch(() => undefined)
+  await forgetIn($, DELIVERED, id)
+  await forgetIn($, REF_SENT, id)
+  delete here.unsent[id.toLowerCase()]
+  delete here.givenFloor[id.toLowerCase()]
+  if (here.expanded === id) here.expanded = undefined
+  here.board = await readBoard($, here.folder, here.chosen)
+  $.ui.invalidate('ui.render')
+  await $.prompt.fill({ text: `[${id}] archived: ${hasDir ? `folder moved to ${to}` : 'it had no folder'} (by ARCHIVE)` }).catch(() => undefined)
+
+  return `${id}: archived${hasDir ? `, folder in ${to}` : ''}`
 }
 
 /** The folder to trust for a session in `cwd`: the task root where `cwd` is in it (trusting it covers every task folder), else `cwd`. */

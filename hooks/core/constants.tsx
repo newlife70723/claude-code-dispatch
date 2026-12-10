@@ -44,8 +44,6 @@ export const here = {
   /** ≡ RESTORE pressed: the snapshot files listed to choose from (open while isRestoreOpen). */
   restoreList: [] as string[],
   isRestoreOpen: false,
-  /** ≡ FOLDER pressed: the folder box (manager folder, task root, each with ✎) is open. */
-  isFolderOpen: false,
   /** The manager folder comes from DISPATCH_FOLDER for this session: manager ✎ cannot change it. */
   isPinned: false,
   board: { tasks: [], repos: {}, lastCtx: {}, executors: {}, agentIds: {}, sessions: {}, dirs: {} } as Board,
@@ -92,6 +90,10 @@ export const here = {
   chosen: undefined as string | undefined,
   /** The task whose card is open (its chevron pressed); none at the start: every card shows its label and status only. */
   expanded: undefined as string | undefined,
+  /** The tab each card's panel shows (TASK or HAND-OFF), kept while the pane runs; none: TASK. */
+  panelTabs: {} as Record<string, 'task' | 'handoff'>,
+  /** The tab each card's progress panel shows (NOW, NEXT or ASK), kept while the pane runs; none: NOW. */
+  progressTabs: {} as Record<string, 'now' | 'next' | 'ask'>,
   isWatching: false,
   /** The git keys checking git now: `commit-<id>`, `push-<id>`. */
   checking: new Set<string>(),
@@ -119,7 +121,7 @@ export const here = {
   handoffChoice: undefined as 'on' | 'off' | undefined,
   /** The setup key's watch on one repo's hand-off settings, while the popup may be open. */
   setupWatch: undefined as { id: string; repo: string; before: string; until: number } | undefined,
-  /** The hand-off mod's places file as last read (only while hand-off is on), for the open card's HAND-OFF box. */
+  /** The hand-off mod's places file as last read (only while hand-off is on), for the open card's HAND-OFF panel. */
   places: '{}',
   /** The executors already told to hand off at this crossing of their repo's auto fill. */
   autoSaid: new Set<string>(),
@@ -231,8 +233,6 @@ export const LABEL_CELLS = 6
 /** The ink on a colored chip, and the fill under the chosen task's row. */
 export const INK = '#1b1f27'
 
-export const KEY_FILL = '#2b3345'
-
 /** The keys' labels, padded as the dashboard's tabs are. */
 export const USE_THIS = ' USE THIS FOLDER '
 
@@ -242,16 +242,17 @@ export const CHOOSING = ' CHOOSING… '
 
 export const NEW_TASK = ' + NEW TASK '
 
-export const SETUP = ' ≡ FOLDER '
-
 export const HANDOFF_YES = ' YES '
 
 export const HANDOFF_NO = ' NOT NOW '
 
-/** The HAND-OFF box's key in an open card: change the repo's settings, or set them up where there are none. */
-export const HANDOFF_CHANGE = ' ≡ CHANGE '
+/** The key in the open card's HAND-OFF tab: does what 🤝 does ("Hand off <id>" in the prompt). */
+export const HANDOFF_KEY = ' ▶ HAND-OFF '
 
-export const HANDOFF_SET_UP = ' ≡ SET UP '
+/** The open card's keys under its header: snapshot (once 📸 on the row), archive (a done task) and delete (once 🗑 on the row). */
+export const SNAPSHOT_KEY = ' SNAPSHOT '
+export const ARCHIVE_KEY = ' ARCHIVE '
+export const DELETE_KEY = ' DELETE '
 
 /** What NEW TASK puts in the prompt: the person writes the rest and sends it. */
 export const NEW_TASK_TEXT = 'New task: '

@@ -309,7 +309,7 @@ export const isNoRepoBrief = (brief: string): boolean => /^\s*[-*]?\s*Repo(?:\s*
  * with the reason, where any part is missing or something looks like a secret.
  */
 export async function packSnapshot($: EngineInterface, dir: string, options: { id?: string; note?: string; repo?: string; isNoRepo?: boolean } = {}): Promise<{ path?: string; text: string }> {
-  if (here.taskRoot === undefined) return { text: 'No snapshot: choose a task folder root first (≡ FOLDER › tasks ✎, or /dispatch taskroot <folder>); snapshots go to <root>\\_snapshots.' }
+  if (here.taskRoot === undefined) return { text: 'No snapshot: choose a task folder root first (FOLDER › tasks ✎, or /dispatch taskroot <folder>); snapshots go to <root>\\_snapshots.' }
   const folder = dir.replace(/[\\/]+$/, '')
   const id = options.id ?? folderNameOf(folder)
   if (!/^[\w.-]+$/.test(id)) return { text: `No snapshot: "${id}" is no task id.` }
@@ -377,7 +377,7 @@ async function listSnapshots($: EngineInterface): Promise<string[]> {
  * is taken or the repo is gone; where the branch or HEAD moved, unless `isAnyway`.
  */
 export async function restoreSnapshot($: EngineInterface, path: string, isAnyway: boolean): Promise<string> {
-  if (here.folder === undefined || here.taskRoot === undefined) return 'No restore: choose a task folder root first (≡ FOLDER › tasks ✎, or /dispatch taskroot <folder>).'
+  if (here.folder === undefined || here.taskRoot === undefined) return 'No restore: choose a task folder root first (FOLDER › tasks ✎, or /dispatch taskroot <folder>).'
   const text = await readText($, path)
   const one = text === undefined ? undefined : snapshotOf(text)
   if (one === undefined) return `No restore: ${path} is ${text === undefined ? 'not there' : 'no dispatch snapshot'}.`
@@ -426,7 +426,7 @@ export async function restoreSnapshot($: EngineInterface, path: string, isAnyway
 export async function openRestoreList($: EngineInterface): Promise<void> {
   here.restoreList = await listSnapshots($)
   here.isRestoreOpen = true
-  here.note = here.taskRoot === undefined ? 'Choose where task folders go first (≡ FOLDER › tasks ✎): snapshots are kept under it.' : here.restoreList.length === 0 ? `No snapshots in ${join(here.taskRoot, SNAPSHOTS)} yet.` : ''
+  here.note = here.taskRoot === undefined ? 'Choose where task folders go first (FOLDER › tasks ✎): snapshots are kept under it.' : here.restoreList.length === 0 ? `No snapshots in ${join(here.taskRoot, SNAPSHOTS)} yet.` : ''
   $.ui.invalidate('ui.render')
 }
 

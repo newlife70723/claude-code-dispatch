@@ -3,7 +3,7 @@ import type { EngineInterface, RenderInput } from 'claude-code'
 import type { Look, Note } from '../core/types'
 import { commitText, handoffText, isDone, isGitReady, lookOf, needsPerson, pushText, rankOf, readBoard, taskPrefix } from '../core/board'
 import { AMBER, GREEN, HANDOFF_GLYPH, MUTED, PIN_GLYPH, RETRY_MS, WIDTH, here } from '../core/constants'
-import { deleteRefusalOf, deleteTask } from '../core/delete'
+import { archiveRefusalOf, archiveTask, deleteRefusalOf, deleteTask } from '../core/delete'
 import { centredOf, keyRowsOf, shortPathOf } from '../core/draw'
 import { readGit } from '../core/git'
 import { changeHandoffSettings, chooseHandoff, handoffPlaceOf, isHandoffOn, isHandoffSetFor, pressHandoff, settingsPartsOf } from '../core/handoff'
@@ -15,7 +15,7 @@ import { errorTextOf } from '../core/refs'
 import { sessionStateOf } from '../core/reports'
 import { chooseSnapshot, folderNameOf, openRestoreList, snapshotText } from '../core/snapshots'
 import { cellsOf, fit, fitCells } from '../core/util'
-import { CALM, CHOOSE, CHOOSING, COMMIT_GLYPH, FRAME_CELLS, HANDOFF_CHANGE, HANDOFF_NO, HANDOFF_SET_UP, HANDOFF_YES, INK, KEY_FILL, LABEL_CELLS, NEW_TASK, NEW_TASK_TEXT, NOTE_COMMAND, PREFIX, PUSH_GLYPH, RESTORE_KEY, SETUP, TRACK, USE_THIS } from '../core/constants'
+import { CALM, CHOOSE, CHOOSING, COMMIT_GLYPH, FRAME_CELLS, HANDOFF_KEY, HANDOFF_NO, HANDOFF_YES, INK, NEW_TASK, NEW_TASK_TEXT, NOTE_COMMAND, PREFIX, PUSH_GLYPH, RESTORE_KEY, TRACK, USE_THIS } from '../core/constants'
 import { changeNote } from './notes'
 
 import { chooseTab } from '../core/tabs'
@@ -23,7 +23,7 @@ import { drawModule, paneModules } from './index'
 
 import type { PixelIcon } from '../core/draw'
 import type { PaneModule } from './index'
-import { PANE_DIM, SNAKE_COLOUR, SNAKE_STEP_MS, TAB_GAP } from '../core/constants'
+import { PANE_DIM, SNAKE_COLOUR, SNAKE_STEP_MS, TAB_GAP, ARCHIVE_KEY, DELETE_KEY, SNAPSHOT_KEY } from '../core/constants'
 import { LIT, badgeTextOf, litOf, pixelCellsOf, pixelLinesOf, snakeAtOf, trimRunsOf } from '../core/draw'
 
 import { RED } from '../core/board'
@@ -33,7 +33,7 @@ import { ASK_CAP, LINE_CAP, NOW_CAP } from '../core/constants'
 import { cappedOf } from '../core/util'
 
 /**
- * The manager's view of the pane: ≡ FOLDER and the task root, NOTES, the
+ * The manager's view of the pane: the FOLDER panel (manager folder, task root), NOTES, the
  * counters and the status strip, NEW TASK and RESTORE, the cards (or the
  * choice of a manager folder, or the work as another session sees it).
  * Drawn by the pane's ui.render hook, inside its try/catch.
@@ -49,34 +49,97 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
     )
     /**
      * A key, as the dashboard draws its HAND-OFF tab: a dim round frame, the
-     * label bold in its tint on a fill of its own. The whole label is the press.
+     * label bold in its tint, no fill (#1079: no key has a background). The whole label is the press.
      */
-    const keyButton = (key: string, name: string, label: string, tint: string, press: () => void, isFilled = true) => (
-      <Box flexDirection="column">
-        <Text dimColor>{`╭${'─'.repeat(label.length)}╮`}</Text>
-        <Box flexDirection="row">
-          <Text dimColor>│</Text>
-          <Button key={key} plain label={name} onPress={press}>
-            <Text color={tint} {...(isFilled ? { backgroundColor: KEY_FILL } : {})} weight="bold">
-              {label}
-            </Text>
-          </Button>
-          <Text dimColor>│</Text>
+    const keyButton = (key: string, name: string, label: string, tint: string, press: () => void) => keyOf([{ key, name, text: label, press }], tint)
+    /** A key's label in `cells` (README, Design): with a prefix (≡ opens, + creates, ▶ runs) left, one cell in; a plain label centred. */
+    const labelIn = (text: string, cells: number): string => {
+      const label = text.trim()
+
+      return /^[≡+▶] /.test(label) ? ` ${label}`.padEnd(cells) : centredOf(label, cells)
+    }
+    /**
+     * The one way a key is drawn (README, Design): a round frame, its label
+     * bold in its tint, no fill. Every key the pane draws has one part (one
+     * action); a part with no press is dim (TRACK), and a key with no press
+     * at all has a dim frame too.
+     */
+    const keyOf = (parts: { key: string; name: string; text: string; press?: () => void }[], tint: string) => {
+      const cells = parts.reduce((sum, one) => sum + one.text.length, 0)
+      const isAllDim = parts.every(one => one.press === undefined)
+      const edge = (text: string) => (isAllDim ? <Text color={TRACK}>{text}</Text> : <Text dimColor>{text}</Text>)
+
+      return (
+        <Box flexDirection="column">
+          {edge(`╭${'─'.repeat(cells)}╮`)}
+          {isAllDim ? (
+            <Text color={TRACK}>{`│${parts.map(one => one.text).join('')}│`}</Text>
+          ) : (
+          <Box flexDirection="row">
+            {edge('│')}
+            {parts.map((one, at) =>
+              one.press === undefined ? (
+                <Text key={`dim-${at}`} color={TRACK}>
+                  {one.text}
+                </Text>
+              ) : (
+                <Button key={one.key} plain label={one.name} onPress={one.press}>
+                  <Text color={tint} weight="bold">
+                    {one.text}
+                  </Text>
+                </Button>
+              ),
+            )}
+            {edge('│')}
+          </Box>
+          )}
+          {edge(`╰${'─'.repeat(cells)}╯`)}
         </Box>
-        <Text dimColor>{`╰${'─'.repeat(label.length)}╯`}</Text>
+      )
+    }
+    /**
+     * The one way a panel is drawn (README, Design), as the FOLDER panel is:
+     * a round frame in CALM, a filled title chip at its top left, then rows.
+     * Given tabs instead of one title, the titles sit side by side: the chosen
+     * one a filled chip, each other one plain (CALM, bold) and pressable.
+     */
+    type PanelTab = { title: string; key: string; name: string; isOn: boolean; press: () => void; tint?: string }
+    const panelOf = (key: string, title: string | PanelTab[], rows: unknown) => (
+      <Box key={key} flexDirection="column" borderStyle="round" borderColor={CALM} paddingX={1}>
+        {typeof title === 'string' ? (
+          chip(title, CALM)
+        ) : (
+          <Box flexDirection="row" columnGap={1}>
+            {title.map(one =>
+              one.isOn ? (
+                <Box key={`${one.key}-on`}>{chip(one.title, one.tint ?? CALM)}</Box>
+              ) : (
+                <Button key={one.key} plain label={one.name} onPress={one.press}>
+                  <Text color={one.tint ?? CALM} weight="bold">{` ${one.title} `}</Text>
+                </Button>
+              ),
+            )}
+          </Box>
+        )}
+        {rows as never}
       </Box>
     )
-    /** A label chip and its text, the text wrapping under itself. */
-    const line = (label: string, text: string, color: string, ink?: string) => (
-      <Box flexDirection="row" marginTop={1}>
-        <Box width={LABEL_CELLS} flexShrink={0}>
-          {label === '' ? <Text> </Text> : chip(label, color)}
-        </Box>
-        <Box flexGrow={1} flexShrink={1} paddingLeft={1}>
-          <Text color={ink} wrap="wrap">
-            {text}
-          </Text>
-        </Box>
+    /**
+     * A panel row: its name (9 cells), the value cut to fit (a path keeps its
+     * end), and ✎ at the right end where it can be changed. `outer`: the cells
+     * the panel itself has.
+     */
+    const panelLine = (name: string, value: string, outer: number, edit?: { key: string; label: string; press: () => void }, ink: string = MUTED, isPath = true) => (
+      <Box key={`${edit?.key ?? `${name}-${value}`}-line`} flexDirection="row" justifyContent="space-between">
+        {/* A path is cut to fit, its end kept; any other value wraps. */}
+        <Text color={ink} wrap={isPath ? 'truncate-end' : 'wrap'}>{`${name.padEnd(9)}${isPath ? shortPathOf(value, Math.max(8, outer - 4 - 9 - 4)) : value}`}</Text>
+        {edit !== undefined && (
+          <Button key={edit.key} plain label={edit.label} onPress={edit.press}>
+            <Text color={CALM} weight="bold">
+              {' ✎ '}
+            </Text>
+          </Button>
+        )}
       </Box>
     )
 
@@ -110,19 +173,16 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
        * unknown: kept on every card so the cards stay one size. Live: grey. Kept
        * from its last report (no live executor, or one that reported and waits): dim.
        */
-      /** The snapshot key after 🤝, before ✓ and ↑ (' 📸 ', two cells for the emoji): on every card of a session-mode manager. */
+      /** SNAPSHOT in the open card (it was 📸 on the row): in a session-mode manager. */
       const isSnapshotKey = here.isManager && here.mode === 'session'
-      const snapshotCells = isSnapshotKey ? 4 : 0
-      // With the snapshot key the fill gives up its spare leading cell (' ctx 45%'), so the name keeps its room.
-      const ctxCells = isSnapshotKey ? 8 : 9
+      const ctxCells = 9
       /** The hand-off key after the chevron, before ✓ and ↑ (' 🤝 ', the emoji two cells wide): on every card while hand-off is on, none while off. */
       const handoffCells = isHandoffOn() ? 4 : 0
       /** The task's edge colour as a small square in front of its name ('■ '): the colour its parts get in the conversation. */
       const swatchCells = 2
-      /** 🗑 at the row's far right, a gap before it (' ' + ' 🗑 ', the emoji two cells): on every card in the manager. */
+      /** ARCHIVE and DELETE in the open card (delete was 🗑 on the row): in the manager. The row keeps only 🤝, ✓ and ↑. */
       const isDeleteKey = here.isManager
-      const deleteCells = isDeleteKey ? 5 : 0
-      const idCells = Math.max(8, innerCells - lightCells - swatchCells - ctxCells - chevronCells - 2 * keyCells - handoffCells - snapshotCells - deleteCells)
+      const idCells = Math.max(8, innerCells - lightCells - swatchCells - ctxCells - chevronCells - 2 * keyCells - handoffCells)
       const ctxText = (id: string) => {
         // Reports written and not given to the manager yet: said in place of the fill, in amber, until they are.
         const unsent = here.unsent[id.toLowerCase()] ?? 0
@@ -318,79 +378,90 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
                       </Text>
                     </Button>
                     {handoffKey()}
-                    {/* 📸: "Snapshot <id>" in the prompt; the manager has the executor hand off, then packs the task. */}
-                    {isSnapshotKey && (
-                      <Button key={`snapshot-${one.id}`} plain label={snapshotText(one.id)} onPress={() => void $.prompt.fill({ text: snapshotText(one.id) }).catch(() => undefined)}>
-                        <Text>{' 📸 '}</Text>
-                      </Button>
-                    )}
                     {gitKey('commit')}
                     {gitKey('push')}
-                    {/* 🗑: deletes the task after a question; where delete would be refused, blank cells of its size, no press. */}
-                    {isDeleteKey && <Text>{' '}</Text>}
-                    {isDeleteKey &&
-                      (deleteRefusalOf(one.id, here.sessionsLive[one.id]) === undefined ? (
-                        <Button key={`delete-${one.id}`} plain label={`Delete ${one.id}`} onPress={() => void deleteTask($, one.id).then(said => $.ui.toast(said)).catch(() => undefined)}>
-                          <Text color={MUTED}>{' 🗑 '}</Text>
-                        </Button>
-                      ) : (
-                        <Box width={4} flexShrink={0} />
-                      ))}
                   </Box>
                   {/*
-                    The HAND-OFF box, first in the open card, while hand-off is on and the
-                    task names a repo: the repo's settings and ≡ CHANGE, or "not set up
-                    yet" and ≡ SET UP. Either key opens the hand-off mod's setup for the repo.
+                    The card's panel, first in the open card (README, Design: a panel). While
+                    hand-off is on and the task names a repo, its title holds two tabs, TASK and
+                    HAND-OFF: the chosen one filled, the other plain and pressable; the choice is
+                    kept per card while the pane runs (here.panelTabs). TASK: where the task
+                    works, when it was updated, its executor's agent id (whole, to resume it by)
+                    and its session (the id to attach to, and whether it runs now); no ✎; then
+                    its actions SNAPSHOT ("Snapshot <id>" in the prompt), ARCHIVE (a done
+                    task, after a question) and DELETE (after a question). HAND-OFF: the repo's
+                    hand-off settings, each row with ✎ (the setup), or one row "settings  not set
+                    up yet" with its ✎; then its action ▶ HAND-OFF (what 🤝 does). A tab's
+                    actions sit at its bottom-right (README, Design): keys of one width (the widest
+                    label, one cell in front: 3 × 13 + 2 gaps = 41, a default panel's inside),
+                    tinted by kind (DELETE red, ARCHIVE green, the rest CALM), dim with no press
+                    where the action would be refused now; rows right-aligned, whole keys wrap.
                   */}
-                  {isOpen && isHandoffOn() && handoffPlaceOf(one.id).folder !== undefined && (() => {
-                    const place = handoffPlaceOf(one.id)
-                    const target = place.folder ?? ''
+                  {isOpen && (() => {
+                    const inner = width - 4
+                    const place = isHandoffOn() ? handoffPlaceOf(one.id) : undefined
+                    const hasHandoff = place?.folder !== undefined
+                    const tab = hasHandoff && here.panelTabs[one.id] === 'handoff' ? 'handoff' : 'task'
+                    const choose = (next: 'task' | 'handoff') => (): void => {
+                      here.panelTabs[one.id] = next
+                      $.ui.invalidate('ui.render')
+                    }
+                    const taskRows = [
+                      ...(one.where !== '' && one.where !== '-' ? [['where', one.where]] : []),
+                      ...(one.updated !== '' ? [['updated', one.updated]] : []),
+                      ...(here.board.executors[one.id] !== undefined ? [['agent', here.board.executors[one.id] ?? '']] : []),
+                      ...(here.board.sessions[one.id] !== undefined ? [['session', `${(here.board.sessions[one.id] ?? '').slice(0, 8)} · ${sessionStateOf(here.sessionsLive[one.id])}`]] : []),
+                    ].map(([name, value]) => panelLine(name ?? '', value ?? '', inner, undefined, MUTED, name === 'where'))
+                    // A tab's actions: one width (the widest label of the panel's keys and one cell in front), right-aligned rows, whole keys wrap.
+                    const room = inner - 4
+                    const cells = Math.max(...[SNAPSHOT_KEY, ARCHIVE_KEY, DELETE_KEY, HANDOFF_KEY].map(text => text.trim().length)) + 1
+                    const actionKey = (key: string, name: string, text: string, tint: string, press: (() => void) | undefined) => ({
+                      label: ' '.repeat(cells),
+                      // A plain label is centred in its key; a label with a prefix (≡ + ▶) sits left, one cell in, its sign in front (README, Design).
+                      draw: () => keyOf([{ key, name, text: labelIn(text, cells), ...(press === undefined ? {} : { press }) }], tint),
+                    })
+                    const actionsOf = (name: string, keys: ReturnType<typeof actionKey>[]) =>
+                      keyRowsOf(keys, room).map((row, at) => (
+                        <Box key={`${name}-${one.id}-${at}`} flexDirection="row" justifyContent="flex-end" columnGap={1}>
+                          {row.map(key => key.draw())}
+                        </Box>
+                      ))
+                    const taskKeys = [
+                      ...(isSnapshotKey ? [actionKey(`snapshot-${one.id}`, snapshotText(one.id), SNAPSHOT_KEY, CALM, () => void $.prompt.fill({ text: snapshotText(one.id) }).catch(() => undefined))] : []),
+                      ...(isDeleteKey
+                        ? [
+                            actionKey(`archive-${one.id}`, `Archive ${one.id}`, ARCHIVE_KEY, GREEN, archiveRefusalOf(one.id, one.status, here.sessionsLive[one.id]) === undefined ? () => void archiveTask($, one.id).then(said => $.ui.toast(said)).catch(() => undefined) : undefined),
+                            actionKey(`delete-${one.id}`, `Delete ${one.id}`, DELETE_KEY, RED, deleteRefusalOf(one.id, here.sessionsLive[one.id]) === undefined ? () => void deleteTask($, one.id).then(said => $.ui.toast(said)).catch(() => undefined) : undefined),
+                          ]
+                        : []),
+                    ]
+                    if (taskRows.length === 0 && taskKeys.length === 0 && !hasHandoff) return null
+                    const target = place?.folder ?? ''
                     // A task folder's entry made by the mod at the start counts as not set up yet: the person sets each task's own.
-                    const parts = isHandoffSetFor(here.places, place) ? settingsPartsOf(here.places, target) : undefined
+                    const parts = place !== undefined && isHandoffSetFor(here.places, place) ? settingsPartsOf(here.places, target) : undefined
+                    const edit = (row: string) => ({ key: row === 'notes' ? `handoff-setup-${one.id}` : `handoff-setup-${one.id}-${row}`, label: `${parts === undefined ? 'Set up' : 'Change'} hand-off settings for ${target}`, press: () => void changeHandoffSettings($, one.id, target).catch(() => undefined) })
+                    // The HAND-OFF tab's action: ▶ HAND-OFF does what 🤝 does (dim, no press, where 🤝 is blank: no executor).
+                    const hasExecutor = here.board.executors[one.id] !== undefined || here.board.sessions[one.id] !== undefined || here.ctx[one.id] !== undefined || here.live.has(one.id)
+                    const playKeys = [actionKey(`handoff-key-${one.id}`, handoffText(one.id), HANDOFF_KEY, CALM, hasExecutor ? () => void pressHandoff($, one.id).catch(() => undefined) : undefined)]
+                    const settingsRows =
+                      parts === undefined
+                        ? [panelLine('settings', 'not set up yet', inner, edit('notes'), AMBER)]
+                        : [
+                            panelLine('notes', parts.folder, inner, edit('notes')),
+                            panelLine('steps', parts.steps, inner, edit('steps')),
+                            panelLine('commits', parts.commits, inner, edit('commits')),
+                            panelLine('auto', parts.auto === undefined ? 'off' : `${parts.auto}%`, inner, edit('auto')),
+                          ]
+                    const handoffRows = [...settingsRows, ...actionsOf('handoff-play', playKeys)]
+                    const titles = hasHandoff
+                      ? [
+                          { title: 'TASK', key: `panel-tab-task-${one.id}`, name: `Show the task of ${one.id}`, isOn: tab === 'task', press: choose('task') },
+                          { title: 'HAND-OFF', key: `panel-tab-handoff-${one.id}`, name: `Show the hand-off settings of ${one.id}`, isOn: tab === 'handoff', press: choose('handoff') },
+                        ]
+                      : 'TASK'
 
-                    return (
-                      <Box key={`handoff-box-${one.id}`} borderStyle="round" borderColor={CALM} flexDirection="column" paddingX={1} marginTop={1}>
-                        {chip('HAND-OFF', CALM)}
-                        {parts === undefined ? (
-                          <Text color={AMBER}>not set up yet</Text>
-                        ) : (
-                          <Box flexDirection="column">
-                            <Text color={MUTED} wrap="truncate-middle">
-                              {`notes ${parts.folder}`}
-                            </Text>
-                            <Text color={MUTED} wrap="wrap">
-                              {`${parts.steps} · ${parts.commits} · ${parts.auto === undefined ? 'auto off' : `auto ${parts.auto}%`}`}
-                            </Text>
-                          </Box>
-                        )}
-                        {keyButton(
-                          `handoff-setup-${one.id}`,
-                          `${parts === undefined ? 'Set up' : 'Change'} hand-off settings for ${target}`,
-                          parts === undefined ? HANDOFF_SET_UP : HANDOFF_CHANGE,
-                          parts === undefined ? AMBER : CALM,
-                          () => void changeHandoffSettings($, one.id, target).catch(() => undefined),
-                        )}
-                      </Box>
-                    )
+                    return panelOf(`task-panel-${one.id}`, titles, tab === 'handoff' ? handoffRows : [...taskRows, ...actionsOf('card-keys', taskKeys)])
                   })()}
-                  {isOpen && one.where !== '' && one.where !== '-' && (
-                    <Text color={MUTED} wrap="truncate-middle">
-                      {one.where}
-                    </Text>
-                  )}
-                  {isOpen && one.updated !== '' && <Text color={MUTED}>{`updated ${one.updated}`}</Text>}
-                  {/* The executor's agent id, whole (to resume it by), as the brief records it. */}
-                  {isOpen && here.board.executors[one.id] !== undefined && (
-                    <Text color={MUTED} wrap="wrap">
-                      {`agent ${here.board.executors[one.id] ?? ''}`}
-                    </Text>
-                  )}
-                  {/* The executor session (session mode): the id to attach to, and whether it runs now. */}
-                  {isOpen && here.board.sessions[one.id] !== undefined && (
-                    <Text color={MUTED} wrap="wrap">
-                      {`session ${(here.board.sessions[one.id] ?? '').slice(0, 8)} · ${sessionStateOf(here.sessionsLive[one.id])}`}
-                    </Text>
-                  )}
                   {/* Reports not given to the manager yet: how many, why the last try failed, and that it is tried again. */}
                   {isOpen && (here.unsent[one.id.toLowerCase()] ?? 0) > 0 && (
                     <Text color={AMBER} wrap="wrap">
@@ -403,14 +474,44 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
                     </Box>
                   )}
                   {/*
-                    NOW, NEXT and ASK, capped: a progress.md can hold tens of thousands of
+                    NOW, NEXT and ASK in a panel of their own under the keys (README, Design:
+                    panel tabs): NOW by default, the choice kept per card (here.progressTabs);
+                    the ASK tab carries the number of open questions, amber, so none hides
+                    behind a tab. Capped: a progress.md can hold tens of thousands of
                     characters, and a drawing past the engine's bounds (100,000 characters)
-                    blanks the whole pane. NOW shows its first lines, ASK its first questions.
+                    blanks the whole pane. NOW shows its first lines, NEXT and ASK their first items.
                   */}
-                  {isOpen && detail !== undefined && detail.now !== '' && line('NOW', cappedOf(detail.now, NOW_CAP), CALM)}
-                  {isOpen && detail !== undefined && detail.next[0] !== undefined && line('NEXT', cappedOf(detail.next[0], LINE_CAP), TRACK, MUTED)}
-                  {isOpen && detail?.questions.slice(0, ASK_CAP).map((question, at) => <Box key={`ask-${one.id}-${at}`}>{line(at === 0 ? 'ASK' : '', `${at + 1}. ${cappedOf(question, LINE_CAP)}`, AMBER, AMBER)}</Box>)}
-                  {isOpen && detail !== undefined && detail.questions.length > ASK_CAP && <Text color={MUTED}>{`… ${detail.questions.length - ASK_CAP} more questions in progress.md`}</Text>}
+                  {isOpen && detail !== undefined && (() => {
+                    const asks = detail.questions.length
+                    const tab = here.progressTabs[one.id] ?? 'now'
+                    const choose = (next: 'now' | 'next' | 'ask') => (): void => {
+                      here.progressTabs[one.id] = next
+                      $.ui.invalidate('ui.render')
+                    }
+                    const tabs = [
+                      { title: 'NOW', key: `progress-tab-now-${one.id}`, name: `Show what ${one.id} is doing now`, isOn: tab === 'now', press: choose('now') },
+                      { title: 'NEXT', key: `progress-tab-next-${one.id}`, name: `Show what ${one.id} does next`, isOn: tab === 'next', press: choose('next') },
+                      { title: asks > 0 ? `ASK ${asks}` : 'ASK', key: `progress-tab-ask-${one.id}`, name: `Show the questions of ${one.id} (${asks})`, isOn: tab === 'ask', press: choose('ask'), ...(asks > 0 ? { tint: AMBER } : {}) },
+                    ]
+                    const empty = (what: string) => [<Text key={`progress-empty-${one.id}`} color={MUTED}>{what}</Text>]
+                    const rows =
+                      tab === 'now'
+                        ? detail.now === ''
+                          ? empty('Nothing under Now.')
+                          : [<Text key={`progress-now-${one.id}`} wrap="wrap">{cappedOf(detail.now, NOW_CAP)}</Text>]
+                        : tab === 'next'
+                          ? detail.next.length === 0
+                            ? empty('Nothing under Next.')
+                            : detail.next.slice(0, ASK_CAP).map((item, at) => <Text key={`next-${one.id}-${at}`} color={MUTED} wrap="wrap">{`${at + 1}. ${cappedOf(item, LINE_CAP)}`}</Text>)
+                          : asks === 0
+                            ? empty('No open questions.')
+                            : [
+                                ...detail.questions.slice(0, ASK_CAP).map((question, at) => <Text key={`ask-${one.id}-${at}`} color={AMBER} wrap="wrap">{`${at + 1}. ${cappedOf(question, LINE_CAP)}`}</Text>),
+                                ...(asks > ASK_CAP ? [<Text key={`ask-more-${one.id}`} color={MUTED}>{`… ${asks - ASK_CAP} more questions in progress.md`}</Text>] : []),
+                              ]
+
+                    return panelOf(`progress-panel-${one.id}`, tabs, rows)
+                  })()}
                 </Box>
               )
               } catch (error) {
@@ -566,28 +667,14 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
       fillNewTask()
     }
     const tasksRoot = (): void => browseTaskRoot($)
-    /** ≡ FOLDER: opens or closes the folder box. */
-    const toggleFolders = (): void => {
-      here.isFolderOpen = !here.isFolderOpen
-      $.ui.invalidate('ui.render')
-    }
     /** manager ✎: the choice of the manager folder, unless DISPATCH_FOLDER sets it for this session. */
     const editManager = (): void => {
       if (here.isPinned) here.note = `The manager folder is set by DISPATCH_FOLDER (${here.folder ?? ''}). To use another, start Claude with another DISPATCH_FOLDER, or without it.`
       else here.isChoosing = true
       $.ui.invalidate('ui.render')
     }
-    /** One line of the folder box: its name, the path shortened to fit, its ✎ key. */
-    const folderLine = (name: string, path: string, key: string, label: string, press: () => void) => (
-      <Box key={`${key}-line`} flexDirection="row" justifyContent="space-between">
-        <Text color={MUTED} wrap="truncate-end">{`${name.padEnd(9)}${shortPathOf(path, Math.max(8, room - FRAME_CELLS - 4 - 9 - 4))}`}</Text>
-        <Button key={key} plain label={label} onPress={press}>
-          <Text color={CALM} weight="bold">
-            {' ✎ '}
-          </Text>
-        </Button>
-      </Box>
-    )
+    /** One line of the FOLDER panel: its name, the path shortened to fit, its ✎ key. */
+    const folderLine = (name: string, path: string, key: string, label: string, press: () => void, ink: string = MUTED) => panelLine(name, path, room - FRAME_CELLS, { key, label, press }, ink)
 
     // Hand-off found and not asked yet: one card above the keys asks whether to use it here.
     const isAsking = here.hasHandoff && here.handoffChoice === undefined
@@ -612,18 +699,8 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
       </Box>
     )
 
-    // The keys: one width for all three (the longest label and a cell each side), labels centred, no fill.
-    const keyCellsAll = Math.max(...[SETUP, NEW_TASK, RESTORE_KEY].map(one => one.trim().length)) + 2
-    // Where new task folders go, beside ≡ FOLDER (session mode, the folder box closed): one muted line, its end kept.
-    const rootCells = Math.max(8, room - FRAME_CELLS - keyCellsAll - 3)
-    const rootLine = here.mode === 'session' && !here.isFolderOpen && (
-      <Box flexDirection="column" flexShrink={1}>
-        <Text> </Text>
-        <Text color={here.taskRoot === undefined ? AMBER : MUTED} wrap="truncate-start">
-          {here.taskRoot === undefined ? 'tasks: not chosen yet (≡ FOLDER, tasks ✎)' : shortPathOf(here.taskRoot, rootCells)}
-        </Text>
-      </Box>
-    )
+    // NEW TASK and RESTORE: one width (the longer label and one cell in front), labels left-aligned as every key's (README, Design), no fill.
+    const keyCellsAll = Math.max(...[NEW_TASK, RESTORE_KEY].map(one => one.trim().length)) + 1
     /**
      * NEW TASK and RESTORE, under the status strip and above the cards, whole,
      * in as many rows as the pane's width needs; then the snapshot list RESTORE opened.
@@ -671,7 +748,7 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
         </Box>
       )
     }
-    // NOTES in a dim rounded box of its own, under ≡ FOLDER: the header (count, ▼ / ▲) and ＋, which puts "/dispatch note " in the prompt.
+    // NOTES in a dim rounded box of its own, under the FOLDER panel: the header (count, ▼ / ▲) and ＋, which puts "/dispatch note " in the prompt.
     const notesSection = here.isManager && (
       <Box key="notes" flexDirection="column" borderStyle="round" borderColor={TRACK} paddingX={1} marginTop={1}>
         <Box flexDirection="row">
@@ -718,9 +795,9 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
             ]
 
             return keys.map(one => {
-              const label = centredOf(one.text.trim(), keyCellsAll)
+              const label = labelIn(one.text, keyCellsAll)
 
-              return { label, draw: () => keyButton(one.key, one.name, label, one.tint, one.press, false) }
+              return { label, draw: () => keyButton(one.key, one.name, label, one.tint, one.press) }
             })
           })(),
           room - FRAME_CELLS,
@@ -745,7 +822,7 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
       </Box>
     )
 
-    // Top to bottom, inside the pane's own rounded frame (a card floating in the dock, as tall as what it holds): ≡ FOLDER (the task root beside it, or its box), a note, the counters and the status strip, NEW TASK and RESTORE, the cards.
+    // Top to bottom, inside the pane's own rounded frame (a card floating in the dock, as tall as what it holds): the FOLDER panel (manager folder and task root, each with ✎), a note, the counters and the status strip, NEW TASK and RESTORE, the cards.
     /**
      * The tab row at the top of the frame: one round key per module, the
      * chosen one bright, then the chosen tab's name. A module other than the
@@ -839,19 +916,11 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
       <Box key="pane-frame" flexDirection="column" borderStyle="round" borderColor={TRACK} paddingX={1}>
         {tabRow}
         {askHandoff}
-        <Box key="folder-row" flexDirection="row" columnGap={1}>
-          {keyButton('setup', 'Folders', centredOf(SETUP.trim(), keyCellsAll), CALM, toggleFolders, false)}
-          {rootLine}
-        </Box>
-        {/* ≡ FOLDER pressed: the manager folder and (session mode) the task root, each with its own ✎; long paths keep their end. */}
-        {here.isFolderOpen && (
-          <Box key="folder-box" flexDirection="column" borderStyle="round" borderColor={CALM} paddingX={1}>
-            {chip('FOLDER', CALM)}
-            {folderLine('manager', here.folder ?? '', 'folder-manager-edit', 'Change the manager folder', editManager)}
-            {here.mode === 'session' &&
-              folderLine('tasks', here.isPicking ? 'choosing…' : (here.taskRoot ?? 'not chosen yet'), 'folder-tasks-edit', 'Change where task folders go', tasksRoot)}
-          </Box>
-        )}
+        {/* The FOLDER panel, always shown: the manager folder and (session mode) the task root, each with its own ✎; long paths keep their end. */}
+        {panelOf('folder-box', 'FOLDER', [
+          folderLine('manager', here.folder ?? '', 'folder-manager-edit', 'Change the manager folder', editManager),
+          here.mode === 'session' && folderLine('tasks', here.isPicking ? 'choosing…' : (here.taskRoot ?? 'not chosen yet'), 'folder-tasks-edit', 'Change where task folders go', tasksRoot, here.taskRoot === undefined && !here.isPicking ? AMBER : MUTED),
+        ])}
         {here.mode === 'session' && here.note !== '' && (
           <Box paddingLeft={1}>
             <Text color={AMBER} wrap="wrap">

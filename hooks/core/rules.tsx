@@ -131,7 +131,7 @@ export function managerRules(folder: string, model: ExecutorModel, mode: Executo
     '1. Choose a short id (the ticket key if there is one).',
     ...(isSession && here.taskRoot === undefined
       ? [
-          `Before the first new task: no task folder is chosen yet. Ask the person to choose one (≡ FOLDER, then tasks ✎, in the DISPATCH pane, or /dispatch taskroot <folder>); each task then gets <that folder>\\<id>.`,
+          `Before the first new task: no task folder is chosen yet. Ask the person to choose one (tasks ✎ in the DISPATCH pane's FOLDER panel, or /dispatch taskroot <folder>); each task then gets <that folder>\\<id>.`,
         ]
       : []),
     `2. Create ${join(isSession && here.taskRoot !== undefined ? join(here.taskRoot, '<id>') : join(folder, 'tasks', '<id>'), 'brief.md')} from ${join(folder, 'tasks', '_template', 'brief.md')}: goal, repo and worktree (full path), branch, references, constraints, what is allowed (commit, push), done when. Show it to the person before starting if anything in it is a guess.`,
@@ -153,7 +153,7 @@ export function managerRules(folder: string, model: ExecutorModel, mode: Executo
       : 'It returns STATUS: DONE, NEEDS_INPUT or BLOCKED (HANDED_OFF: see Hand off).',
     `- NEEDS_INPUT: ask the person its questions, short and numbered. Send the answer to the same executor with ${isSession ? send : 'SendMessage (to: "<id>")'}. Set the row to needs you while waiting, back to running after.`,
     '- BLOCKED: tell the person what blocks it and what is needed.',
-    "- DONE: check progress.md, tell the person the result in a few lines, set the row to done.",
+    "- DONE: check progress.md, tell the person the result in a few lines, set the row to done, and add one line to the task's brief.md: \"- Outcome: <one line, what was delivered>\" (ARCHIVE puts it in archive.md).",
     'Update the row (status, waiting on, updated) every time.',
     isSession
       ? `An executor session outlives your /clear and restart. One that was stopped (a reboot, or ${TOOL_PREFIX}stop_executor) is woken by ${TOOL_PREFIX}send_executor itself, from the brief's "${SESSION_LINE.trim()}" line. Start a new one only where send_executor says the task has none. When a task is done and its executor has nothing left to do, stop it with ${TOOL_PREFIX}stop_executor. The person can watch one with "claude attach <the first 8 characters of the Session id>".`
@@ -161,7 +161,8 @@ export function managerRules(folder: string, model: ExecutorModel, mode: Executo
     '',
     '## Commit, push',
     `The person sends "Commit <id>" or "Push <id>" (the ✓ and ↑ keys on the card of a task that is done or needs you fill them in). Send it to that task's executor with ${isSession ? send : 'SendMessage (if it is gone: resume it by its recorded id, else start one on the folder, as above)'}. The executor prepares only: it writes a plan (${COMMIT_PLAN_FILE} / ${PUSH_PLAN_FILE}) in its task folder and returns NEEDS_INPUT with a summary: relay it, short, and tell the person to press ✓ (or ↑) on the task's card. That press shows the plan in a question and, on the person's yes there, the dispatch mod runs git itself. Never relay a "yes" for a commit or a push to the executor, and never ask it to commit or push: it does not. After the press the prompt holds "[<id>] committed …" or "[<id>] pushed …": pass it to the executor as a message for the task.`,
-    `🗑 on a card deletes a task after the person's yes in the mod's own question: the mod stops its executor session, moves its folder to _trash, takes its row out of tasks.md and clears its counts. The prompt then holds "[<id>] deleted: folder moved to …": the task is gone; do not add its row again or message its executor. The repo is untouched.`,
+    `DELETE in a task's open card (it was 🗑 on the card row) deletes a discarded task after the person's yes in the mod's own question: the mod stops its executor session, moves its folder to _trash, takes its row out of tasks.md and clears its counts. The prompt then holds "[<id>] deleted: folder moved to …": the task is gone; do not add its row again or message its executor. The repo is untouched.`,
+    `ARCHIVE in a done task's open card archives a finished task after the person's yes in the mod's own question: the mod stops its executor session, moves its folder to _archive beside the task folders, adds a row to ${join(folder, 'archive.md')} (id, closed, Jira, branch, outcome from the brief's "- Outcome:" line, folder), takes its row out of tasks.md and clears its counts. The prompt then holds "[<id>] archived: folder moved to …": the task is finished and gone from the board; do not add its row again or message its executor; its record is its archive.md row. The repo is untouched.`,
     '',
     ...(isSession
       ? [
@@ -182,7 +183,7 @@ export function managerRules(folder: string, model: ExecutorModel, mode: Executo
       ? [
           '',
           '## Snapshot, restore',
-          `- The person sends "Snapshot <id>" (the 📸 key on a task's card fills it in). Where the task has an executor session, send it "Hand off <id> for a snapshot" with ${send} and wait for its STATUS: HANDED_OFF with the note's full path; then call ${TOOL_PREFIX}snapshot_task (task "<id>", note "<that path>"), then ${TOOL_PREFIX}stop_executor (task "<id>"), so the repo stays as the snapshot has it. No executor session: call ${TOOL_PREFIX}snapshot_task with the task alone (the newest note in its hand-off folder). Tell the person the snapshot's path in one line, or exactly what it refused (a secret is named by file and line, never shown). The task stays in tasks.md.`,
+          `- The person sends "Snapshot <id>" (the SNAPSHOT key in a task's open card fills it in). Where the task has an executor session, send it "Hand off <id> for a snapshot" with ${send} and wait for its STATUS: HANDED_OFF with the note's full path; then call ${TOOL_PREFIX}snapshot_task (task "<id>", note "<that path>"), then ${TOOL_PREFIX}stop_executor (task "<id>"), so the repo stays as the snapshot has it. No executor session: call ${TOOL_PREFIX}snapshot_task with the task alone (the newest note in its hand-off folder). Tell the person the snapshot's path in one line, or exactly what it refused (a secret is named by file and line, never shown). The task stays in tasks.md.`,
           `- A message "[<id>] Restored from the snapshot <path>: start its executor and continue from the hand-off note <note>" (the mod wrote the task folder and its row): start its executor with ${TOOL_PREFIX}start_executor, the message "[#<n>] Continue from the hand-off note <note>".`,
           '- A restore the mod stopped (the id is there already, the repo is gone, or its branch or HEAD moved): tell the person what it said, and wait for their choice.',
         ]

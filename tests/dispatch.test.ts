@@ -216,20 +216,35 @@ test('the pane lists the tasks as closed cards, and the chevron of a card opens 
   expect(await pane.find({ type: 'Text', text: /^ NOW $/ })).toBeUndefined()
   expect(await pane.find({ type: 'Text', text: 'E:\\wt\\CA-be' })).toBeUndefined()
   expect(await pane.find({ type: 'Text', text: /see more/ })).toBeUndefined()
-  // The chevron opens the card: where, updated, Now, Next and the questions.
+  // The chevron opens the card: where and updated in its TASK panel; NOW, NEXT and ASK as the tabs of a second panel, NOW shown, ASK with its count, amber.
   await pane.press({ key: 'task-CA-graphmail' })
   for (let turn = 0; turn < 50; turn++) await Promise.resolve()
   await pane.unmount()
-  const open = await $.ui.mount(PANE)
+  let open = await $.ui.mount(PANE)
   expect(await open.find({ type: 'Text', text: /^ ▴ $/ })).toBeDefined()
   expect((await open.findAll({ type: 'Text', text: /^ ▾ $/ })).length).toBe(2)
-  expect(await open.find({ type: 'Text', text: 'E:\\wt\\CA-be' })).toBeDefined()
-  expect(await open.find({ type: 'Text', text: 'updated 2026-12-04' })).toBeDefined()
-  expect(await open.find({ type: 'Text', text: /^ NOW $/ })).toBeDefined()
+  expect(await open.find({ type: 'Text', text: 'where    E:\\wt\\CA-be' })).toBeDefined()
+  expect(await open.find({ type: 'Text', text: 'updated  2026-12-04' })).toBeDefined()
+  expect((await open.find({ type: 'Text', text: ' NOW ' }))?.props?.backgroundColor).toBeDefined()
+  expect((await open.find({ type: 'Text', text: ' NEXT ' }))?.props?.backgroundColor).toBeUndefined()
+  expect((await open.find({ type: 'Text', text: ' ASK 1 ' }))?.props?.color).toBe('#e0af4f')
   expect(await open.find({ type: 'Text', text: 'Waiting for the time to rotate.' })).toBeDefined()
-  expect(await open.find({ type: 'Text', text: 'Rotate the ClientSecret' })).toBeDefined()
-  expect(await open.find({ type: 'Text', text: /^ ASK $/ })).toBeDefined()
+  expect(await open.find({ type: 'Text', text: '1. Rotate now or on Friday?' })).toBeUndefined()
+  // NEXT and ASK show their items; the tab is kept for the card.
+  const tabTo = async (key: string) => {
+    await open.press({ key })
+    for (let turn = 0; turn < 50; turn++) await Promise.resolve()
+    await open.unmount()
+    open = await $.ui.mount(PANE)
+  }
+  await tabTo('progress-tab-next-CA-graphmail')
+  expect(await open.find({ type: 'Text', text: '1. Rotate the ClientSecret' })).toBeDefined()
+  expect(await open.find({ type: 'Text', text: 'Waiting for the time to rotate.' })).toBeUndefined()
+  await tabTo('progress-tab-ask-CA-graphmail')
   expect(await open.find({ type: 'Text', text: '1. Rotate now or on Friday?' })).toBeDefined()
+  expect((await open.find({ type: 'Text', text: ' ASK 1 ' }))?.props?.backgroundColor).toBe('#e0af4f')
+  await tabTo('progress-tab-now-CA-graphmail')
+  expect(await open.find({ type: 'Text', text: 'Waiting for the time to rotate.' })).toBeDefined()
   // Pressed again, it closes.
   await open.press({ key: 'task-CA-graphmail' })
   for (let turn = 0; turn < 50; turn++) await Promise.resolve()
@@ -284,10 +299,10 @@ test("the open card shows its executor's agent id from the brief, whole, under u
 
     return texts
   }
-  expect(await opened('CA-graphmail')).toEqual(['updated 2026-12-04', 'agent adba238dda4236fd6'])
+  expect(await opened('CA-graphmail')).toEqual(['updated  2026-12-04', 'agent    adba238dda4236fd6'])
   // A placeholder, or no brief at all: no agent line.
-  expect(await opened('IUW-2011-secrets')).toEqual(['updated 2026-12-04'])
-  expect(await opened('hand-off-repos')).toEqual(['updated 2026-12-03'])
+  expect(await opened('IUW-2011-secrets')).toEqual(['updated  2026-12-04'])
+  expect(await opened('hand-off-repos')).toEqual(['updated  2026-12-03'])
 })
 
 test('opening one card closes the other', async ($, on) => {
@@ -305,13 +320,13 @@ test('opening one card closes the other', async ($, on) => {
   for (let turn = 0; turn < 50; turn++) await Promise.resolve()
   await pane.unmount()
   const first = await $.ui.mount(PANE)
-  expect(await first.find({ type: 'Text', text: /^ ASK $/ })).toBeDefined()
+  expect(await first.find({ type: 'Text', text: /^ ASK 1 $/ })).toBeDefined()
   await first.press({ key: 'task-IUW-2011-secrets' })
   for (let turn = 0; turn < 50; turn++) await Promise.resolve()
   await first.unmount()
   const again = await $.ui.mount(PANE)
   expect(await again.find({ type: 'Text', text: 'Writing the pull script' })).toBeDefined()
-  expect(await again.find({ type: 'Text', text: /^ ASK $/ })).toBeUndefined()
+  expect(await again.find({ type: 'Text', text: /^ ASK \d+ $/ })).toBeUndefined()
   expect((await again.findAll({ type: 'Text', text: /^ ▴ $/ })).length).toBe(1)
   await again.unmount()
 })
@@ -329,7 +344,7 @@ test('/dispatch show opens the card of that task', async ($, on) => {
   const pane = await $.ui.mount(PANE)
 
   expect(await pane.find({ type: 'Text', text: 'Writing the pull script' })).toBeDefined()
-  expect(await pane.find({ type: 'Text', text: /^ ASK $/ })).toBeUndefined()
+  expect(await pane.find({ type: 'Text', text: /^ ASK \d+ $/ })).toBeUndefined()
   await pane.unmount()
 })
 
@@ -385,7 +400,7 @@ test('once the person has closed it while not assigned, the pane opens by itself
   expect(opened).toEqual(['dispatch'])
 })
 
-test('in the manager, NEW TASK starts the request in the prompt, and FOLDER shows the choice', async ($, on) => {
+test('in the manager, NEW TASK starts the request in the prompt, and the FOLDER panel\'s manager ✎ shows the choice', async ($, on) => {
   const fills: string[] = []
   const files: Files = new Map([['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })]])
   engine(on, files, 'C:\\Mgr')
@@ -401,12 +416,10 @@ test('in the manager, NEW TASK starts the request in the prompt, and FOLDER show
   await pane.press({ key: 'new-task' })
   for (let turn = 0; turn < 50; turn++) await Promise.resolve()
   expect(fills).toEqual(['New task: '])
-  // ≡ FOLDER opens the folder box; its manager ✎ shows the choice.
-  await pane.press({ key: 'setup' })
+  // The FOLDER panel is always shown (no ≡ FOLDER key); its manager ✎ shows the choice.
+  expect(await pane.find({ type: 'Button', key: 'setup' })).toBeUndefined()
+  await pane.press({ key: 'folder-manager-edit' })
   await pane.unmount()
-  const box = await $.ui.mount(PANE)
-  await box.press({ key: 'folder-manager-edit' })
-  await box.unmount()
   const again = await $.ui.mount(PANE)
   expect(await again.find({ type: 'Text', text: /Move the manager/ })).toBeDefined()
   await again.unmount()
@@ -1284,9 +1297,9 @@ test('hand-off found: the pane asks once; YES puts 🤝 before ✓ and ↑, pres
   const keys = (await pane.findAll({ type: 'Button' })).map(one => one.key ?? '').filter(key => key.startsWith('handoff-'))
   expect(keys).toEqual(['handoff-CA-graphmail', 'handoff-IUW-2011-secrets', 'handoff-hand-off-repos'])
   expect(texts.filter(text => text === '    ').length).toBe(0)
-  // Every card's name column is the same width, the 🤝 slot taken off it: 40 inside - 2 light - 2 colour square - 9 ctx - 3 chevron - 6 keys - 4 hand-off.
+  // Every card's name column is the same width, the 🤝 slot taken off it (the row keeps only 🤝, ✓ and ↑: 📸 and its cell went to the open card, 5 cells back to the name).
   const names = (await pane.findAll({ type: 'Text' })).filter(one => one.props.weight === 'bold' && /^(CA-graphmail|IUW-2011-secr|hand-off-repo)/.test(one.text ?? ''))
-  expect(names.map(one => (one.text ?? '').length)).toEqual([14, 14, 14])
+  expect(names.map(one => (one.text ?? '').length)).toEqual([19, 19, 19])
   // In front of each name, a square in the task's edge colour (the colour its parts get in the conversation).
   const squares = (await pane.findAll({ type: 'Text' })).filter(one => one.text === '■ ').map(one => String(one.props.color))
   expect(squares).toEqual([edgeColourOf('CA-graphmail'), edgeColourOf('IUW-2011-secrets'), edgeColourOf('hand-off-repos')])
@@ -1453,10 +1466,11 @@ test('a repo finds its hand-off entry ignoring case, slash direction and a trail
   await pane.unmount()
 })
 
-test("the open card starts with a HAND-OFF box: the repo's settings and ≡ CHANGE, or not set up yet and ≡ SET UP", async ($, on) => {
+test("the open card: its panel first, with TASK and HAND-OFF tabs in its title (the chosen one filled; HAND-OFF: ▶ HAND-OFF, what 🤝 does, then settings rows with ✎ that open the setup; kept per card), then SNAPSHOT ARCHIVE DELETE on one row, one width, no fill", async ($, on) => {
   const files = handoffFiles()
   const store = new Map<string, unknown>([['handoff', 'on']])
   const runs: string[] = []
+  const fills: string[] = []
   engine(on, files, 'C:\\Mgr', [], store)
   on('command.list', () => ({ value: [{ name: 'handoff', description: 'Compact by hand-off', source: 'plugin' as const }] }))
   on('agent.list', () => ({ value: [] }))
@@ -1465,6 +1479,11 @@ test("the open card starts with a HAND-OFF box: the repo's settings and ≡ CHAN
     runs.push(e.args)
 
     return { text: 'open' }
+  })
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+
+    return { isFilled: true }
   })
   const opened = async (id: string) => {
     await $.command.run({ command: 'dispatch', args: `show ${id}`, ...RUN })
@@ -1478,38 +1497,120 @@ test("the open card starts with a HAND-OFF box: the repo's settings and ≡ CHAN
   const closed = await $.ui.mount(PANE)
   expect(await closed.find({ type: 'Button', key: 'handoff-setup-CA-graphmail' })).toBeUndefined()
   await closed.unmount()
-  // Open, with a repo set up: the HAND-OFF box first, its settings and ≡ CHANGE; pressed, hand-off's setup for that repo.
-  const ca = await opened('CA-graphmail')
-  const texts = (await ca.findAll({ type: 'Text' })).map(one => one.text ?? '')
-  expect(texts.indexOf(' HAND-OFF ')).toBeGreaterThan(-1)
-  expect(texts.indexOf(' HAND-OFF ')).toBeLessThan(texts.indexOf('E:\\wt\\CA-be'))
-  expect(texts).toContain('notes E:\\wt\\CA-be\\hand-off')
-  expect(texts).toContain('last 10 steps · 5 commits · auto off')
-  expect(texts).toContain(' ≡ CHANGE ')
-  const box = (await ca.findAll({ type: 'Box' })).find(one => one.key === 'handoff-box-CA-graphmail')
-  expect(box?.props.borderStyle).toBe('round')
+  // Open, with a repo set up: the keys first, then the folder; every key one width; the panel closed: no rows, no ✎, no old box, gear or ≡ CHANGE.
+  let ca = await opened('CA-graphmail')
+  let texts = (await ca.findAll({ type: 'Text' })).map(one => one.text ?? '')
+  // No ▾ / ▴ in the card's keys, and no hand-off key among them: ▶ HAND-OFF lives in the panel's HAND-OFF tab.
+  expect(texts).not.toContain('▾ ')
+  expect(texts).not.toContain('▴ ')
+  expect(texts).not.toContain(' ≡ HAND-OFF ')
+  expect(texts).not.toContain(' ▶ HAND-OFF')
+  expect(await ca.find({ type: 'Button', key: 'handoff-key-CA-graphmail' })).toBeUndefined()
+  // The TASK panel comes first, above the keys.
+  const keysAt = texts.findIndex(one => /^[ │]+(ARCHIVE|DELETE) *│?$/.test(one))
+  expect(texts.indexOf('where    E:\\wt\\CA-be')).toBeGreaterThan(-1)
+  expect(texts.indexOf('where    E:\\wt\\CA-be')).toBeLessThan(keysAt)
+  // One row: ARCHIVE and DELETE (and SNAPSHOT where shown), one width.
+  const topsOf = (pattern: RegExp) => texts.filter((one, at) => /^╭─+╮$/.test(one) && (pattern.test(texts[at + 1] ?? '') || pattern.test(texts[at + 2] ?? '')))
+  const familyTops = topsOf(/^[ │]+(SNAPSHOT|ARCHIVE|DELETE) *│?$/)
+  expect(familyTops.length).toBeGreaterThanOrEqual(2)
+  expect(new Set(familyTops).size).toBe(1)
+  const rowBoxes = (await ca.findAll({ type: 'Box' })).filter(one => typeof one.key === 'string' && /^card-keys-CA-graphmail-\d+$/.test(one.key))
+  expect(rowBoxes.map(one => one.key)).toEqual(['card-keys-CA-graphmail-0'])
+  // A tab's actions sit at its bottom-right: the keys are the TASK tab's last row, right-aligned, after its facts.
+  expect(rowBoxes[0]?.props?.justifyContent).toBe('flex-end')
+  expect(texts.indexOf('updated  2026-12-04')).toBeLessThan(keysAt)
+  // The panel shows TASK: TASK filled, HAND-OFF plain and pressable; no settings rows, no ✎, no old box, gear or ≡ CHANGE.
+  const tabsNow = async () => (await ca.findAll({ type: 'Text', text: /^ (TASK|HAND-OFF) $/ })).map(one => `${one.text ?? ''}${one.props?.backgroundColor === undefined ? '' : 'filled'}`)
+  expect(await tabsNow()).toEqual([' TASK filled', ' HAND-OFF '])
+  expect(await ca.find({ type: 'Button', key: 'panel-tab-handoff-CA-graphmail' })).toBeDefined()
+  expect(await ca.find({ type: 'Button', key: 'panel-tab-task-CA-graphmail' })).toBeUndefined()
+  for (const hidden of ['set up', 'settings not set up yet', ' ⚙ ', ' ≡ CHANGE ']) expect(texts).not.toContain(hidden)
+  expect(texts.some(one => one.startsWith('notes'))).toBe(false)
+  expect(await ca.find({ type: 'Button', key: 'handoff-setup-CA-graphmail' })).toBeUndefined()
+  expect((await ca.findAll({ type: 'Box' })).some(one => one.key === 'handoff-panel-CA-graphmail' || one.key === 'handoff-box-CA-graphmail')).toBe(false)
+  // One system: no fill, labels left-aligned one cell in.
+  const keyLabels = (await ca.findAll({ type: 'Text', text: /^ *(SNAPSHOT|ARCHIVE|DELETE) *$/ })).map(one => ({ text: one.text ?? '', backgroundColor: one.props?.backgroundColor as string | undefined }))
+  expect(keyLabels.length).toBeGreaterThanOrEqual(1)
+  expect(keyLabels.map(one => one.backgroundColor)).toEqual(keyLabels.map(() => undefined))
+  // A direct action has a plain label, no ≡ in front, centred in its key (README, Design): its margins differ by one cell at most.
+  for (const label of keyLabels) {
+    expect(label.text).toMatch(/^ +(SNAPSHOT|ARCHIVE|DELETE) +$/)
+    const left = label.text.length - label.text.trimStart().length
+    const right = label.text.length - label.text.trimEnd().length
+    expect(Math.abs(left - right)).toBeLessThanOrEqual(1)
+  }
+  // The HAND-OFF tab: it is filled, TASK plain; a row each with ✎, then its key ▶ HAND-OFF at the bottom-right corner; the TASK rows gone.
+  await ca.press({ key: 'panel-tab-handoff-CA-graphmail' })
+  await settled()
+  await ca.unmount()
+  ca = await $.ui.mount(PANE)
+  texts = (await ca.findAll({ type: 'Text' })).map(one => one.text ?? '')
+  expect(await tabsNow()).toEqual([' TASK ', ' HAND-OFF filled'])
+  const playAt = texts.indexOf(' ▶ HAND-OFF')
+  expect(playAt).toBeGreaterThan(-1)
+  expect(playAt).toBeGreaterThan(texts.indexOf('auto     off'))
+  expect(texts.indexOf('auto     off')).toBeGreaterThan(-1)
+  const playRow = (await ca.findAll({ type: 'Box' })).find(one => one.key === 'handoff-play-CA-graphmail-0')
+  expect(playRow?.props?.justifyContent).toBe('flex-end')
+  const play = await ca.find({ type: 'Text', text: ' ▶ HAND-OFF' })
+  expect(play?.props?.backgroundColor).toBeUndefined()
+  expect(play?.props?.color).toBe((await ca.find({ type: 'Text', text: ' HAND-OFF ' }))?.props?.backgroundColor)
+  for (const row of ['notes    E:\\wt\\CA-be\\hand-off', 'steps    last 10 steps', 'commits  5 commits', 'auto     off']) expect(texts).toContain(row)
+  expect(texts).not.toContain('where    E:\\wt\\CA-be')
+  // The TASK tab's actions are not on the HAND-OFF tab.
+  expect(texts.some(one => /^[ │]+(SNAPSHOT|ARCHIVE|DELETE) *│?$/.test(one))).toBe(false)
+  expect(texts.filter(one => one === ' ✎ ').length).toBe(4 + 1)
+  expect(texts).not.toContain(' ⚙ ')
+  // ▶ HAND-OFF does what 🤝 does: "Hand off <id>" in the prompt.
+  await ca.press({ key: 'handoff-key-CA-graphmail' })
+  await settled()
+  expect(fills).toEqual(['Hand off CA-graphmail'])
+  // Kept for the card while the pane runs: another look still shows HAND-OFF.
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  await ca.unmount()
+  ca = await $.ui.mount(PANE)
+  expect(await tabsNow()).toEqual([' TASK ', ' HAND-OFF filled'])
+  // Each ✎: hand-off's setup for that repo.
   await ca.press({ key: 'handoff-setup-CA-graphmail' })
   await settled()
-  expect(runs).toEqual(['setup E:\\wt\\CA-be'])
-  await ca.unmount()
-  // Not set up: said so, and ≡ SET UP opens the same setup.
-  files.set('C:\\Home\\.claude\\hand-off-places.json', '{}')
-  const notYet = await opened('CA-graphmail')
-  expect(await notYet.find({ type: 'Text', text: 'not set up yet' })).toBeDefined()
-  expect(await notYet.find({ type: 'Text', text: ' ≡ SET UP ' })).toBeDefined()
-  expect(await notYet.find({ type: 'Text', text: ' ≡ CHANGE ' })).toBeUndefined()
-  await notYet.press({ key: 'handoff-setup-CA-graphmail' })
+  await ca.press({ key: 'handoff-setup-CA-graphmail-auto' })
   await settled()
   expect(runs).toEqual(['setup E:\\wt\\CA-be', 'setup E:\\wt\\CA-be'])
+  // TASK again: its rows back, the settings gone.
+  await ca.press({ key: 'panel-tab-task-CA-graphmail' })
+  await settled()
+  await ca.unmount()
+  ca = await $.ui.mount(PANE)
+  texts = (await ca.findAll({ type: 'Text' })).map(one => one.text ?? '')
+  expect(texts).not.toContain('notes    E:\\wt\\CA-be\\hand-off')
+  expect(texts).toContain('where    E:\\wt\\CA-be')
+  await ca.unmount()
+  // Not set up: the panel, opened, says so in one row, and its ✎ opens the same setup.
+  files.set('C:\\Home\\.claude\\hand-off-places.json', '{}')
+  let notYet = await opened('CA-graphmail')
+  expect(await notYet.find({ type: 'Text', text: 'settings not set up yet' })).toBeUndefined()
+  await notYet.press({ key: 'panel-tab-handoff-CA-graphmail' })
+  await settled()
+  await notYet.unmount()
+  notYet = await $.ui.mount(PANE)
+  expect(await notYet.find({ type: 'Text', text: 'settings not set up yet' })).toBeDefined()
+  expect(await notYet.find({ type: 'Text', text: ' ≡ SET UP ' })).toBeUndefined()
+  await notYet.press({ key: 'handoff-setup-CA-graphmail' })
+  await settled()
+  expect(runs).toEqual(['setup E:\\wt\\CA-be', 'setup E:\\wt\\CA-be', 'setup E:\\wt\\CA-be'])
   await notYet.unmount()
   // Open, no repo on the brief: no key.
   const noRepo = await opened('hand-off-repos')
   expect(await noRepo.find({ type: 'Button', key: 'handoff-setup-hand-off-repos' })).toBeUndefined()
+  expect(await noRepo.find({ type: 'Button', key: 'handoff-key-hand-off-repos' })).toBeUndefined()
   await noRepo.unmount()
   // Hand-off off: no key.
   await $.command.run({ command: 'dispatch', args: 'handoff off', ...RUN })
   const off = await opened('CA-graphmail')
   expect(await off.find({ type: 'Button', key: 'handoff-setup-CA-graphmail' })).toBeUndefined()
+  expect(await off.find({ type: 'Button', key: 'handoff-key-CA-graphmail' })).toBeUndefined()
   await off.unmount()
 })
 
@@ -1532,7 +1633,12 @@ test('after the setup key, a change to the repo\'s hand-off settings puts "[<id>
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
   await settled()
-  const pane = await $.ui.mount(PANE)
+  let pane = await $.ui.mount(PANE)
+  // The gear shows once the HAND-OFF row is opened.
+  await pane.press({ key: 'panel-tab-handoff-CA-graphmail' })
+  await settled()
+  await pane.unmount()
+  pane = await $.ui.mount(PANE)
   await pane.press({ key: 'handoff-setup-CA-graphmail' })
   await settled()
   await pane.unmount()
@@ -2122,7 +2228,7 @@ test('start_executor starts a background session in the task\'s repo, keeps it o
   // The open card names the session and what it does.
   await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
   const pane = await $.ui.mount(PANE)
-  expect((await pane.findAll({ type: 'Text', text: /^session / })).map(one => one.text)).toEqual(['session 1a2b3c4d · waiting in its session'])
+  expect((await pane.findAll({ type: 'Text', text: /^session / })).map(one => one.text)).toEqual(['session  1a2b3c4d · waiting in its session'])
   await pane.unmount()
 })
 
@@ -2186,10 +2292,14 @@ test("task root: 🤝 follows the task folder's own hand-off settings; the entry
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
   await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
-  const pane = await $.ui.mount(PANE)
+  let pane = await $.ui.mount(PANE)
 
-  // Not set by the person: the card says so, and 🤝 opens the setup for the task folder.
-  expect(await pane.findAll({ type: 'Text', text: 'not set up yet' })).toHaveLength(1)
+  // Not set by the person: the card's HAND-OFF row, opened, says so, and 🤝 opens the setup for the task folder.
+  await pane.press({ key: 'panel-tab-handoff-CA-graphmail' })
+  await settled()
+  await pane.unmount()
+  pane = await $.ui.mount(PANE)
+  expect((await pane.findAll({ type: 'Text', text: 'settings not set up yet' })).length).toBeGreaterThan(0)
   await pane.press({ key: 'handoff-CA-graphmail' })
   await settled()
   expect(handoffRuns).toEqual(['setup E:\\Tasks\\CA-graphmail'])
@@ -2405,7 +2515,7 @@ test('snapshot of a task with no repo: "none" recorded, the old Repo line kept a
   expect(await run(`snapshot ${old} --no-repo`)).toContain('no repo of its own')
 })
 
-test('the panel top to bottom: ≡ FOLDER with the task root beside it, the counters, the status strip, then + NEW TASK and ≡ RESTORE, then the cards; one key width, labels centred, no fill; no ≡ TASKS; whole keys wrap when narrower', async ($, on) => {
+test('the panel top to bottom: the FOLDER panel (always shown, no ≡ FOLDER key), the counters, the status strip, then + NEW TASK and ≡ RESTORE, then the cards; one key width, labels left-aligned one cell in, no fill; no ≡ TASKS; whole keys wrap when narrower', async ($, on) => {
   const files = sessionFiles()
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\manager-task' }))
   sessionEngine(on, 'C:\\Mgr', files)
@@ -2413,13 +2523,14 @@ test('the panel top to bottom: ≡ FOLDER with the task root beside it, the coun
   await settled()
   const look = async (columns: number): Promise<{ rows: number; labels: { text: string; backgroundColor?: string }[]; order: string[] }> => {
     const pane = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: columns } })
-    for (const key of ['setup', 'new-task', 'restore']) expect((await pane.findAll({ type: 'Button', key })).length).toBe(1)
+    for (const key of ['new-task', 'restore']) expect((await pane.findAll({ type: 'Button', key })).length).toBe(1)
+    expect(await pane.findAll({ type: 'Button', key: 'setup' })).toHaveLength(0)
     expect(await pane.findAll({ type: 'Button', key: 'tasks-root' })).toHaveLength(0)
     let rows = 0
     while ((await pane.findAll({ type: 'Box', key: `top-keys-${rows}` })).length > 0) rows++
-    const labels = (await pane.findAll({ type: 'Text', text: /^ *(≡ FOLDER|\+ NEW TASK|≡ RESTORE) *$/ })) as unknown as { text: string; backgroundColor?: string }[]
+    const labels = (await pane.findAll({ type: 'Text', text: /^ *(\+ NEW TASK|≡ RESTORE) *$/ })).map(one => ({ text: one.text ?? '', backgroundColor: one.props?.backgroundColor as string | undefined }))
     // The texts in the order drawn, each named by what it is.
-    const kinds: [RegExp, string][] = [[/≡ FOLDER/, 'folder'], [/^E:\\manager-task$/, 'root'], [/^need you$/, 'counters'], [/^▀{9,}$/, 'strip'], [/\+ NEW TASK/, 'new'], [/≡ RESTORE/, 'restore'], [/^CA-gra/, 'card']]
+    const kinds: [RegExp, string][] = [[/^ FOLDER $/, 'folder'], [/^tasks {4}E:\\manager-task$/, 'root'], [/^need you$/, 'counters'], [/^▀{9,}$/, 'strip'], [/\+ NEW TASK/, 'new'], [/≡ RESTORE/, 'restore'], [/^CA-gra/, 'card']]
     const order = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).flatMap(one => kinds.filter(([pattern]) => pattern.test(one.text ?? '')).map(([, kind]) => kind))
     await pane.unmount()
 
@@ -2429,16 +2540,16 @@ test('the panel top to bottom: ≡ FOLDER with the task root beside it, the coun
   expect([lastOpen?.columns, lastOpen?.backgroundColor]).toEqual([53, 'transparent'])
   const narrow = await look(44)
   expect(narrow.order).toEqual(['folder', 'root', 'counters', 'strip', 'new', 'restore', 'card'])
-  // NEW TASK and RESTORE, 12 cells each and their frames, with the gap: one row at 44.
+  // NEW TASK and RESTORE, 11 cells each (the longer label, one cell in front) and their frames, with the gap: one row at 44.
   expect(narrow.rows).toBe(1)
-  expect(narrow.labels.map(one => one.text)).toEqual(['  ≡ FOLDER  ', ' + NEW TASK ', ' ≡ RESTORE  '])
-  expect(narrow.labels.map(one => one.backgroundColor)).toEqual([undefined, undefined, undefined])
-  // Narrower, whole keys go to the next row: inside the pane's frame (4 cells) both fit 33 columns, one a row at 32.
-  expect((await look(33)).rows).toBe(1)
-  expect((await look(32)).rows).toBe(2)
+  expect(narrow.labels.map(one => one.text)).toEqual([' + NEW TASK', ' ≡ RESTORE '])
+  expect(narrow.labels.map(one => one.backgroundColor)).toEqual([undefined, undefined])
+  // Narrower, whole keys go to the next row: inside the pane's frame (4 cells) both fit 31 columns (13 + 1 + 13 = 27), one a row at 30.
+  expect((await look(31)).rows).toBe(1)
+  expect((await look(30)).rows).toBe(2)
 })
 
-test('≡ FOLDER opens a box with the manager folder and the task root, each with ✎ (tasks ✎ chooses the root); pressed again it closes; 📸 sits on each card row', async ($, on) => {
+test('the FOLDER panel is always shown: the manager folder and the task root, each with ✎ (tasks ✎ chooses the root); SNAPSHOT sits in the open card', async ($, on) => {
   const files = sessionFiles()
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\some\\very\\long\\path\\to\\the\\manager-task' }))
   const fills: string[] = []
@@ -2451,13 +2562,9 @@ test('≡ FOLDER opens a box with the manager folder and the task root, each wit
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
   let pane = await $.ui.mount(PANE)
-  // Closed: the task root beside ≡ FOLDER, muted, its end kept with … where long (49 cells less the key, its frame and the gap); no box.
-  const beside = ((await pane.findAll({ type: 'Text', text: /manager-task$/ })) as unknown as { text: string }[]).map(one => one.text)
-  expect(beside).toEqual(['…\\long\\path\\to\\the\\manager-task'])
-  expect(await pane.findAll({ type: 'Button', key: 'folder-tasks-edit' })).toHaveLength(0)
-  await pane.press({ key: 'setup' })
-  await pane.unmount()
-  pane = await $.ui.mount(PANE)
+  // No ≡ FOLDER key; the panel is there at once, each path's end kept with … where long.
+  expect(await pane.findAll({ type: 'Button', key: 'setup' })).toHaveLength(0)
+  expect(await pane.findAll({ type: 'Button', key: 'folder-tasks-edit' })).toHaveLength(1)
   const lines = (await pane.findAll({ type: 'Text', text: /^(manager|tasks) / })).map(one => one.text)
   expect(lines[0]).toBe('manager  C:\\Mgr')
   expect(lines[1]).toBe('tasks    …\\long\\path\\to\\the\\manager-task')
@@ -2470,16 +2577,19 @@ test('≡ FOLDER opens a box with the manager folder and the task root, each wit
   await pane.unmount()
   pane = await $.ui.mount(PANE)
   expect(await pane.find({ type: 'Text', text: 'tasks    E:\\manager-task' })).toBeDefined()
-  // 📸 on the card row puts "Snapshot <id>" in the prompt.
+  // SNAPSHOT in the open card (once 📸 on the row) puts "Snapshot <id>" in the prompt; the row has no snapshot key.
+  expect(await pane.findAll({ type: 'Button', key: 'snapshot-CA-graphmail' })).toHaveLength(0)
+  await pane.press({ key: 'task-CA-graphmail' })
+  await settled()
+  await pane.unmount()
+  pane = await $.ui.mount(PANE)
   await pane.press({ key: 'snapshot-CA-graphmail' })
   await settled()
   expect(fills.at(-1)).toBe('Snapshot CA-graphmail')
-  // Pressed again: the box closes, the line beside ≡ FOLDER is back.
-  await pane.press({ key: 'setup' })
+  // Still there after that: no expand / collapse.
   await pane.unmount()
   pane = await $.ui.mount(PANE)
-  expect(await pane.findAll({ type: 'Button', key: 'folder-manager-edit' })).toHaveLength(0)
-  expect(await pane.find({ type: 'Text', text: 'E:\\manager-task' })).toBeDefined()
+  expect(await pane.findAll({ type: 'Button', key: 'folder-manager-edit' })).toHaveLength(1)
   await pane.unmount()
 })
 
@@ -2490,9 +2600,6 @@ test('with DISPATCH_FOLDER, manager ✎ says the folder is set by it and opens n
   await $.session.start({ cwd: 'C:\\New', surface: 'terminal', isInteractive: true })
   await settled()
   let pane = await $.ui.mount(PANE)
-  await pane.press({ key: 'setup' })
-  await pane.unmount()
-  pane = await $.ui.mount(PANE)
   await pane.press({ key: 'folder-manager-edit' })
   await pane.unmount()
   pane = await $.ui.mount(PANE)
@@ -2641,7 +2748,7 @@ test('task root: a new task gets <root>\\<id>; its executor session starts there
   expect(sends.at(-1)?.text).toBe('[#7] still here')
 })
 
-test('task root in the pane: the line beside ≡ FOLDER shows it; NEW TASK with none chosen opens the folder window first, then starts the request', async ($, on) => {
+test('task root in the pane: the FOLDER panel\'s tasks row shows it (amber while not chosen); NEW TASK with none chosen opens the folder window first, then starts the request', async ($, on) => {
   const files = sessionFiles()
   const fills: string[] = []
   sessionEngine(on, 'C:\\Mgr', files, { picked: 'E:\\manager-task' })
@@ -2653,14 +2760,14 @@ test('task root in the pane: the line beside ≡ FOLDER shows it; NEW TASK with 
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
   let pane = await $.ui.mount(PANE)
-  expect(await pane.find({ type: 'Text', text: /tasks: not chosen yet/ })).toBeDefined()
+  expect((await pane.find({ type: 'Text', text: 'tasks    not chosen yet' }))?.props?.color).toBe('#e0af4f')
   await pane.press({ key: 'new-task' })
   await settled()
   expect(JSON.parse(files.get('C:\\Home\\.claude\\dispatch.json') ?? '{}').taskRoot).toBe('E:\\manager-task')
   expect(fills).toEqual(['New task: '])
   await pane.unmount()
   pane = await $.ui.mount(PANE)
-  expect(await pane.find({ type: 'Text', text: 'E:\\manager-task' })).toBeDefined()
+  expect(await pane.find({ type: 'Text', text: 'tasks    E:\\manager-task' })).toBeDefined()
   // Chosen: NEW TASK goes straight to the prompt.
   await pane.press({ key: 'new-task' })
   await settled()
@@ -2979,9 +3086,15 @@ test('a card like test-dispatch (a session line, two hand-off notes, its own han
   await settled()
   await pane.unmount()
   pane = await $.ui.mount(PANE)
-  // Open: its HAND-OFF box, folder, session and NOW / NEXT lines.
+  // Open: its panel on TASK (the session row), the keys, NOW / NEXT; on HAND-OFF, its settings.
+  const taskShown = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
+  for (const part of [' TASK ', ' HAND-OFF ', 'session  caef30cc · stopped', ' NOW ', ' NEXT ']) expect(taskShown).toContain(part)
+  await pane.press({ key: 'panel-tab-handoff-test-dispatch' })
+  await settled()
+  await pane.unmount()
+  pane = await $.ui.mount(PANE)
   const shown = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
-  for (const part of [' HAND-OFF ', 'notes E:\\manager-task\\test-dispatch\\hand-off', 'last 10 steps · 5 commits · auto off', 'session caef30cc · stopped', ' NOW ', ' NEXT ']) expect(shown).toContain(part)
+  for (const part of [' ▶ HAND-OFF', ' HAND-OFF ', 'notes    …\\test-dispatch\\hand-off', 'steps    last 10 steps', 'commits  5 commits', 'auto     off', ' NOW ', ' NEXT ']) expect(shown).toContain(part)
   expect(shown.some(one => one.startsWith('This card could not be drawn'))).toBe(false)
   await pane.unmount()
   const bad: string[] = []
@@ -3005,7 +3118,7 @@ test('a card like test-dispatch (a session line, two hand-off notes, its own han
   await pane.unmount()
 })
 
-test('🗑 on each card row, far right: dim while delete would be refused; pressed, one question with the repo warning; yes stops the idle session, moves the folder to _trash, takes the row out, clears the counts and the mod-made hand-off entry, never the repo', async ($, on) => {
+test('DELETE in the open card (once 🗑 on the row): dim while delete would be refused; pressed, one question with the repo warning; yes stops the idle session, moves the folder to _trash, takes the row out, clears the counts and the mod-made hand-off entry, never the repo', async ($, on) => {
   const files = sessionFiles()
   files.set('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl', `${JSON.stringify({ at: '2026-12-08T01:00:00Z', session: CA_SESSION, answer: 'STATUS: DONE #5' })}\n`)
   files.set('C:\\Mgr\\tasks\\CA-graphmail\\reports-given.json', '{"count":1}')
@@ -3032,22 +3145,32 @@ test('🗑 on each card row, far right: dim while delete would be refused; press
     return { result: { answers: { [question]: answer } } } as never
   })
   const look = async (): Promise<void> => {
-    await $.command.run({ command: 'dispatch', args: '', ...RUN })
+    await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
     await settled()
   }
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
 
-  // Its session works: a dim dot, no key; the other tasks have their 🗑, last on the row.
+  // The card rows keep only 🤝, ✓ and ↑: no 📸, no 🗑, no delete key on any closed card.
   let pane = await $.ui.mount(PANE)
-  expect(await pane.findAll({ type: 'Button', key: 'delete-CA-graphmail' })).toHaveLength(0)
-  expect(await pane.findAll({ type: 'Button', key: 'delete-hand-off-repos' })).toHaveLength(1)
-  // Refused: blank cells, no dot. The whole pane sits in one rounded frame of its own.
-  expect(await pane.findAll({ type: 'Text', text: /^ ·/ })).toEqual([])
+  const rowTexts = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
+  expect(rowTexts.filter(text => text === ' 📸 ' || text === ' 🗑 ')).toEqual([])
+  expect(await pane.findAll({ type: 'Button', key: 'delete-hand-off-repos' })).toHaveLength(0)
   expect((await pane.find({ type: 'Box', key: 'pane-frame' }))?.props.borderStyle).toBe('round')
-  const row = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
-  const at = row.findIndex(text => text.startsWith('hand-off'))
-  expect(row.slice(at + 3, at + 8)).toEqual([' 📸 ', '   ', '   ', ' ', ' 🗑 '])
+  await pane.unmount()
+  // Its session works: open, its card's DELETE is dim, no press; another open card's is a key.
+  await look()
+  pane = await $.ui.mount(PANE)
+  expect(await pane.findAll({ type: 'Button', key: 'delete-CA-graphmail' })).toHaveLength(0)
+  expect(await pane.findAll({ type: 'Text', text: '│  DELETE   │' })).toHaveLength(1)
+  await pane.unmount()
+  await $.command.run({ command: 'dispatch', args: 'show hand-off-repos', ...RUN })
+  await settled()
+  pane = await $.ui.mount(PANE)
+  expect(await pane.findAll({ type: 'Button', key: 'delete-hand-off-repos' })).toHaveLength(1)
+  // A live DELETE: its label red (a destructive action), left-aligned one cell in.
+  const deleteLabel = await pane.find({ type: 'Text', text: '  DELETE   ' })
+  expect(deleteLabel?.props?.color).toBe('#e5534b')
   await pane.unmount()
 
   // A commit plan waiting: still dim, though the session is idle now.
@@ -3088,7 +3211,7 @@ test('🗑 on each card row, far right: dim while delete would be refused; press
   expect(JSON.parse(files.get('C:\\Home\\.claude\\hand-off-places.json') ?? '{}')).toEqual({ 'e:\\wt\\ca-be': 'E:\\wt\\CA-be\\hand-off' })
   expect(store.get('delivered-reports')).toEqual({})
   expect(store.get('ref-sent')).toEqual({ 'iuw-2011-secrets': 3 })
-  expect(fills.at(-1)).toMatch(/^\[CA-graphmail\] deleted: folder moved to C:\\Mgr\\tasks\\_trash\\CA-graphmail-\d{4}-\d\d-\d\d-\d{4} \(by 🗑\)$/)
+  expect(fills.at(-1)).toMatch(/^\[CA-graphmail\] deleted: folder moved to C:\\Mgr\\tasks\\_trash\\CA-graphmail-\d{4}-\d\d-\d\d-\d{4} \(by DELETE\)$/)
   expect(toasts.at(-1)).toMatch(/^CA-graphmail: deleted, folder in /)
   // git was only read; nothing ran in the repo but status.
   expect(runs.filter(one => one.argv[0] === 'git').every(one => one.argv[1] === 'status')).toBe(true)
@@ -3097,7 +3220,103 @@ test('🗑 on each card row, far right: dim while delete would be refused; press
   await pane.unmount()
 })
 
-test('notes: notes.md parsed (date, task, 📌, text; other lines left out); NOTES, in its own box under ≡ FOLDER, shows its count and the pinned ones, ▼ opens the rest, ＋ starts /dispatch note; 📌 pins, ✕ moves a note to notes-deleted.md, a press shows it whole; a task with a note gets 📝; /dispatch note adds one', async ($, on) => {
+test('ARCHIVE in the open card, for a done task only (dim otherwise, and where delete would be refused): one question with the archive.md row; yes stops the session, moves the folder to _archive, adds the row (Jira link, branch, outcome from the brief, else progress.md, else the Waiting on cell), takes the task row out', async ($, on) => {
+  const files = sessionFiles()
+  const dir = 'C:\\Mgr\\tasks\\hand-off-repos'
+  files.set(`${dir}\\brief.md`, '# hand-off-repos\n\n- Jira: https://example.atlassian.net/browse/HO-7\n- Repo / worktree: C:\\Users\\me\\claude-code-hand-off\n- Branch: hand-off-repos-fix (merged into staging-master and master 12-09; worktree removed)\n')
+  files.set(`${dir}\\progress.md`, '# Progress\n\n## Now\n- Released v2 | both repos; nothing left.\n- second line\n\n## Next\n- none\n')
+  const toasts: string[] = []
+  sessionEngine(on, 'C:\\Mgr', files, { toasts })
+  const fills: string[] = []
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+
+    return { isFilled: true }
+  })
+  const asked: string[] = []
+  let answer = 'Not now'
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+    asked.push(question)
+
+    return { result: { answers: { [question]: answer } } } as never
+  })
+  const show = async (id: string): Promise<void> => {
+    await $.command.run({ command: 'dispatch', args: `show ${id}`, ...RUN })
+    await settled()
+  }
+  const press = async (key: string): Promise<void> => {
+    const pane = await $.ui.mount(PANE)
+    const before = toasts.length
+    await pane.press({ key })
+    for (let turn = 0; turn < 400 && toasts.length === before; turn++) await Promise.resolve()
+    await settled()
+    await pane.unmount()
+  }
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // CA-graphmail is not done: its open card's ARCHIVE is dim, no press; SNAPSHOT and DELETE are keys.
+  await show('CA-graphmail')
+  let pane = await $.ui.mount(PANE)
+  expect(await pane.findAll({ type: 'Button', key: 'archive-CA-graphmail' })).toHaveLength(0)
+  expect(await pane.findAll({ type: 'Text', text: '│  ARCHIVE  │' })).toHaveLength(1)
+  expect(await pane.findAll({ type: 'Button', key: 'snapshot-CA-graphmail' })).toHaveLength(1)
+  expect(await pane.findAll({ type: 'Button', key: 'delete-CA-graphmail' })).toHaveLength(1)
+  // The keys sit right under the card's header: before its folder line and the rest.
+  const order = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
+  expect(order.indexOf(' SNAPSHOT  ')).toBeGreaterThan(-1)
+  expect(order.indexOf('where    E:\\wt\\CA-be')).toBeGreaterThan(-1)
+  expect(order.indexOf('where    E:\\wt\\CA-be')).toBeLessThan(order.indexOf(' SNAPSHOT  '))
+  // SNAPSHOT, ARCHIVE and DELETE share one row at the pane's default width (3 × 14 + 2 gaps = 44 of the card's 45): one row box, its three keys in order.
+  const keyRows = (await pane.findAll({ type: 'Box' })).filter(one => typeof one.key === 'string' && /^card-keys-CA-graphmail-\d+$/.test(one.key))
+  expect(keyRows.map(one => one.key)).toEqual(['card-keys-CA-graphmail-0'])
+  expect([' SNAPSHOT  ', '│  ARCHIVE  │', '  DELETE   '].map(text => order.indexOf(text))).toEqual([...[' SNAPSHOT  ', '│  ARCHIVE  │', '  DELETE   '].map(text => order.indexOf(text))].sort((a, b) => a - b))
+  await pane.unmount()
+
+  // hand-off-repos is done: a key. No "- Outcome:" line yet: the question's row takes progress.md's first Now line (a pipe made safe for the table).
+  await show('hand-off-repos')
+  await press('archive-hand-off-repos')
+  expect(asked[0]).toContain('Archive the finished task hand-off-repos?')
+  expect(asked[0]).toMatch(/Its folder moves to C:\\Mgr\\tasks\\_archive\\hand-off-repos-\d{4}-\d\d-\d\d-\d{4}\./)
+  expect(asked[0]).toContain('This row is added to C:\\Mgr\\archive.md:')
+  expect(asked[0]).toContain('| [HO-7](https://example.atlassian.net/browse/HO-7) | hand-off-repos-fix | Released v2 / both repos; nothing left. |')
+  expect(toasts.at(-1)).toBe('hand-off-repos: not archived (your answer)')
+  expect(files.has(`${dir}\\brief.md`)).toBe(true)
+  // No progress.md either: the tasks.md "Waiting on" cell ("-" here).
+  files.delete(`${dir}\\progress.md`)
+  await show('hand-off-repos')
+  await press('archive-hand-off-repos')
+  expect(asked.at(-1)).toContain('| hand-off-repos-fix | - |')
+
+  // With "- Outcome:" in the brief, and yes: the folder in _archive, the row added under a new archive.md's head, the task row gone, the prompt says it.
+  files.set(`${dir}\\brief.md`, `${files.get(`${dir}\\brief.md`) ?? ''}- Outcome: Hand-off notes per repo, shipped in v2\n`)
+  answer = 'Archive'
+  await show('hand-off-repos')
+  await press('archive-hand-off-repos')
+  expect(files.has(`${dir}\\brief.md`)).toBe(false)
+  const moved = [...files.keys()].find(path => /^C:\\Mgr\\tasks\\_archive\\hand-off-repos-\d{4}-\d\d-\d\d-\d{4}\\brief\.md$/.test(path)) ?? ''
+  expect(moved).not.toBe('')
+  const archive = files.get('C:\\Mgr\\archive.md') ?? ''
+  expect(archive.startsWith('# Archive\n')).toBe(true)
+  expect(archive).toContain('| Id | Closed | Jira | Branch | Outcome | Folder |')
+  // The Branch cell is the branch name alone: the brief line's notes ("(merged into …)") are left out.
+  expect(archive).not.toContain('merged into')
+  expect(archive).toMatch(/\| hand-off-repos \| \d{4}-\d\d-\d\d \d\d:\d\d \| \[HO-7\]\(https:\/\/example\.atlassian\.net\/browse\/HO-7\) \| hand-off-repos-fix \| Hand-off notes per repo, shipped in v2 \| C:\\Mgr\\tasks\\_archive\\hand-off-repos-\d{4}-\d\d-\d\d-\d{4} \|\n$/)
+  expect(files.get('C:\\Mgr\\tasks.md')).not.toContain('| hand-off-repos |')
+  expect(fills.at(-1)).toMatch(/^\[hand-off-repos\] archived: folder moved to C:\\Mgr\\tasks\\_archive\\hand-off-repos-\d{4}-\d\d-\d\d-\d{4} \(by ARCHIVE\)$/)
+  expect(toasts.at(-1)).toMatch(/^hand-off-repos: archived, folder in /)
+  // The manager's rules say what ARCHIVE and DELETE do, and to write "- Outcome:" when a task is done.
+  const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
+  expect(rules).toContain('ARCHIVE in a done task\'s open card')
+  expect(rules).toContain('DELETE in a task\'s open card')
+  expect(rules).toContain('- Outcome: <one line')
+  expect(rules).toContain('the SNAPSHOT key in a task\'s open card')
+})
+
+test('notes: notes.md parsed (date, task, 📌, text; other lines left out); NOTES, in its own box under the FOLDER panel, shows its count and the pinned ones, ▼ opens the rest, ＋ starts /dispatch note; 📌 pins, ✕ moves a note to notes-deleted.md, a press shows it whole; a task with a note gets 📝; /dispatch note adds one', async ($, on) => {
   const files = sessionFiles()
   const long = 'the rotation runbook for the ClientSecret, with every step written out so it is far too long for one row of the pane'
   files.set('C:\\Mgr\\notes.md', ['# Notes', '', 'Some words that are not a note.', '- 2026-12-09 [CA-graphmail] 📌 主管的執行時取 key 腳本（容器/docker/node 三層），晚點討論', `- 2026-12-08 ${long}`, '- not a date line', ''].join('\n'))
@@ -3140,9 +3359,9 @@ test('notes: notes.md parsed (date, task, 📌, text; other lines left out); NOT
   expect(shown.some(one => one.includes('rotation runbook'))).toBe(false)
   expect(shown.some(one => /^CA-gra.*📝$/.test(one))).toBe(true)
   expect(shown.some(one => /^hand-off.*📝$/.test(one))).toBe(false)
-  // The notes sit right under ≡ FOLDER, above the task part (counters, strip, NEW TASK and RESTORE, cards), in a dim rounded box of their own.
+  // The notes sit right under the FOLDER panel, above the task part (counters, strip, NEW TASK and RESTORE, cards), in a dim rounded box of their own.
   const notesAt = shown.findIndex(one => one.startsWith('📝 NOTES'))
-  expect(notesAt).toBeGreaterThan(shown.findIndex(one => one.includes('≡ FOLDER')))
+  expect(notesAt).toBeGreaterThan(shown.indexOf(' FOLDER '))
   expect(notesAt).toBeLessThan(shown.indexOf('need you'))
   expect(notesAt).toBeLessThan(shown.findIndex(one => one.includes('NEW TASK')))
   const box = await $.ui.mount(PANE)
@@ -3279,7 +3498,8 @@ test('tabs: an icon per module at the top, 8 × 8 pixels in half blocks, one col
   expect(jira.isBold).toBe(false)
   let shown = await texts()
   expect(await $.ui.mount(PANE).then(async one => { const frames = await one.findAll({ type: 'Box', key: 'tab-box-manager' }); await one.unmount(); return frames })).toEqual([])
-  expect(shown.findIndex(one => one === 'Secretary')).toBeLessThan(shown.findIndex(one => one.includes('≡ FOLDER')))
+  expect(shown.findIndex(one => one === ' FOLDER ')).toBeGreaterThan(-1)
+  expect(shown.findIndex(one => one === 'Secretary')).toBeLessThan(shown.findIndex(one => one === ' FOLDER '))
   expect(shown.some(one => one.startsWith('── manager ─'))).toBe(true)
   expect(shown).toContain('need you')
 
@@ -3297,7 +3517,7 @@ test('tabs: an icon per module at the top, 8 × 8 pixels in half blocks, one col
   expect(shown).toContain('No tickets yet.')
   expect(shown.some(one => one.includes(`writes ${ticketsPath}`))).toBe(true)
   expect(shown).not.toContain('need you')
-  expect(shown.some(one => one.includes('≡ FOLDER'))).toBe(false)
+  expect(shown).not.toContain(' FOLDER ')
 
   // The file written: a head line, one row per ticket (a CJK summary cut by cells to the pane); a ticket missing a key part left out.
   files.set(ticketsPath, JSON.stringify({ at: '2026-12-09T10:00:00Z', query: 'assignee = currentUser()', tickets: [
@@ -3349,16 +3569,24 @@ test('an open card whose progress.md is huge (a 50,000-character Now, 120 questi
   await settled()
   await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
   await settled()
-  const pane = await $.ui.mount(PANE)
+  let pane = await $.ui.mount(PANE)
   const tree = await pane.drawn()
   const shown = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
-  await pane.unmount()
   expect(JSON.stringify(tree).length).toBeLessThan(40_000)
   const nowText = shown.find(one => one.startsWith('2026-12-09 [#700]')) ?? ''
   expect(nowText.length).toBeLessThanOrEqual(602)
   expect(nowText.endsWith(' …')).toBe(true)
-  expect(shown.filter(one => /^\d+\. \d+\. Press ✓/.test(one))).toHaveLength(5)
-  expect(shown).toContain('… 115 more questions in progress.md')
+  expect(shown).toContain(' ASK 120 ')
+  // The ASK tab: its first 5 questions and how many more.
+  await pane.press({ key: 'progress-tab-ask-CA-graphmail' })
+  await settled()
+  await pane.unmount()
+  pane = await $.ui.mount(PANE)
+  const asked = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
+  expect(JSON.stringify(await pane.drawn()).length).toBeLessThan(40_000)
+  await pane.unmount()
+  expect(asked.filter(one => /^\d+\. \d+\. Press ✓/.test(one))).toHaveLength(5)
+  expect(asked).toContain('… 115 more questions in progress.md')
 
   // The ways back without a restart: /dispatch show <no such task> and /dispatch close both close every card, and say so.
   const run = async (args: string): Promise<string> => ((await $.command.run({ command: 'dispatch', args, ...RUN })) as { text?: string }).text ?? ''
