@@ -3783,7 +3783,7 @@ test('one read of the session list serves each look: the cards and the secretary
   expect(reads() - before).toBe(2)
 })
 
-test('a renamed secretary (as on 2026-12-10, listed as "secretary-jira-comment-approval") is still found, by its session id and folder: the request goes to it by id, never a second start; a start that never shows up is one try, not retried; the renamed session knows it is the secretary', async ($, on) => {
+test('a renamed secretary (as on 2026-12-10, listed as "secretary-jira-comment-approval") is still found, by its session id and folder; never --resume: stopped and started fresh for new settings, session.json keeps only an id with a conversation file (not e3177ebe); a failed start is one try and names the reason Claude gives', async ($, on) => {
   const files = sessionFiles()
   const dir = 'C:\\Mgr\\secretary'
   const session = 'abcd0000-0000-0000-0000-000000000001'
@@ -3806,22 +3806,25 @@ test('a renamed secretary (as on 2026-12-10, listed as "secretary-jira-comment-a
   const starts = (): string[][] => runs.filter(run => run.argv.includes('--bg')).map(run => [...run.argv])
   const lastOf = (id: string): Record<string, unknown> | undefined => (files.get(`${dir}\\requests.jsonl`) ?? '').trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>).filter(one => one.id === id).at(-1)
 
-  // Found by session.json's id though renamed: stopped and woken by that id for the new settings (never a second one), and the request goes to it by its id.
+  // Found by session.json's id though renamed: stopped for the new settings (never a second one), a fresh one started with its full options (never --resume), and the request goes to that one by its id.
   const said = await call('#1')
-  expect(said).toContain('Sent to the secretary')
-  expect(starts().filter(argv => argv.includes('--name'))).toEqual([])
-  expect(starts()).toEqual([['claude', '--bg', '--resume', session]])
+  expect(said).toContain('Sent to the secretary (started fresh with the permissions now in force)')
+  expect(starts()).toEqual([['claude', '--bg', '--name', 'dispatch-secretary', '--permission-mode', 'dontAsk', '--append-system-prompt-file', `${dir}\\rules.md`]])
   expect(runs.filter(run => run.argv[1] === 'stop').map(run => run.argv[2])).toEqual(['abcd0000'])
   expect(sends).toHaveLength(1)
-  expect(sends[0]?.to).toBe(session)
+  expect(sends[0]?.to).toBe(CA_SESSION)
+  // The fresh one has no conversation file yet: session.json keeps no id for it (as e3177ebe should not have been kept).
+  expect(JSON.parse(files.get(`${dir}\\session.json`) ?? '{}').sessionId).toBeUndefined()
+  for (const each of listed) delete each.pid
 
   // session.json names a session that is gone, and the one running in the folder is another copy: that one is used (and kept in session.json), none started.
   const one = String(JSON.parse(files.get(`${dir}\\requests.jsonl`)?.trim().split('\n').at(-1) ?? '{}').id ?? '')
   files.set(`${dir}\\reports.jsonl`, `${JSON.stringify({ at: 'x', session: 's', answer: `STATUS: DONE request ${one}\nRead.` })}\n`)
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
-  delete listed[0]?.pid
   listed.push({ id: 'c0bb0000', name: 'secretary-jira-comment-approval', sessionId: 'c0bb0000-0000-0000-0000-000000000002', pid: 4, status: 'idle', cwd: dir })
+  // It has a conversation file (it ran a request): session.json may keep it.
+  files.set('C:\\Home\\.claude\\projects\\C--Mgr-secretary\\c0bb0000-0000-0000-0000-000000000002.jsonl', '{}\n')
   const settingsNow = files.get(`${dir}\\.claude\\settings.local.json`) ?? ''
   files.set(`${dir}\\session.json`, JSON.stringify({ sessionId: session, settings: settingsNow }))
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
@@ -3836,9 +3839,23 @@ test('a renamed secretary (as on 2026-12-10, listed as "secretary-jira-comment-a
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
 
-  // None running, and the one started never shows up in the list: one try, the request failed and said so, and the tick does not start again.
+  // As on 2026-12-10: session.json names e3177ebe, an idle copy that never got a prompt (no conversation file), not running. Nothing resumes it: a fresh start.
+  for (const each of listed) delete each.pid
+  const e3177ebe = 'e3177ebe-1ca6-4e92-b399-50f06737424f'
+  files.set(`${dir}\\session.json`, JSON.stringify({ sessionId: e3177ebe }))
+  const startsAt = starts().length
+  expect(await call('#e3')).toContain('Sent to the secretary (started')
+  expect(starts().slice(startsAt).map(argv => argv.includes('--resume'))).toEqual([false])
+  expect(JSON.parse(files.get(`${dir}\\session.json`) ?? '{}').sessionId).toBeUndefined()
+  const e3 = String(JSON.parse(files.get(`${dir}\\requests.jsonl`)?.trim().split('\n').at(-1) ?? '{}').id ?? '')
+  files.set(`${dir}\\reports.jsonl`, `${files.get(`${dir}\\reports.jsonl`) ?? ''}${JSON.stringify({ at: 'z', session: 's', answer: `STATUS: DONE request ${e3}\nRead.` })}\n`)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // None running, and the one started fails (its job says why, as 244a5128's did): one try, the request failed with Claude's reason, and the tick does not start again.
   for (const each of listed) delete each.pid
   files.set(`${dir}\\session.json`, JSON.stringify({}))
+  files.set('C:\\Home\\.claude\\jobs\\99990000\\state.json', JSON.stringify({ state: 'failed', detail: `source session ${e3177ebe} not found` }))
   isLost = true
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
   await settled()
@@ -3847,6 +3864,7 @@ test('a renamed secretary (as on 2026-12-10, listed as "secretary-jira-comment-a
   const three = String(JSON.parse(files.get(`${dir}\\requests.jsonl`)?.trim().split('\n').at(-1) ?? '{}').id ?? '')
   expect(failed).toContain('Approved, but the secretary did not come up')
   expect(failed).toContain('the request is not tried again')
+  expect(failed).toContain(`not started: claude's job 99990000 failed: source session ${e3177ebe} not found`)
   expect(starts().length).toBe(before + 1)
   expect(lastOf(three)?.status).toBe('failed')
   await $.command.run({ command: 'dispatch', args: '', ...RUN })

@@ -3,7 +3,7 @@ import type { Listed } from './types'
 import { TOOL_PREFIX, here } from './constants'
 import { readText } from './config'
 import { rulePathOf } from './permissions'
-import { claude, liveOf, recentSessions, sessionNameOf, waitListed } from './sessions'
+import { claude, listSessions, liveOf, recentSessions, sessionNameOf } from './sessions'
 import { stampOf } from './refs'
 import { join, keyOf } from './util'
 
@@ -277,47 +277,85 @@ export async function secretaryLive($: EngineInterface, folder: string): Promise
 /** The short id `claude --bg` names in its answer ("backgrounded · 1a2b3c4d · …"), or undefined. */
 export const backgroundedIdOf = (out: string): string | undefined => /backgrounded\s*·\s*([0-9a-f]{6,})/i.exec(out)?.[1]?.toLowerCase()
 
+/** The home folder (USERPROFILE, else HOME), where Claude keeps conversations and background jobs. */
+async function homeOf($: EngineInterface): Promise<string | undefined> {
+  return (await $.env.get('USERPROFILE').catch(() => undefined)) ?? (await $.env.get('HOME').catch(() => undefined))
+}
+
+/** Where Claude keeps a session's conversation: <home>\.claude\projects\<its folder, each sign but letters and digits as ->\<id>.jsonl. */
+export const conversationPathOf = (home: string, dir: string, sessionId: string): string => join(home, '.claude', 'projects', dir.replace(/[^A-Za-z0-9]/g, '-'), `${sessionId.toLowerCase()}.jsonl`)
+
+/** Whether a session has a conversation file: one that never got a prompt has none (as e3177ebe on 2026-12-10). */
+async function hasConversation($: EngineInterface, dir: string, sessionId: string | undefined): Promise<boolean> {
+  const home = await homeOf($)
+  if (home === undefined || sessionId === undefined || sessionId === '') return false
+
+  return $.fs.exists(conversationPathOf(home, dir, sessionId)).catch(() => false)
+}
+
+/** Why a background job ended, from <home>\.claude\jobs\<short id>\state.json (its "detail" where its state is failed), or undefined while it has not failed. */
+async function jobFailureOf($: EngineInterface, short: string | undefined): Promise<string | undefined> {
+  const home = await homeOf($)
+  if (home === undefined || short === undefined) return undefined
+  const state = await readJson<{ state?: string; detail?: string }>($, join(home, '.claude', 'jobs', short, 'state.json'), {})
+
+  return state.state === 'failed' ? (state.detail ?? 'failed') : undefined
+}
+
+/** How many times a new start is looked for in the session list (about 15 s); a job that failed ends the looking at once. */
+const START_LOOKS = 40
+
 /**
  * Makes sure the secretary runs with the settings now in force: writes them;
- * where it runs with older ones and is idle, stops and wakes it (its saved
- * session, so it keeps its conversation); where it is not running, starts or
- * wakes it. Answers what it did, or why not.
+ * where it runs with older ones and is idle, stops it and starts a fresh one
+ * (never --resume: a resumed copy got a new id and no conversation file, and
+ * resuming that later failed, "source session … not found"); where none runs,
+ * starts a fresh one, always with its name, dontAsk and its rules file. Each
+ * request stands alone, so nothing of an earlier conversation is needed.
+ * session.json keeps an id only where it has a conversation file. Answers
+ * what it did, or why not (a failed start: Claude's own reason).
  */
 export async function readySecretary($: EngineInterface, folder: string): Promise<string> {
   const dir = secretaryDirOf(folder)
   const settings = await keepSecretaryFiles($, folder)
   const kept = await keptSessionOf($, folder)
   const live = secretaryAmong(await recentSessions($), folder, kept.sessionId)
-  // The one running is the secretary (found by its folder where session.json named another): session.json follows it.
+  // The one running is the secretary (found by its folder where session.json named another): session.json follows it once it has a conversation file.
   const liveId = live?.sessionId?.toLowerCase()
-  if (liveId !== undefined && liveId !== (kept.sessionId ?? '').toLowerCase()) {
+  if (liveId !== undefined && liveId !== (kept.sessionId ?? '').toLowerCase() && (await hasConversation($, dir, liveId))) {
     await $.fs.write(fileOf(folder, 'session.json'), `${JSON.stringify({ sessionId: liveId, settings: kept.settings }, null, 2)}\n`)
     kept.sessionId = liveId
   }
   if (live !== undefined && kept.settings === settings) return 'running'
   // Busy by its listing, or by the mod's own record: a request sent and not reported (the listing may still say idle just after a send).
   if (live !== undefined && (live.status === 'busy' || inFlightOf(await readRequests($, folder), Date.now()) !== undefined)) return 'busy: the new permissions apply after its current request'
-  // Never a second one: the running one is stopped before it is woken again with the new settings.
+  // Never a second one: the running one is stopped before a fresh one starts with the new settings.
   if (live?.id !== undefined) await claude($, ['stop', live.id]).catch(() => undefined)
   const name = sessionNameOf(SECRETARY)
-  const ran =
-    kept.sessionId !== undefined
-      ? await claude($, ['--bg', '--resume', kept.sessionId], dir, 60_000)
-      : await claude($, ['--bg', '--name', name, '--permission-mode', 'dontAsk', '--append-system-prompt-file', fileOf(folder, 'rules.md')], dir, 60_000)
+  const ran = await claude($, ['--bg', '--name', name, '--permission-mode', 'dontAsk', '--append-system-prompt-file', fileOf(folder, 'rules.md')], dir, 60_000)
   if (ran === undefined) return 'not started: the claude command could not be run'
   if (/not trusted/i.test(ran.out)) return `not started: Claude does not trust ${dir} yet (open Claude there once and accept)`
-  // Found by the id claude names (whatever the session is called), else by session.json's id, else by its name.
+  // Found by the id claude names (whatever the session is called), else by its name; a job that failed is said at once, with Claude's reason.
   const short = backgroundedIdOf(ran.out)
-  const keptId = (kept.sessionId ?? '').toLowerCase()
-  const listed = await waitListed($, one => {
-    const sessionId = (one.sessionId ?? '').toLowerCase()
+  let listed: Listed | undefined
+  for (let look = 0; look < START_LOOKS && listed === undefined; look++) {
+    listed = (await listSessions($))?.find(one => {
+      if (one.pid === undefined) return false
+      const sessionId = (one.sessionId ?? '').toLowerCase()
 
-    return (short !== undefined && ((one.id ?? '').toLowerCase() === short || sessionId.startsWith(short))) || (keptId !== '' && sessionId === keptId) || (one.name ?? '').toLowerCase() === name.toLowerCase()
-  })
+      return (short !== undefined && ((one.id ?? '').toLowerCase() === short || sessionId.startsWith(short))) || (one.name ?? '').toLowerCase() === name.toLowerCase()
+    })
+    if (listed !== undefined) break
+    const failed = await jobFailureOf($, short)
+    if (failed !== undefined) return `not started: claude's job ${short ?? '?'} failed: ${failed}`
+  }
   if (listed === undefined) return `not started: claude answered "${ran.out.trim().slice(0, 200)}"`
-  await $.fs.write(fileOf(folder, 'session.json'), `${JSON.stringify({ sessionId: (listed.sessionId ?? kept.sessionId ?? '').toLowerCase(), settings }, null, 2)}\n`)
+  // A fresh session has no conversation file until its first request: session.json keeps no id for it yet (the folder finds it meanwhile).
+  const newId = (listed.sessionId ?? '').toLowerCase()
+  const keptNow = (await hasConversation($, dir, newId)) ? newId : undefined
+  await $.fs.write(fileOf(folder, 'session.json'), `${JSON.stringify({ sessionId: keptNow, settings }, null, 2)}\n`)
 
-  return kept.sessionId !== undefined ? 'woken with the permissions now in force' : 'started'
+  return live !== undefined ? 'started fresh with the permissions now in force' : 'started'
 }
 
 /**
@@ -389,8 +427,8 @@ async function deliver($: EngineInterface, folder: string, request: SecretaryReq
     'Commands, exactly these:',
     ...request.commands.map(command => `- ${command}`),
   ].join('\n')
-  // Sent to the session by its id (session.json, kept by readySecretary), never by a name it may no longer carry.
-  const sessionId = (await keptSessionOf($, folder)).sessionId
+  // Sent to the running secretary by its session id (as listed), never by a name it may no longer carry.
+  const sessionId = (await secretaryLive($, folder))?.sessionId ?? (await keptSessionOf($, folder)).sessionId
   const to = sessionId === undefined || sessionId === '' ? sessionNameOf(SECRETARY) : { sessionId }
   const sent = await $.session.send({ to, text }).catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
   await logSecretary($, folder, { event: 'sent', request: request.id, task: request.task, ref: request.ref, delivered: sent.isDelivered })
