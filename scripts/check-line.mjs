@@ -9,7 +9,8 @@
 // Manager's view (hooks/manager/view.tsx) uses the shell only through the
 // design kit's type and the manifest type. A module's rules stay in the
 // module: the Manager's rules text (hooks/core/rules.tsx) names none of the
-// Secretary's section or tools. (The plugin tests cannot read sources: a test
+// Secretary's section or tools, and the core's tool code (hooks/core/reports.tsx)
+// holds no module's tool spec. (The plugin tests cannot read sources: a test
 // may import only the mod's own files and "claude-code".)
 // Exit 0: the line holds; 1: it is crossed (each crossing listed).
 
@@ -23,6 +24,8 @@ const FROM_MANAGER = { 'shell/pane.tsx': ['managerViewOf'], 'shell/registry.tsx'
 const VIEW_FROM_SHELL = ['DesignKit', 'PaneModule']
 /** Text that belongs to a module's own rules, never to the Manager's (step B4). */
 const MODULE_RULES = { 'core/rules.tsx': ['## The secretary', 'request_secretary', 'propose_capability'] }
+/** Tool specs belong to the module that declares them in its manifest (step B1): the core's tool code names none. */
+const MODULE_TOOLS = { 'core/reports.tsx': ['start_executor', 'send_executor', 'stop_executor', 'open_trust_window', 'snapshot_task', 'request_secretary', 'propose_capability'].map(name => `name: '${name}'`) }
 
 /** The names each import line takes, by the path it takes them from. */
 function importsOf(file) {
@@ -51,6 +54,11 @@ for (const [from, names] of Object.entries(importsOf('manager/view.tsx'))) {
 for (const [file, words] of Object.entries(MODULE_RULES)) {
   const text = readFileSync(join(hooks, file), 'utf-8')
   for (const word of words.filter(one => text.includes(one))) crossings.push(`${file} holds "${word}": that rule belongs to its module's ruleSections`)
+}
+
+for (const [file, words] of Object.entries(MODULE_TOOLS)) {
+  const text = readFileSync(join(hooks, file), 'utf-8')
+  for (const word of words.filter(one => text.includes(one))) crossings.push(`${file} holds the tool spec ${word}: it belongs to its module's manifest (tools)`)
 }
 
 if (crossings.length === 0) {

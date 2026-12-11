@@ -1,4 +1,4 @@
-import type { EngineInterface, RenderChildren, RenderElement, RenderInput } from 'claude-code'
+import type { EngineInterface, RenderChildren, RenderElement, RenderInput, ToolSpec } from 'claude-code'
 import type { PixelIcon } from '../core/draw'
 import type { ExecutorMode } from '../core/types'
 import { here } from '../core/constants'
@@ -27,14 +27,14 @@ export type CardKey = { key: string; name: string; text: string; press: () => vo
 /** A tab a module adds to a task's open card (extension point of the Manager; wired from step B). */
 export type CardTab = { id: string; title: string; rows: () => RenderChildren[] }
 
-/** A tool a module registers for the session (wired from step B; today all tools are in core/reports.tsx). */
-export type ModuleTool = { name: string; description: string; inputSchema: Record<string, unknown> }
+/** A tool a module registers for the manager session (session mode): the engine's own ToolSpec. */
+export type ModuleTool = ToolSpec
 
 /**
  * What a module is, for the shell: one per tab. The first fields place it in
  * the tab strip; `order`, `isDefaultOn` and `requires` decide whether it is
  * on; the rest are optional hooks. `rules`, `badge`, `outline` and `busy` are
- * used now (`ruleSections` too); `cardKeys`, `cardTabs`, `tools`, `settings` and `state` name the
+ * used now (`ruleSections` and `tools` too); `cardKeys`, `cardTabs`, `settings` and `state` name the
  * extension points a module will use from step B (roadmap-core.md).
  */
 export type ModuleManifest = {
@@ -69,7 +69,7 @@ export type ModuleManifest = {
   cardKeys?: (taskId: string) => CardKey[]
   /** Tabs it adds to a task's open card (step B). */
   cardTabs?: (taskId: string) => CardTab[]
-  /** Tools it registers (step B). */
+  /** Tools it registers in the manager session (session mode), while it is on; a call of one while it is off is refused (the engine cannot unregister). */
   tools?: ModuleTool[]
   /** Its settings and their defaults (step B). */
   settings?: Record<string, unknown>

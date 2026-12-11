@@ -3287,6 +3287,45 @@ test('modules: one manifest shape for every tab (order, default, requires, featu
   expect(JSON.parse(files.get('C:\\Home\\.claude\\dispatch.json') ?? '{}').modules).toEqual({ jira: true })
 })
 
+test('tools per module: each module declares its tools in its manifest; only the modules on register theirs (in tab order); a module switched off later keeps its tools until a restart, and their calls are refused', async ($, on) => {
+  // The manifests: the Manager's five, the Secretary's two, Jira none.
+  const namesOf = (id: string): string[] => (allModules().find(one => one.id === id)?.tools ?? []).map(one => one.name)
+  expect(namesOf('manager')).toEqual(['start_executor', 'send_executor', 'stop_executor', 'open_trust_window', 'snapshot_task'])
+  expect(namesOf('secretary')).toEqual(['request_secretary', 'propose_capability'])
+  expect(namesOf('jira')).toEqual([])
+
+  // The Secretary off at start: only the Manager's tools are registered.
+  const files = sessionFiles()
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', modules: { secretary: false } }))
+  const { tools } = sessionEngine(on, 'C:\\Mgr', files, { store: new Map() })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  expect(tools).toEqual(['start_executor', 'send_executor', 'stop_executor', 'open_trust_window', 'snapshot_task'])
+  const call = async (tool: string, input: Record<string, unknown>): Promise<string> => String((await $.tool.call({ tool: `mcp__dispatch__${tool}`, ...input } as never)).result ?? '')
+  // A call of an off module's tool (registered before it was switched off: the engine cannot unregister) is refused in one line.
+  expect(await call('request_secretary', { task: 'CA-graphmail', ref: '#5', what: 'x', commands: ['ls'], capability: 'jira-read' })).toBe('request_secretary: the Secretary module is off.')
+  expect(await call('propose_capability', { name: 'x', rules: ['Bash(ls:*)'] })).toBe('propose_capability: the Secretary module is off.')
+  expect(files.has('C:\\Mgr\\secretary\\requests.jsonl')).toBe(false)
+  // A tool no module declares.
+  expect(await call('no_such_tool', {})).toBe('No dispatch tool no_such_tool.')
+
+  // The Manager off too (Jira on), switched at /dispatch: its tools stay registered until a restart, their calls refused.
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', modules: { manager: false, jira: true } }))
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  expect(await call('stop_executor', { task: 'CA-graphmail' })).toBe('stop_executor: the Manager module is off.')
+  expect(await call('start_executor', { task: 'CA-graphmail', message: '[#5] go' })).toBe('start_executor: the Manager module is off.')
+})
+
+test('tools per module: with the Manager off at start (Jira on), no tool is registered', async ($, on) => {
+  const files = sessionFiles()
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', modules: { manager: false, jira: true } }))
+  const { tools } = sessionEngine(on, 'C:\\Mgr', files, { store: new Map() })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  expect(tools).toEqual([])
+})
+
 test('rules per module: the Secretary carries its own section of the session rules (where it always stood, after Commit, push); off, the rules do not mention it; subagent mode has none', async ($, on) => {
   const files = sessionFiles()
   sessionEngine(on, 'C:\\Mgr', files, { store: new Map() })

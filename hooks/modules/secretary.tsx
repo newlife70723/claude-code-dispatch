@@ -1,4 +1,4 @@
-import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
+import type { EngineInterface, RenderElement, RenderInput, ToolSpec } from 'claude-code'
 import type { PixelIcon } from '../core/draw'
 import type { ExecutorMode } from '../core/types'
 import type { PaneModule } from '../shell/registry'
@@ -277,7 +277,46 @@ export function secretaryRuleSections(_folder: string, mode: ExecutorMode): stri
   ]
 }
 
+/**
+ * The Secretary's tools for the manager session (session mode): registered
+ * while the Secretary is on, answered by serveTool (core/reports.tsx). The
+ * secretary session's own tools (secretary_delete, propose_capability) are
+ * registered in that session (core/secretary.tsx).
+ */
+export const SECRETARY_MANAGER_TOOLS: ToolSpec[] = [
+  {
+    name: 'request_secretary',
+    description:
+      'Asks the secretary (a background session of its own) to do outward or privileged work an executor may not: Azure uploads, Jira writes, deletes under E:\\ (moved to a trash), mail and the like. The person approves the exact commands in the mod\'s own question, or, where the capability is off, in the secretary tab (Allow once / Keep on / Refuse). The report comes back as "[dispatch] Report from secretary".',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task: { type: 'string', description: 'The task the request is for (its id), or "-".' },
+        ref: { type: 'string', description: 'The reference number it answers, "#<n>".' },
+        what: { type: 'string', description: 'What to do and why, in a sentence, for the person.' },
+        commands: { type: 'array', items: { type: 'string' }, description: 'The exact commands, one each: a Bash command; a tool call as its full name, a space, then its arguments as JSON (e.g. mcp__claude_ai_Atlassian_Rovo__editJiraIssue {"cloudId":"…","issueIdOrKey":"ABC-1","fields":{…}}), where a long body (such as ADF) may be given as the string "file:<full path>" of a file the secretary reads and passes in; or for a delete the full paths under E:\\.' },
+        capability: { type: 'string', description: 'The catalog id it needs: jira-read, jira-comment, jira-edit, jira-create, jira-worklog, confluence-edit, mail-draft, mail-send, az-read, az-upload, az-any, delete-e, pkg-install, or one the person added.' },
+      },
+      required: ['what', 'commands', 'capability'],
+    },
+  },
+  {
+    name: 'propose_capability',
+    description: 'Proposes a new capability for the secretary\'s catalog (a name, its exact rules, a risk, why); the person approves or refuses it in the secretary tab.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Its name for the pane (Chinese is fine).' },
+        rules: { type: 'array', items: { type: 'string' }, description: 'Bash(<command prefix>:*), exact mcp__<server>__<tool> names, or WebFetch(domain:<host>).' },
+        risk: { type: 'string', enum: ['low', 'mid', 'high'] },
+        why: { type: 'string', description: 'Which request needs it.' },
+      },
+      required: ['name', 'rules'],
+    },
+  },
+]
+
 export function secretaryModule(): PaneModule {
   // On by default. It needs the Manager: its requests come from the manager session (request_secretary), its reports go back to it.
-  return { id: 'secretary', icon: '📋', title: 'secretary', label: 'Secretary', pixels: SECRETARY_ICON, order: 1, isDefaultOn: true, requires: ['manager'], ruleSections: secretaryRuleSections, badge: waitingCountOf, outline: SECRETARY_OUTLINE, busy: isSecretaryBusy }
+  return { id: 'secretary', icon: '📋', title: 'secretary', label: 'Secretary', pixels: SECRETARY_ICON, order: 1, isDefaultOn: true, requires: ['manager'], ruleSections: secretaryRuleSections, badge: waitingCountOf, outline: SECRETARY_OUTLINE, busy: isSecretaryBusy, tools: SECRETARY_MANAGER_TOOLS }
 }

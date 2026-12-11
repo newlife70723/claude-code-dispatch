@@ -24,6 +24,7 @@ import { GIT_MARK_MS } from '../core/constants'
 import { ASK_CAP, LINE_CAP, NOW_CAP } from '../core/constants'
 import { cappedOf } from '../core/util'
 import type { DesignKit } from '../shell/kit'
+import { MANAGER_TOOLS } from './tools'
 
 /**
  * The Manager's view (the core's own tab, always there): the FOLDER panel
@@ -784,5 +785,5 @@ export const MANAGER_ICON: PixelIcon = {
 /** The Manager's tab in the tab strip (its view: managerViewOf, drawn by the shell). */
 export function managerModule(): PaneModule {
   // Shipped with the shell, on by default; can be switched off (dispatch.json "modules": { "manager": false }).
-  return { id: 'manager', icon: '🧭', title: 'manager', label: 'Manager', pixels: MANAGER_ICON, order: 0, isDefaultOn: true }
+  return { id: 'manager', icon: '🧭', title: 'manager', label: 'Manager', pixels: MANAGER_ICON, order: 0, isDefaultOn: true, tools: MANAGER_TOOLS }
 }

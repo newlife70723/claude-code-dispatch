@@ -10,6 +10,8 @@ import { countOf, inRefTurn, keepSent, refLineOf, reportNumberOf, seeRef, sendNo
 import { givenCountOf, givenFileCountOf, keepConversation, listSessions, liveOf, recentSessions, sendExecutor, sessionNameOf, startExecutor, stopExecutor, taskFolderOf } from './sessions'
 import { packSnapshot } from './snapshots'
 import { join, keyOf } from './util'
+import type { ModuleManifest } from '../shell/registry'
+import { allModules, isModuleOn, paneModules } from '../shell/registry'
 
 /** Each report of a task's executor session, one JSON line each, appended by the session. */
 const REPORTS_FILE = 'reports.jsonl'
@@ -18,90 +20,24 @@ const REPORTS_FILE = 'reports.jsonl'
 export const sessionStateOf = (one: Listed | undefined): string =>
   one === undefined ? 'stopped' : one.status === 'busy' ? 'working' : one.state === 'blocked' ? 'waiting in its session' : 'idle'
 
-/** The tools the manager calls in session mode. */
-const SESSION_TOOLS = [
-  {
-    name: 'start_executor',
-    description:
-      "Starts a task's executor as a background Claude session of its own (named dispatch-<task>, in the repo the task's brief.md names), records it on the brief's \"- Session:\" line, and gives it the message. Its reports are held on the task's card (one line \"[dispatch] <task> #<n> <STATUS> — report held (✉)\" comes to you) and reach you as \"[dispatch] Report from <task>\" when the person presses ✉. Refused while reports are held for the task.",
-    inputSchema: {
-      type: 'object',
-      properties: { task: { type: 'string', description: 'The task id (its folder name under tasks/).' }, message: { type: 'string', description: 'The message, starting with "[#<n>] ".' } },
-      required: ['task', 'message'],
-    },
-  },
-  {
-    name: 'send_executor',
-    description: "Sends a message to a task's executor session; a stopped one is woken from the brief's Session line first. Its report is held on the task's card (you get one line) and reaches you as a \"[dispatch] Report from <task>\" message when the person presses ✉. Refused while reports are held for the task.",
-    inputSchema: {
-      type: 'object',
-      properties: { task: { type: 'string', description: 'The task id.' }, message: { type: 'string', description: 'The message, starting with "[#<n>] ".' } },
-      required: ['task', 'message'],
-    },
-  },
-  {
-    name: 'stop_executor',
-    description: "Stops a task's executor session (its conversation is kept; send_executor wakes it).",
-    inputSchema: { type: 'object', properties: { task: { type: 'string', description: 'The task id.' } }, required: ['task'] },
-  },
-  {
-    name: 'open_trust_window',
-    description: "Opens a terminal window in a task's repo (or, for task \"secretary\", the secretary's folder) running Claude, so the person answers Claude's own folder-trust question. Only after the person said yes.",
-    inputSchema: { type: 'object', properties: { task: { type: 'string', description: 'The task id, or "secretary".' } }, required: ['task'] },
-  },
-  {
-    name: 'snapshot_task',
-    description:
-      'Packs a task into one snapshot file under <task root>\\_snapshots: brief.md (with an exact Repo / worktree line), progress.md, the hand-off note, repo, branch, HEAD, its tasks.md row and open questions. Refuses where anything looks like a secret, and says what and where.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        task: { type: 'string', description: 'The task id.' },
-        note: { type: 'string', description: "The hand-off note's full path (from the executor's HANDED_OFF report). Left out: the newest note in the task folder's hand-off folder." },
-        repo: { type: 'string', description: 'The repo\'s full path, only where the brief\'s "Repo / worktree:" line is not one exact path (the tool says so).' },
-        noRepo: { type: 'boolean', description: 'True for a task with no repo of its own (a brief whose Repo line says none counts as that already).' },
-      },
-      required: ['task'],
-    },
-  },
-  {
-    name: 'request_secretary',
-    description:
-      'Asks the secretary (a background session of its own) to do outward or privileged work an executor may not: Azure uploads, Jira writes, deletes under E:\\ (moved to a trash), mail and the like. The person approves the exact commands in the mod\'s own question, or, where the capability is off, in the secretary tab (Allow once / Keep on / Refuse). The report comes back as "[dispatch] Report from secretary".',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        task: { type: 'string', description: 'The task the request is for (its id), or "-".' },
-        ref: { type: 'string', description: 'The reference number it answers, "#<n>".' },
-        what: { type: 'string', description: 'What to do and why, in a sentence, for the person.' },
-        commands: { type: 'array', items: { type: 'string' }, description: 'The exact commands, one each: a Bash command; a tool call as its full name, a space, then its arguments as JSON (e.g. mcp__claude_ai_Atlassian_Rovo__editJiraIssue {"cloudId":"…","issueIdOrKey":"ABC-1","fields":{…}}), where a long body (such as ADF) may be given as the string "file:<full path>" of a file the secretary reads and passes in; or for a delete the full paths under E:\\.' },
-        capability: { type: 'string', description: 'The catalog id it needs: jira-read, jira-comment, jira-edit, jira-create, jira-worklog, confluence-edit, mail-draft, mail-send, az-read, az-upload, az-any, delete-e, pkg-install, or one the person added.' },
-      },
-      required: ['what', 'commands', 'capability'],
-    },
-  },
-  {
-    name: 'propose_capability',
-    description: 'Proposes a new capability for the secretary\'s catalog (a name, its exact rules, a risk, why); the person approves or refuses it in the secretary tab.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        name: { type: 'string', description: 'Its name for the pane (Chinese is fine).' },
-        rules: { type: 'array', items: { type: 'string' }, description: 'Bash(<command prefix>:*), exact mcp__<server>__<tool> names, or WebFetch(domain:<host>).' },
-        risk: { type: 'string', enum: ['low', 'mid', 'high'] },
-        why: { type: 'string', description: 'Which request needs it.' },
-      },
-      required: ['name', 'rules'],
-    },
-  },
-] as const
-
+/**
+ * Registers the manager session's tools (session mode): each module that is
+ * on declares its own in its manifest (`tools`), in tab order. The engine has
+ * no unregister: a module switched off later keeps its tools until a restart,
+ * and serveTool refuses their calls.
+ */
 export async function registerTools($: EngineInterface): Promise<void> {
-  for (const tool of SESSION_TOOLS) await $.tool.register({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema, isDeferred: false }).catch(() => undefined)
+  for (const tool of paneModules().flatMap(one => one.tools ?? [])) await $.tool.register({ ...tool, isDeferred: tool.isDeferred ?? false }).catch(() => undefined)
 }
+
+/** The module (on or off) whose manifest declares a tool. */
+const toolOwnerOf = (tool: string): ModuleManifest | undefined => allModules().find(one => (one.tools ?? []).some(spec => spec.name === tool))
 
 /** A manager's call of one of the tools: the reference number kept, the work done, the answer with the next number. */
 export async function serveTool($: EngineInterface, tool: string, call: Record<string, unknown>): Promise<string> {
+  const owner = toolOwnerOf(tool)
+  if (owner === undefined) return `No dispatch tool ${tool}.`
+  if (!isModuleOn(owner.id)) return `${tool}: the ${owner.label} module is off.`
   if (tool === 'request_secretary') return requestSecretary($, call)
   if (tool === 'propose_capability') return proposeCapability($, call, 'manager')
   const asked = typeof call.task === 'string' ? call.task.trim() : ''
