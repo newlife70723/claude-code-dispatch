@@ -1,8 +1,9 @@
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 import type { PixelIcon } from '../core/draw'
+import type { ExecutorMode } from '../core/types'
 import type { PaneModule } from '../shell/registry'
 import type { Capability, Proposal, SecretaryRequest, Toggles } from '../core/secretary'
-import { AMBER, CALM, GREEN, MUTED, TRACK, here } from '../core/constants'
+import { AMBER, CALM, GREEN, MUTED, TOOL_PREFIX, TRACK, here } from '../core/constants'
 import { fitCells } from '../core/util'
 import { MID_ON_MS, activeOf, approveRequest, catalogOf, inFlightOf, decideProposal, keepSecretaryCurrent, readProposals, readRequests, readToggles, refuseRequest, secretaryDirOf, secretaryLive, setCapability } from '../core/secretary'
 import { join } from '../core/util'
@@ -258,7 +259,19 @@ export function drawSecretary($: EngineInterface, e: RenderInput<'Pane'>, room: 
 }
 
 /** The secretary module (tab). */
+/** The secretary's section of the session's rules (session mode only): how the manager asks it for outward work. Off, the rules do not mention it. */
+export function secretaryRuleSections(_folder: string, mode: ExecutorMode): string[] {
+  if (mode !== 'session') return []
+
+  return [
+    '## The secretary',
+    `- Executors are denied outward and privileged work (deletes, az, Jira and Confluence writes, mail, package installs). When one reports it needs such a thing, tell the person what and why; on their go-ahead call ${TOOL_PREFIX}request_secretary with the task, its "#<n>", what, the exact commands and the catalog capability. The person approves those exact commands in the mod's own question, or, where the capability is off, in the secretary tab (Allow once / Keep on / Refuse): never relay a "yes" yourself. The secretary's report comes back as "[dispatch] Report from secretary"; tell the person, and send the result to the task's executor.`,
+    `- A capability not in the catalog: propose it with ${TOOL_PREFIX}propose_capability (its exact rules); the person approves it in the secretary tab. The secretary is no task: no row in tasks.md. Commit and push never go through it (✓ / ↑).`,
+    '',
+  ]
+}
+
 export function secretaryModule(): PaneModule {
   // On by default. It needs the Manager: its requests come from the manager session (request_secretary), its reports go back to it.
-  return { id: 'secretary', icon: '📋', title: 'secretary', label: 'Secretary', pixels: SECRETARY_ICON, order: 1, isDefaultOn: true, requires: ['manager'], badge: waitingCountOf, outline: SECRETARY_OUTLINE, busy: isSecretaryBusy }
+  return { id: 'secretary', icon: '📋', title: 'secretary', label: 'Secretary', pixels: SECRETARY_ICON, order: 1, isDefaultOn: true, requires: ['manager'], ruleSections: secretaryRuleSections, badge: waitingCountOf, outline: SECRETARY_OUTLINE, busy: isSecretaryBusy }
 }

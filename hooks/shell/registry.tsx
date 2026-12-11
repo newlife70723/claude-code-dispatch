@@ -1,5 +1,6 @@
 import type { EngineInterface, RenderChildren, RenderElement, RenderInput } from 'claude-code'
 import type { PixelIcon } from '../core/draw'
+import type { ExecutorMode } from '../core/types'
 import { here } from '../core/constants'
 import { drawJira, jiraModule, refreshJira } from '../modules/jira'
 import { managerModule } from '../manager/view'
@@ -33,7 +34,7 @@ export type ModuleTool = { name: string; description: string; inputSchema: Recor
  * What a module is, for the shell: one per tab. The first fields place it in
  * the tab strip; `order`, `isDefaultOn` and `requires` decide whether it is
  * on; the rest are optional hooks. `rules`, `badge`, `outline` and `busy` are
- * used now; `cardKeys`, `cardTabs`, `tools`, `settings` and `state` name the
+ * used now (`ruleSections` too); `cardKeys`, `cardTabs`, `tools`, `settings` and `state` name the
  * extension points a module will use from step B (roadmap-core.md).
  */
 export type ModuleManifest = {
@@ -57,6 +58,8 @@ export type ModuleManifest = {
   features?: ModuleFeature[]
   /** Lines added to the session's rules (.dispatch/manager.md). */
   rules?: (folder: string) => string[]
+  /** Whole sections (a heading and its lines) added to the session's rules, after the Manager's "Commit, push" (or alone where the Manager is off); `mode`: how executors run. */
+  ruleSections?: (folder: string, mode: ExecutorMode) => string[]
   /** How many things wait for the person in this tab: a badge on the icon's top-right corner (none at 0). */
   badge?: () => number
   /** The icon's outline as pixels (x, y) in order round it: a lit "snake" runs along it while busy() says the tab's work runs. */

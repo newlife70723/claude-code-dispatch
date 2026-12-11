@@ -3287,6 +3287,42 @@ test('modules: one manifest shape for every tab (order, default, requires, featu
   expect(JSON.parse(files.get('C:\\Home\\.claude\\dispatch.json') ?? '{}').modules).toEqual({ jira: true })
 })
 
+test('rules per module: the Secretary carries its own section of the session rules (where it always stood, after Commit, push); off, the rules do not mention it; subagent mode has none', async ($, on) => {
+  const files = sessionFiles()
+  sessionEngine(on, 'C:\\Mgr', files, { store: new Map() })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const rules = (): string => files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
+  const headings = (): string[] => rules().split('\n').filter(line => line.startsWith('## '))
+  // On (the default): its section, in its old place, between "Commit, push" and "A message for a task".
+  const at = headings().indexOf('## The secretary')
+  expect(at).toBeGreaterThan(0)
+  expect(headings().slice(at - 1, at + 2)).toEqual(['## Commit, push', '## The secretary', '## A message for a task'])
+  expect(rules()).toContain('mcp__dispatch__request_secretary with the task')
+  expect(rules()).toContain('mcp__dispatch__propose_capability')
+  // The section comes from the Secretary's own manifest, not the Manager's text.
+  expect(allModules().find(one => one.id === 'secretary')?.ruleSections?.('C:\\Mgr', 'session')[0]).toBe('## The secretary')
+  expect(allModules().find(one => one.id === 'manager')?.ruleSections).toBeUndefined()
+
+  // Off in the settings: the Manager's rules no longer mention it.
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', modules: { secretary: false } }))
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  expect(headings()).not.toContain('## The secretary')
+  expect(rules()).not.toContain('request_secretary')
+  expect(rules()).not.toContain('propose_capability')
+  expect(headings()).toContain('## Commit, push')
+
+  // On again, in subagent mode: no secretary section (as before: it is for sessions only).
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' }))
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  expect(headings()).toContain('## The secretary')
+  await $.command.run({ command: 'dispatch', args: 'executors subagent', ...RUN })
+  await settled()
+  expect(headings()).not.toContain('## The secretary')
+})
+
 /** The manager's one-line notices for held reports, each as "STATUS: <STATUS> #<n>", in order. */
 function noticesOf(prompts: { text: string }[]): string[] {
   return prompts.flatMap(one => {

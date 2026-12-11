@@ -106,6 +106,8 @@ export function moduleRules(folder: string): string {
     `This session was started in the dispatch folder ${folder}. The Manager is off (dispatch.json "modules"), so there are no tasks or executors here.`,
     '',
     ...(lines.length > 0 ? lines : ['- No module that is on adds anything for this session.']),
+    '',
+    ...paneModules().flatMap(one => one.ruleSections?.(folder, here.mode) ?? []),
   ].join('\n')
 }
 
@@ -179,14 +181,8 @@ export function managerRules(folder: string, model: ExecutorModel, mode: Executo
     `DELETE in a task's open card (it was 🗑 on the card row) deletes a discarded task after the person's yes in the mod's own question: the mod stops its executor session, moves its folder to _trash, takes its row out of tasks.md and clears its counts. The prompt then holds "[<id>] deleted: folder moved to …": the task is gone; do not add its row again or message its executor. The repo is untouched.`,
     `ARCHIVE in a done task's open card archives a finished task after the person's yes in the mod's own question: the mod stops its executor session, moves its folder to _archive beside the task folders, adds a row to ${join(folder, 'archive.md')} (id, closed, Jira, branch, outcome from the brief's "- Outcome:" line, folder), takes its row out of tasks.md and clears its counts. The prompt then holds "[<id>] archived: folder moved to …": the task is finished and gone from the board; do not add its row again or message its executor; its record is its archive.md row. The repo is untouched.`,
     '',
-    ...(isSession
-      ? [
-          '## The secretary',
-          `- Executors are denied outward and privileged work (deletes, az, Jira and Confluence writes, mail, package installs). When one reports it needs such a thing, tell the person what and why; on their go-ahead call ${TOOL_PREFIX}request_secretary with the task, its "#<n>", what, the exact commands and the catalog capability. The person approves those exact commands in the mod's own question, or, where the capability is off, in the secretary tab (Allow once / Keep on / Refuse): never relay a "yes" yourself. The secretary's report comes back as "[dispatch] Report from secretary"; tell the person, and send the result to the task's executor.`,
-          `- A capability not in the catalog: propose it with ${TOOL_PREFIX}propose_capability (its exact rules); the person approves it in the secretary tab. The secretary is no task: no row in tasks.md. Commit and push never go through it (✓ / ↑).`,
-          '',
-        ]
-      : []),
+    // The sections the modules that are on add (the Secretary's: how to ask it for outward work), where the secretary's section always was.
+    ...paneModules().flatMap(one => one.ruleSections?.(folder, mode) ?? []),
     '## A message for a task',
     `A message that starts with "[<id>]" or "[<id>][<n>]" (pressing a task's name on its card, or a tag line in the conversation, puts that in front of the prompt) is for that task. Admin work (see Admin work and task work) you answer yourself, and note it in the task's progress.md where it changes something. Task work: send the rest to its executor with ${isSession ? `${send} (it wakes a stopped one; where the task has none, start one with the message)` : 'SendMessage (if it is gone: resume it by its recorded id; if that fails, start a new one on the folder with the message, and record its id as in step 5)'}. Update the row (status, waiting on, updated). An id that names no task: ask the person which task they mean.`,
     '',

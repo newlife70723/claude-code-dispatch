@@ -7,8 +7,10 @@
 // (shell/pane.tsx) and managerModule (shell/registry.tsx), and imports none of
 // the Manager's logic (hooks/core/board, delete, plans, reports, …). The
 // Manager's view (hooks/manager/view.tsx) uses the shell only through the
-// design kit's type and the manifest type. (The plugin tests cannot read
-// sources: a test may import only the mod's own files and "claude-code".)
+// design kit's type and the manifest type. A module's rules stay in the
+// module: the Manager's rules text (hooks/core/rules.tsx) names none of the
+// Secretary's section or tools. (The plugin tests cannot read sources: a test
+// may import only the mod's own files and "claude-code".)
 // Exit 0: the line holds; 1: it is crossed (each crossing listed).
 
 import { readFileSync } from 'node:fs'
@@ -19,6 +21,8 @@ const hooks = join(dirname(fileURLToPath(import.meta.url)), '..', 'hooks')
 const MANAGER_LOGIC = ['board', 'delete', 'git', 'handoff', 'manager', 'marks', 'plans', 'refresh', 'reports', 'sessions', 'snapshots', 'rules', 'secretary', 'context', 'permissions'].map(one => `../core/${one}`)
 const FROM_MANAGER = { 'shell/pane.tsx': ['managerViewOf'], 'shell/registry.tsx': ['managerModule'], 'shell/kit.tsx': [] }
 const VIEW_FROM_SHELL = ['DesignKit', 'PaneModule']
+/** Text that belongs to a module's own rules, never to the Manager's (step B4). */
+const MODULE_RULES = { 'core/rules.tsx': ['## The secretary', 'request_secretary', 'propose_capability'] }
 
 /** The names each import line takes, by the path it takes them from. */
 function importsOf(file) {
@@ -42,6 +46,11 @@ for (const [file, allowed] of Object.entries(FROM_MANAGER)) {
 for (const [from, names] of Object.entries(importsOf('manager/view.tsx'))) {
   if (!from.startsWith('../shell/')) continue
   for (const name of names.filter(one => !VIEW_FROM_SHELL.includes(one))) crossings.push(`manager/view.tsx imports ${name} from ${from}; the Manager may take only ${VIEW_FROM_SHELL.join(', ')} from the shell`)
+}
+
+for (const [file, words] of Object.entries(MODULE_RULES)) {
+  const text = readFileSync(join(hooks, file), 'utf-8')
+  for (const word of words.filter(one => text.includes(one))) crossings.push(`${file} holds "${word}": that rule belongs to its module's ruleSections`)
 }
 
 if (crossings.length === 0) {
