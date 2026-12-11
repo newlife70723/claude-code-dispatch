@@ -106,8 +106,6 @@ export const here = {
   deliveryProblem: undefined as string | undefined,
   /** After a failed hand-over, no new try before this time (ms), so a hook that drops it is not asked every few seconds. */
   retryAt: 0,
-  /** The marks last kept in $.state for a transcript mod, as JSON text; '' before the first. */
-  marks: '',
   chosen: undefined as string | undefined,
   /** The task whose card is open (its chevron pressed); none at the start: every card shows its label and status only. */
   expanded: undefined as string | undefined,

@@ -1914,6 +1914,30 @@ test('the manager gives each task a fixed edge colour and its status light in $.
   expect(writes.length).toBe(count)
 })
 
+test('after a /clear the marks are written again: the new session\'s store holds none, and the next look compares with the store, not with a copy in memory (else every tag line stays plain text, not clickable)', async ($, on) => {
+  engine(on, handoffFiles(), 'C:\\Mgr')
+  on('agent.list', () => ({ value: [] }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not a repo', isStdoutTruncated: false, isStderrTruncated: false } }))
+  const held: { value?: TaskMarks } = {}
+  const writes = stateWrites(on, held)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  expect(writes.length).toBe(1)
+  const kept = writes[0]
+
+  // /clear: no session.start, the store is empty; nothing about the tasks changed.
+  held.value = undefined
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  expect(writes.length).toBe(2)
+  expect(writes[1]).toEqual(kept)
+  expect(held.value).toEqual(kept)
+  // Stored again: the next look writes nothing.
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  expect(writes.length).toBe(2)
+})
+
 test('a session outside the manager folder keeps no marks', async ($, on) => {
   engine(on, handoffFiles(), 'C:\\elsewhere')
   on('agent.list', () => ({ value: [] }))
@@ -3385,13 +3409,25 @@ function noticesOf(prompts: { text: string }[]): string[] {
   })
 }
 
-/** The marks dispatch writes to $.state, in order (the engine's state store stands in here). */
-function stateWrites(on: Parameters<TestBody>[1]): TaskMarks[] {
+/**
+ * The marks dispatch writes to $.state, in order; this stands in for the
+ * engine's state store, and `held.value` is what a read of it gives (the last
+ * write; set it undefined to empty the store, as a /clear's new session does).
+ */
+function stateWrites(on: Parameters<TestBody>[1], held: { value?: TaskMarks } = {}): TaskMarks[] {
   const writes: TaskMarks[] = []
   on('state.set', (_, e) => {
-    if (e.plugin === 'dispatch' && e.key === 'marks') writes.push(e.value as TaskMarks)
+    if (e.plugin === 'dispatch' && e.key === 'marks') {
+      writes.push(e.value as TaskMarks)
+      held.value = e.value as TaskMarks
+    }
 
     return { value: { isSet: true as const, version: writes.length } }
+  })
+  on('state.get', (_, e) => {
+    const isMarks = (e as { plugin?: string; key?: string }).plugin === 'dispatch' && (e as { key?: string }).key === 'marks'
+
+    return { value: { value: isMarks ? held.value : undefined, version: isMarks && held.value !== undefined ? writes.length : 0 } } as never
   })
 
   return writes

@@ -43,13 +43,19 @@ export function marksOf(board: Board, live: readonly { id: string; name?: string
   return { tasks, agents }
 }
 
-/** Keeps the marks where a transcript mod reads them, in the manager session only, and only when they changed. */
+/**
+ * Keeps the marks where a transcript mod reads them, in the manager session
+ * only, and only when they differ from the value stored there now. Compared
+ * with the stored value, not a copy in memory: a /clear starts a new session
+ * (no session.start) whose store holds no marks, and a memory copy would say
+ * "nothing changed" until a task changed, leaving every tag line plain text
+ * and not clickable. Read again at each refresh, so they are back within one.
+ */
 export async function publishMarks($: EngineInterface): Promise<void> {
   if (!here.isManager) return
   const agents = await $.agent.list().catch(() => [])
   const marks = marksOf(here.board, agents)
-  const text = JSON.stringify(marks)
-  if (text === here.marks) return
-  const { isSet } = await $.state.set(MARKS, marks)
-  if (isSet) here.marks = text
+  const stored = await $.state.get(MARKS).catch(() => undefined)
+  if (stored?.value !== undefined && JSON.stringify(stored.value) === JSON.stringify(marks)) return
+  await $.state.set(MARKS, marks)
 }
