@@ -14,7 +14,10 @@
 // take nothing from the Manager's `here`, `here` holds none of the shell's or
 // the Secretary's fields, and every $.store key the hooks use is declared once,
 // in a manifest's `state` (the Manager's MANAGER_STORE_KEYS) or the shell's
-// SHELL_STORE_KEYS. (The plugin tests cannot read sources: a test
+// SHELL_STORE_KEYS. Tests per module (step B5): the Secretary's and the
+// shell's tests stay in their own files (tests/secretary.test.ts,
+// tests/shell.test.ts), not in the Manager's (tests/dispatch.test.ts), and a
+// test file takes shared parts only from tests/helpers.ts. (The plugin tests cannot read sources: a test
 // may import only the mod's own files and "claude-code".)
 // Exit 0: the line holds; 1: it is crossed (each crossing listed).
 
@@ -87,6 +90,23 @@ const declared = lists.flatMap(one => one.names)
 for (const name of used) if (!declared.includes(name)) crossings.push(`the store key ${name} is used but declared in no manifest's state (nor SHELL_STORE_KEYS)`)
 for (const name of new Set(declared)) if (declared.filter(one => one === name).length > 1) crossings.push(`the store key ${name} is declared more than once (${lists.filter(one => one.names.includes(name)).map(one => one.file).join(', ')})`)
 if (used.size === 0 || declared.length === 0) crossings.push('no store key found: the check cannot read the sources')
+
+// Tests per module (B5): a test is in its module's file.
+const tests = join(hooks, '..', 'tests')
+const OWN_TESTS = {
+  'secretary.test.ts': [/^secretary\b/, /^the secretary\b/, /^a renamed secretary\b/],
+  'shell.test.ts': [/^tabs:/, /^modules:/, /^tools per module\b/, /^rules per module\b/, /^state and settings per module\b/],
+}
+const testFiles = readdirSync(tests).filter(name => name.endsWith('.test.ts'))
+for (const name of Object.keys(OWN_TESTS)) if (!testFiles.includes(name)) crossings.push(`tests/${name} is missing: its module's tests belong there`)
+for (const file of testFiles) {
+  const text = readFileSync(join(tests, file), 'utf-8')
+  for (const match of text.matchAll(/^test\((['"])(.*?)\1, /gm)) {
+    const owner = Object.entries(OWN_TESTS).find(([, patterns]) => patterns.some(pattern => pattern.test(match[2])))?.[0]
+    if (owner !== undefined && owner !== file) crossings.push(`tests/${file} holds "${match[2].slice(0, 60)}…": it belongs in tests/${owner}`)
+  }
+  for (const match of text.matchAll(/^import [^\n]* from '(\.\/[^']+)'/gm)) if (match[1] !== './helpers') crossings.push(`tests/${file} imports ${match[1]}: a test file takes shared parts only from ./helpers`)
+}
 
 if (crossings.length === 0) {
   console.log('The shell and the Manager keep their line.')

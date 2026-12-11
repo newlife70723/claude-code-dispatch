@@ -1,0 +1,490 @@
+// The tests' shared engine, fixtures and git stand-ins (one test file per module: dispatch.test.ts the Manager's,
+// secretary.test.ts, shell.test.ts). Not a test file itself.
+
+import { test as engineTest } from 'claude-code/testing'
+import type { TestBody, TestOptions, TestRest } from 'claude-code/testing'
+import type { TaskMarks } from '../types'
+
+/**
+ * Each test's time limit. The default 5 s was passed once (#880) by a test
+ * that takes about 0.6 s, while the machine was busy and the file loaded
+ * cold; the whole file takes about 30 s, so 20 s still catches a hang.
+ */
+export const TIME_LIMIT_MS = 20_000
+
+/** test, with TIME_LIMIT_MS unless the test gives its own. */
+export function test(name: string, ...rest: TestRest): void {
+  const [options, body]: [TestOptions, TestBody] = rest.length === 1 ? [{}, rest[0]] : [rest[0], rest[1]]
+  engineTest(name, { timeoutMs: TIME_LIMIT_MS, ...options }, body)
+}
+
+export const RUN = { origin: { kind: 'composer' as const }, presentation: { isFullscreen: true, columns: 160 } }
+
+export const PANE = {
+  plugin: 'dispatch',
+  surface: 'terminal' as const,
+  component: 'Pane',
+  requestId: 'dispatch',
+  viewport: { columns: 160, rows: 40 },
+  props: { title: 'DISPATCH', isFocused: false, bodyColumns: 53, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} },
+} as const
+
+export const TASKS = [
+  '# Tasks',
+  '',
+  '| Id | Status | Where | Waiting on | Updated |',
+  '|---|---|---|---|---|',
+  '| IUW-2011-secrets | running | E:\\wt\\IUW-2011-secrets | - | 2026-12-04 |',
+  '| CA-graphmail | needs you | E:\\wt\\CA-be | Pat | 2026-12-04 |',
+  '| hand-off-repos | done | C:\\Users\\me\\claude-code-hand-off | - | 2026-12-03 |',
+].join('\n')
+
+export const PROGRESS = ['# Progress: CA-graphmail', '', '## Now', 'Waiting for the time to rotate.', '', '## Next', '- Rotate the ClientSecret', '', '## Questions', '- Rotate now or on Friday?'].join('\n')
+
+export type Files = Map<string, string>
+
+/** What the mod last asked $.ui.open for (the pane's size and background). */
+export let lastOpen: Record<string, unknown> | undefined
+
+/** A task's edge colour as the mod works it out (from the id alone). */
+export function edgeColourOf(id: string): string {
+  const colours = ['#7aa2f7', '#bb9af7', '#2ac3de', '#f7768e', '#73daca', '#e6a0c4']
+  let hash = 2166136261
+  for (const char of id.toLowerCase()) hash = Math.imul(hash ^ (char.codePointAt(0) ?? 0), 16777619) >>> 0
+
+  return colours[hash % colours.length] ?? ''
+}
+
+/** The engine beneath the mod: a file system in memory, a home folder, a session root. */
+export function engine(
+  on: Parameters<TestBody>[1],
+  files: Files,
+  root: string,
+  agents: string[] = [],
+  store = new Map<string, unknown>(),
+  opened: string[] = [],
+  toasts: string[] = [],
+  models: (string | undefined)[] = [],
+  prompts: string[] = [],
+  env: Record<string, string> = {},
+): void {
+  // The tests before session mode run their executors as subagents; the session tests choose 'session'.
+  if (!store.has('executor-mode')) store.set('executor-mode', 'subagent')
+  on('command.register', () => ({ value: { command: 'dispatch' } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.root', () => ({ value: root }))
+  on('env.get', (_, e) => ({ value: e.name === 'USERPROFILE' ? 'C:\\Home' : env[e.name] }))
+  on('fs.read', (_, e) => (files.has(e.path) ? { value: files.get(e.path) ?? '' } : { deny: 'no such file' }))
+  // A folder exists where a file lies in it.
+  on('fs.exists', (_, e) => ({ value: files.has(e.path) || [...files.keys()].some(path => path.toLowerCase().startsWith(`${e.path.toLowerCase().replace(/\\+$/, '')}\\`)) }))
+  on('fs.stat', (_, e) => {
+    if (files.has(e.path)) return { value: { kind: 'file' as const, size: (files.get(e.path) ?? '').length, mtimeMs: 0, isLink: false } }
+    const isDir = [...files.keys()].some(path => path.toLowerCase().startsWith(`${e.path.toLowerCase().replace(/\\+$/, '')}\\`))
+
+    return isDir ? { value: { kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false } } : { deny: 'no such file' }
+  })
+  on('fs.list', (_, e) => {
+    const dir = `${e.path.replace(/\\+$/, '')}\\`
+    const inside = [...files.keys()].filter(path => path.startsWith(dir)).map(path => path.slice(dir.length))
+    const names = inside.filter(rest => !rest.includes('\\'))
+    // A folder in it: the first part of a deeper path.
+    const dirs = [...new Set(inside.filter(rest => rest.includes('\\')).map(rest => rest.split('\\')[0] ?? ''))]
+
+    return {
+      value: [
+        ...names.map(name => ({ name, kind: 'file' as const, size: (files.get(dir + name) ?? '').length, mtimeMs: 0, isLink: false })),
+        ...dirs.map(name => ({ name, kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false })),
+      ],
+    }
+  })
+  on('fs.write', (_, e) => {
+    files.set(e.path, e.text)
+
+    return { value: undefined }
+  })
+  on('agent.register', (_, e) => {
+    agents.push(e.name)
+    models.push(e.model)
+    prompts.push(e.prompt)
+
+    return { value: { agent: `dispatch:${e.name}` } }
+  })
+  on('ui.open', (_, e) => {
+    opened.push(e.id)
+    lastOpen = { ...e }
+
+    return { value: { isPlaced: true as const } }
+  })
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text)
+
+    return { value: undefined }
+  })
+  on('ui.invalidate', () => ({ value: undefined }))
+  on('clock.every', () => ({ value: undefined }))
+  on('clock.after', () => ({ value: undefined }))
+  on('store.get', (_, e) => ({ value: store.get(e.key) }))
+  on('store.set', (_, e) => {
+    store.set(e.key, e.value)
+
+    return { value: undefined }
+  })
+}
+
+export const CONFIG = 'C:\\Home\\.claude\\dispatch.json'
+
+/** The manager folder with briefs: a done task and a running one name a repo; CA-graphmail has no brief. */
+export function briefFiles(): Files {
+  return new Map([
+    ['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })],
+    ['C:\\Mgr\\tasks.md', TASKS],
+    ['C:\\Mgr\\tasks\\hand-off-repos\\brief.md', '# hand-off-repos\n\n- Repo / worktree: C:\\Users\\me\\claude-code-hand-off (the hand-off mod)\n- Branch: main\n'],
+    ['C:\\Mgr\\tasks\\IUW-2011-secrets\\brief.md', '- Repo / worktree: `E:\\wt\\IUW-2011-secrets`\n'],
+  ])
+}
+
+/** A repo as git status sees it: files not committed, and commits ahead of the upstream (none: no upstream). */
+export type Repo = { changes: string[]; ahead: number | 'no upstream'; onOrigin?: number }
+
+/** git as the pane asks it (`status --porcelain=v2 --branch`), answering from `repo` as it is at the call; every call is kept. `onOrigin`: origin has the branch, this many commits behind HEAD (no upstream set). */
+export function git(on: Parameters<TestBody>[1], repo: Repo, calls: string[][] = []): void {
+  on('process.run', (_, e) => {
+    calls.push([...e.argv, e.init?.cwd ?? ''])
+    if (e.argv[1] === 'rev-list') {
+      return repo.onOrigin === undefined
+        ? { value: { exitCode: 128, stdout: '', stderr: 'fatal: bad revision', isStdoutTruncated: false, isStderrTruncated: false } }
+        : { value: { exitCode: 0, stdout: `${repo.onOrigin}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    const branch = ['# branch.oid abc123', '# branch.head main']
+    if (repo.ahead !== 'no upstream') branch.push('# branch.upstream origin/main', `# branch.ab +${repo.ahead} -0`)
+    const out = [...branch, ...repo.changes.map(path => `1 .M N... 100644 100644 100644 abc abc ${path}`)].join('\n')
+
+    return { value: { exitCode: 0, stdout: `${out}\n`, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+}
+
+export const settled = async (): Promise<void> => {
+  for (let turn = 0; turn < 200; turn++) await Promise.resolve()
+}
+
+/** Which of the keys found are git keys (those a person can press). */
+export const gitKeys = (buttons: readonly { key?: string | null }[]): string[] =>
+  buttons.map(one => one.key ?? '').filter(key => /^(commit|push)-/.test(key))
+
+/** git in a repo as the commit and push by plan ask it: each call kept (argv, cwd, stdin). */
+/** The blob sha the test git gives a file on disk: its path's char codes as 40 hex digits (case ignored, as on Windows). */
+export const blobOf = (path: string): string => [...path.toLowerCase()].map(char => char.charCodeAt(0).toString(16)).join('').padEnd(40, '0').slice(0, 40)
+
+/** A plan's "hashes": each path on disk as the test git hashes it, each deleted one null. */
+export const pinsOf = (paths: string[], deleted: string[] = []): Record<string, string | null> => Object.fromEntries([...paths.map(path => [path, blobOf(path)] as const), ...deleted.map(path => [path, null] as const)])
+
+export function planGit(on: Parameters<TestBody>[1], state: { head: string; branch: string; ahead: number; changes: string[]; pushed: boolean; staged?: string[]; removed?: string[]; blobs?: Record<string, string>; upstream?: string | null; failPush?: boolean }, calls: { argv: string[]; stdin?: string; cwd?: string }[], clean?: string): void {
+  on('process.run', (_, e) => {
+    calls.push({ argv: [...e.argv], ...(e.init?.stdin === undefined ? {} : { stdin: e.init.stdin }), ...(e.init?.cwd === undefined ? {} : { cwd: e.init.cwd }) })
+    // A repo with nothing to commit or push (the first of a brief's line, in the second-repo test).
+    if (clean !== undefined && e.init?.cwd === clean) return { value: { exitCode: 0, stdout: '# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    const args = e.argv.slice(1).filter((one, at, all) => one !== '-c' && all[at - 1] !== '-c')
+    const line = args.join(' ')
+    if (line === 'status --porcelain=v2 --branch') return ok([`# branch.oid ${state.head}`, `# branch.head ${state.branch}`, '# branch.upstream origin/main', `# branch.ab +${state.ahead} -0`, ...state.changes.map(path => `1 .M N... 100644 100644 100644 abc abc ${path}`), ''].join('\n'))
+    if (line === 'rev-parse --abbrev-ref HEAD') return ok(`${state.branch}\n`)
+    if (line === 'rev-parse HEAD') return ok(`${state.head}\n`)
+    // Changed files are in the index and on disk; `staged` were removed by git rm (in HEAD only), `removed` were deleted on disk (still in the index).
+    const [staged, removed] = [state.staged ?? [], state.removed ?? []]
+    const asked = args.slice(args.indexOf('--') + 1)
+    if (line.startsWith('status --porcelain=v1')) return ok([...state.changes.map(path => ` M ${path}`), ...staged.map(path => `D  ${path}`), ...removed.map(path => ` D ${path}`)].join('\n'))
+    if (args[0] === 'ls-files') return ok([...state.changes, ...removed].filter(path => asked.includes(path)).map(path => `${path}\0`).join(''))
+    if (args[0] === 'ls-tree') return ok([...state.changes, ...staged, ...removed].filter(path => asked.includes(path)).map(path => `${path}\0`).join(''))
+    // A file deleted (git rm or on disk) cannot be hashed; one on disk hashes to blobOf(path) unless `blobs` says otherwise.
+    if (args[0] === 'hash-object') {
+      const path = asked[0] ?? ''
+      if ([...staged, ...removed].includes(path)) return { value: { exitCode: 128, stdout: '', stderr: `fatal: could not open '${path}' for reading: No such file or directory`, isStdoutTruncated: false, isStderrTruncated: false } }
+
+      return ok(`${state.blobs?.[path] ?? blobOf(path)}\n`)
+    }
+    if (args[0] === 'add') {
+      const missing = asked.find(path => ![...state.changes, ...removed].includes(path))
+      if (missing !== undefined) return { value: { exitCode: 128, stdout: '', stderr: `fatal: pathspec '${missing}' did not match any files`, isStdoutTruncated: false, isStderrTruncated: false } }
+
+      return ok('')
+    }
+    if (args[0] === 'commit') {
+      state.head = 'c0ffee1234567890c0ffee1234567890c0ffee12'
+      state.changes = []
+      state.staged = []
+      state.removed = []
+      state.ahead += 1
+
+      return ok('')
+    }
+    if (line === 'remote get-url origin') return ok('https://github.com/newlife70723/claude-code-hand-off.git\n')
+    if (line.startsWith('rev-parse --verify --quiet')) return ok('abc\n')
+    if (args[0] === 'log') return ok(`${state.head.slice(0, 7)} Reports-given count\n`)
+    if (args[0] === 'config') return ok('newlife70723\n')
+    if (args[0] === 'push') {
+      if (state.failPush === true) return { value: { exitCode: 1, stdout: '', stderr: '! [rejected] (fetch first)', isStdoutTruncated: false, isStderrTruncated: false } }
+      state.pushed = true
+      state.ahead = 0
+
+      return ok('')
+    }
+    // The branch's upstream: origin/main unless the test sets another (null: none).
+    if (line.startsWith('rev-parse --abbrev-ref --symbolic-full-name ')) {
+      if (state.upstream === null) return { value: { exitCode: 128, stdout: '', stderr: `fatal: no upstream configured for branch '${state.branch}'`, isStdoutTruncated: false, isStderrTruncated: false } }
+
+      return ok(`${state.upstream ?? 'origin/main'}\n`)
+    }
+    if (args[0] === 'branch' && args[1]?.startsWith('--set-upstream-to=')) {
+      state.upstream = args[1].slice('--set-upstream-to='.length)
+
+      return ok('')
+    }
+
+    return { value: { exitCode: 1, stdout: '', stderr: `unexpected git ${line}`, isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+}
+
+/** The manager folder for the hand-off key: CA-graphmail names a repo and records its executor; the others have no executor. */
+export function handoffFiles(): Files {
+  return new Map([
+    ['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })],
+    ['C:\\Mgr\\tasks.md', TASKS],
+    ['C:\\Mgr\\tasks\\CA-graphmail\\brief.md', '# CA-graphmail\n\n- Repo / worktree: E:\\wt\\CA-be\n- Branch: main\n- Executor: adba238dda4236fd6\n'],
+    ['C:\\Mgr\\tasks\\hand-off-repos\\brief.md', '# hand-off-repos\n\n- Branch: main\n- Executor: a999\n'],
+    // CA-graphmail's repo is set up for hand-off (the hand-off mod's own file and key).
+    ['C:\\Home\\.claude\\hand-off-places.json', JSON.stringify({ 'e:\\wt\\ca-be': 'E:\\wt\\CA-be\\hand-off' })],
+  ])
+}
+
+/** A session that submits prompts and runs tools: what reached the bottom of each, kept. */
+export function refEngine(on: Parameters<TestBody>[1], root: string, store: Map<string, unknown>, files: Files) {
+  const prompts: { text: string; context: readonly string[] }[] = []
+  const calls: Record<string, unknown>[] = []
+  engine(on, files, root, [], store)
+  on('agent.list', () => ({ value: [{ id: 'b1', name: 'IUW-2011-secrets', type: 'dispatch:executor', status: 'running' as const, description: 'IUW' }] }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not a repo', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('state.set', () => ({ value: { isSet: true as const, version: 1 } }))
+  on('prompt.submit', (_, e) => {
+    prompts.push({ text: e.text, context: e.context ?? [] })
+
+    return { text: e.text, context: e.context ?? [] }
+  })
+  on('tool.call', (_, e) => {
+    calls.push(e as unknown as Record<string, unknown>)
+
+    // An Agent call answers with the new agent's id, as the Agent tool does.
+    return { result: e.tool === 'Agent' ? { status: 'async_launched', agentId: 'c7new' } : {} }
+  })
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+
+  return { prompts, calls }
+}
+
+export const CA_SESSION = '1a2b3c4d-1111-2222-3333-444455556666'
+
+/**
+ * The engine for session mode: `claude` on the host stands in by a list of
+ * sessions (`claude agents --json`), `--bg` starting or waking one, `stop`
+ * ending one; sends, prompts, registered tools and commands are kept.
+ */
+export function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string; env?: Record<string, string>; git?: { branch: string; head: string }; drops?: string[]; toasts?: string[]; fill?: () => number; lostStarts?: () => boolean } = {}) {
+  const store = options.store ?? new Map<string, unknown>()
+  if (!store.has('executor-mode')) store.set('executor-mode', 'session')
+  engine(on, files, root, [], store, [], options.toasts ?? [], [], [], options.env)
+  const listed: Record<string, unknown>[] = options.listed ?? []
+  const runs: { argv: readonly string[]; cwd?: string }[] = []
+  const sends: { to: string; text: string }[] = []
+  const prompts: { text: string; context: readonly string[] }[] = []
+  const tools: string[] = []
+  const commands: string[] = []
+  const answer = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+  on('process.run', (_, e) => {
+    runs.push({ argv: e.argv, cwd: e.init?.cwd })
+    const [command, ...args] = e.argv
+    // git, where the test gives a repo state: the branch and HEAD it is on.
+    if (command === 'git' && options.git !== undefined && args[0] === 'rev-parse') return answer(`${args.includes('--abbrev-ref') ? options.git.branch : options.git.head}\n`)
+    // A task folder moved to the trash (🗑): its files move to the new path.
+    const script = e.argv.join(' ')
+    const move = /Move-Item -LiteralPath '([^']+)' -Destination '([^']+)'/.exec(script)
+    if (command === 'powershell.exe' && move !== null) {
+      const [from, to] = [move[1] ?? '', move[2] ?? '']
+      for (const [path, text] of [...files.entries()]) {
+        if (!path.toLowerCase().startsWith(`${from.toLowerCase()}\\`)) continue
+        files.delete(path)
+        files.set(`${to}${path.slice(from.length)}`, text)
+      }
+
+      return answer('')
+    }
+    // The folder window answers the folder picked; any other PowerShell (the trust window) just runs.
+    if (command !== 'claude') return command === 'powershell.exe' ? answer(e.argv.join(' ').includes('FolderBrowserDialog') ? `${options.picked ?? ''}\r\n` : '') : answer('', 1)
+    if (args[0] === 'agents') return answer(JSON.stringify(listed))
+    if (args[0] === 'stop') {
+      for (const one of listed) if (one.id === args[1]) delete one.pid
+
+      return answer(`stopped ${args[1] ?? ''}`)
+    }
+    // A start claude answers but whose session never shows up in the list.
+    if (args.includes('--bg') && options.lostStarts?.() === true) return answer('backgrounded · 99990000 (idle — send a prompt to start)')
+    if (args.includes('--bg') && options.isTrusted === false) return answer('Workspace not trusted. Run `claude` in E:\\wt\\CA-be once and accept the trust prompt, then retry.')
+    if (args.includes('--resume')) {
+      const one = listed.find(each => each.sessionId === args[args.indexOf('--resume') + 1] || each.resume === args[args.indexOf('--resume') + 1])
+      if (one !== undefined) one.pid = 7
+
+      return answer(`note: woke session ${String(one?.id ?? '')} with its saved options.\nbackgrounded · ${String(one?.id ?? '')} · ${String(one?.name ?? '')} (idle — send a prompt to start)`)
+    }
+    if (args.includes('--bg')) {
+      const name = args[args.indexOf('--name') + 1] ?? ''
+      listed.push({ id: '1a2b3c4d', name, sessionId: CA_SESSION, pid: 9, status: 'idle', state: 'blocked', cwd: e.init?.cwd })
+
+      return answer(`backgrounded · 1a2b3c4d · ${name} (idle — send a prompt to start)`)
+    }
+
+    return answer('', 1)
+  })
+  on('session.send', (_, e) => {
+    sends.push({ to: e.to, text: e.text })
+
+    return { isDelivered: true as const }
+  })
+  on('tool.register', (_, e) => {
+    tools.push(e.name)
+
+    return { value: { tool: `mcp__dispatch__${e.name}` } }
+  })
+  on('prompt.submit', (_, e) => {
+    // A hook beneath that drops the next reports (the hand-off setup holding the keys), one per entry.
+    const drop = e.text.startsWith('[dispatch] Report from') || e.text.endsWith('— report held (✉)') ? options.drops?.shift() : undefined
+    if (drop !== undefined) return { drop }
+    prompts.push({ text: e.text, context: e.context ?? [] })
+
+    return { text: e.text, context: e.context ?? [] }
+  })
+  on('command.run', { command: 'clear' }, () => {
+    commands.push('clear')
+
+    return { text: '' }
+  })
+  on('session.id', () => ({ value: options.sessionId ?? 'f0000000-0000-0000-0000-000000000000' }))
+  on('session.usage', () => {
+    const percent = options.fill?.() ?? 30
+
+    return { value: { startedAt: 0, context: { window: 1_000_000, tokens: percent * 10_000, percent }, rateLimits: [] } }
+  })
+  on('state.set', () => ({ value: { isSet: true as const, version: 1 } }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+
+  return { store, listed, runs, sends, prompts, tools, commands }
+}
+
+/** The manager folder for session mode: CA-graphmail's brief names its repo. */
+export function sessionFiles(brief = '# CA-graphmail\n\n- Repo / worktree: E:\\wt\\CA-be\n- Branch: main\n- Allowed: no\n'): Files {
+  return new Map([
+    ['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })],
+    ['C:\\Mgr\\tasks.md', TASKS],
+    ['C:\\Mgr\\tasks\\CA-graphmail\\brief.md', brief],
+    ['C:\\Mgr\\tasks\\CA-graphmail\\progress.md', PROGRESS],
+  ])
+}
+
+/** The manager's one-line notices for held reports, each as "STATUS: <STATUS> #<n>", in order. */
+export function noticesOf(prompts: { text: string }[]): string[] {
+  return prompts.flatMap(one => {
+    const notice = /^\[dispatch\] \S+ #(\d+) (\w+) — report held \(✉\)$/.exec(one.text)
+
+    return notice === null ? [] : [`STATUS: ${notice[2] ?? ''} #${notice[1] ?? ''}`]
+  })
+}
+
+/**
+ * The marks dispatch writes to $.state, in order; this stands in for the
+ * engine's state store, and `held.value` is what a read of it gives (the last
+ * write; set it undefined to empty the store, as a /clear's new session does).
+ */
+export function stateWrites(on: Parameters<TestBody>[1], held: { value?: TaskMarks } = {}): TaskMarks[] {
+  const writes: TaskMarks[] = []
+  on('state.set', (_, e) => {
+    if (e.plugin === 'dispatch' && e.key === 'marks') {
+      writes.push(e.value as TaskMarks)
+      held.value = e.value as TaskMarks
+    }
+
+    return { value: { isSet: true as const, version: writes.length } }
+  })
+  on('state.get', (_, e) => {
+    const isMarks = (e as { plugin?: string; key?: string }).plugin === 'dispatch' && (e as { key?: string }).key === 'marks'
+
+    return { value: { value: isMarks ? held.value : undefined, version: isMarks && held.value !== undefined ? writes.length : 0 } } as never
+  })
+
+  return writes
+}
+
+/** Two repos for the multi-repo tests: each its own HEAD, changes and commits ahead; `fail` makes one git step fail in one repo. */
+export type TwoRepo = { head: string; branch: string; changes: string[]; ahead: number; upstream?: string | null }
+
+export function twoRepoGit(
+  on: Parameters<TestBody>[1],
+  repos: Record<string, TwoRepo>,
+  calls: { argv: string[]; cwd?: string }[],
+  fail: { step?: 'commit' | 'push' | 'dry-run'; repo?: string; moveHeadOf?: string } = {},
+): void {
+  let made = 0
+  on('process.run', (_, e) => {
+    const cwd = e.init?.cwd ?? ''
+    calls.push({ argv: [...e.argv], cwd })
+    const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    const no = (stderr: string) => ({ value: { exitCode: 1, stdout: '', stderr, isStdoutTruncated: false, isStderrTruncated: false } })
+    const repo = repos[cwd]
+    if (repo === undefined) return no('not a repo')
+    const args = e.argv.slice(1).filter((one, at, all) => one !== '-c' && all[at - 1] !== '-c')
+    const line = args.join(' ')
+    const asked = args.slice(args.indexOf('--') + 1)
+    if (line === 'status --porcelain=v2 --branch') return ok([`# branch.oid ${repo.head}`, `# branch.head ${repo.branch}`, '# branch.upstream origin/main', `# branch.ab +${repo.ahead} -0`, ...repo.changes.map(path => `1 .M N... 100644 100644 100644 abc abc ${path}`), ''].join('\n'))
+    if (line === 'rev-parse --abbrev-ref HEAD') return ok(`${repo.branch}\n`)
+    if (line === 'rev-parse HEAD') return ok(`${repo.head}\n`)
+    if (line.startsWith('status --porcelain=v1')) return ok(repo.changes.map(path => ` M ${path}`).join('\n'))
+    if (args[0] === 'ls-files' || args[0] === 'ls-tree') return ok(repo.changes.filter(path => asked.includes(path)).map(path => `${path}\0`).join(''))
+    if (args[0] === 'hash-object') return ok(`${blobOf(asked[0] ?? '')}\n`)
+    if (args[0] === 'add') return ok('')
+    if (args[0] === 'commit') {
+      if (fail.step === 'commit' && fail.repo === cwd) {
+        // Another commit lands in a repo meanwhile: its HEAD is no longer this press's.
+        const moved = fail.moveHeadOf === undefined ? undefined : repos[fail.moveHeadOf]
+        if (moved !== undefined) moved.head = 'beef000000000000000000000000000000000000'
+
+        return no('error: hook declined the commit')
+      }
+      made += 1
+      repo.head = `c0ffee${made}`.padEnd(40, '0')
+      repo.changes = []
+      repo.ahead += 1
+
+      return ok('')
+    }
+    if (args[0] === 'reset') {
+      repo.head = args[2] ?? repo.head
+
+      return ok('')
+    }
+    if (line === 'remote get-url origin') return ok(`https://github.com/newlife70723/${cwd.split('\\').pop() ?? ''}.git\n`)
+    if (line.startsWith('rev-parse --verify --quiet')) return ok('abc\n')
+    if (args[0] === 'log') return ok(repo.ahead > 0 ? `${repo.head.slice(0, 7)} A commit\n` : '')
+    if (args[0] === 'config') return ok('newlife70723\n')
+    if (args[0] === 'push' && args[1] === '--dry-run') return fail.step === 'dry-run' && fail.repo === cwd ? no('! [rejected] main -> main (fetch first)') : ok('')
+    if (args[0] === 'push') {
+      if (fail.step === 'push' && fail.repo === cwd) return no('! [rejected] main -> main (fetch first)')
+      repo.ahead = 0
+
+      return ok('')
+    }
+    if (line.startsWith('rev-parse --abbrev-ref --symbolic-full-name ')) return repo.upstream === null ? { value: { exitCode: 128, stdout: '', stderr: 'fatal: no upstream configured', isStdoutTruncated: false, isStderrTruncated: false } } : ok(`${repo.upstream ?? 'origin/main'}\n`)
+    if (args[0] === 'branch' && args[1]?.startsWith('--set-upstream-to=')) {
+      repo.upstream = args[1].slice('--set-upstream-to='.length)
+
+      return ok('')
+    }
+
+    return no(`unexpected: git ${line}`)
+  })
+}
