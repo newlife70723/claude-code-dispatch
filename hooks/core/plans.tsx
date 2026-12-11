@@ -416,6 +416,30 @@ async function readyPushOf($: EngineInterface, plan: PushPlan, notes: string[], 
   return { plan, notes, repo, url, tracked, commits, account }
 }
 
+/**
+ * The refspec ↑ pushes: the plan's branch to the remote's branch of the same
+ * name, written out whole, so neither the branch's upstream nor a
+ * `remote.<name>.push` setting can send it anywhere else.
+ */
+export const refspecOf = (branch: string): string => `refs/heads/${branch}:refs/heads/${branch}`
+
+/**
+ * After a push that worked: the branch's upstream becomes <remote>/<branch>
+ * where it had none or tracked another branch (a branch made from
+ * origin/staging-master kept tracking it, so other tools counted its commits
+ * as not pushed). Never called after a failed push. The note for the
+ * "pushed" line, '' where the upstream was right already.
+ */
+async function upstreamAfterPush($: EngineInterface, one: PushReady): Promise<string> {
+  const wanted = `${one.plan.remote}/${one.plan.branch}`
+  const was = await gitLine($, one.repo, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', `${one.plan.branch}@{upstream}`])
+  if (was === wanted) return ''
+  const set = await git($, one.repo, ['branch', `--set-upstream-to=${wanted}`, one.plan.branch])
+  if (set === undefined || set.code !== 0) return ` (upstream not set: ${firstLineOf(set?.err || set?.out || '') || 'git failed'})`
+
+  return ` (upstream now ${wanted}, was ${was ?? 'none'})`
+}
+
 /** The question's part for one push. */
 function pushPartOf(one: PushReady): string[] {
   return [
@@ -431,7 +455,8 @@ function pushPartOf(one: PushReady): string[] {
 /**
  * ↑ with a push plan: checks the branch, shows the remote, its owner, the
  * account git would use and the commits, and on the person's yes pushes that
- * branch to that remote (never forced). A plan listing several repos: a repo
+ * branch to that remote's branch of the same name (never forced), then sets
+ * its upstream to it where it had none or tracked another (upstreamAfterPush). A plan listing several repos: a repo
  * already on its remote is skipped; the others are each tried with
  * `git push --dry-run` first (one failing: nothing is pushed), then pushed in
  * order; a push failing part-way stops there, and pushes already made stay
@@ -473,27 +498,29 @@ export async function pushByPlan($: EngineInterface, id: string, repos: readonly
   if (!(await personSaysYes($, question, 'Push', 'Push'))) return `${id}: not pushed (your answer)`
   if (read.isList) {
     for (const one of readies) {
-      const tried = await git($, one.repo, ['push', '--dry-run', one.plan.remote, one.plan.branch])
+      const tried = await git($, one.repo, ['push', '--dry-run', one.plan.remote, refspecOf(one.plan.branch)])
       if (tried === undefined || tried.code !== 0) return `${id}: not pushed (in no repo): git push --dry-run failed in ${one.repo}: ${firstLineOf(tried?.err || tried?.out || '')}`
     }
   }
   const pushed: PushReady[] = []
+  const upstreams: string[] = []
   for (const one of readies) {
-    const ran = await git($, one.repo, ['push', one.plan.remote, one.plan.branch])
+    const ran = await git($, one.repo, ['push', one.plan.remote, refspecOf(one.plan.branch)])
     if (ran === undefined || ran.code !== 0) {
       const why = `git push failed: ${firstLineOf(ran?.err || ran?.out || '')}`
       if (!read.isList) return `${id}: not pushed: ${why}`
       const rest = readies.slice(pushed.length).map(other => other.repo)
-      const said = `${id}: push stopped at ${one.repo}: ${why}. Pushed (stays; a push is not taken back without forcing): ${pushed.map(other => other.repo).join(', ') || 'none'}. Not pushed: ${rest.join(', ')}`
+      const said = `${id}: push stopped at ${one.repo}: ${why}. Pushed (stays; a push is not taken back without forcing): ${pushed.map((other, at) => `${other.repo}${upstreams[at] ?? ''}`).join(', ') || 'none'}. Not pushed: ${rest.join(', ')}`
       await $.prompt.fill({ text: `[${id}] ${said.replace(`${id}: `, '')} (by ↑)` }).catch(() => undefined)
 
       return said
     }
     pushed.push(one)
+    upstreams.push(await upstreamAfterPush($, one))
   }
   const record = read.isList ? { done: true, at: new Date().toISOString(), plans: readies.map(one => one.plan) } : { done: true, at: new Date().toISOString(), plan: first.plan }
   await $.fs.write(planPath, `${JSON.stringify(record, null, 2)}\n`).catch(() => undefined)
-  const what = read.isList ? pushed.map(one => `${one.plan.branch} of ${one.repo} to ${one.plan.remote}`).join(', ') : `${first.plan.branch} to ${first.plan.remote}`
+  const what = read.isList ? pushed.map((one, at) => `${one.plan.branch} of ${one.repo} to ${one.plan.remote}${upstreams[at] ?? ''}`).join(', ') : `${first.plan.branch} to ${first.plan.remote}${upstreams[0] ?? ''}`
   await $.prompt.fill({ text: `[${id}] pushed ${what} (by ↑)` }).catch(() => undefined)
 
   return `${id}: pushed ${what}`

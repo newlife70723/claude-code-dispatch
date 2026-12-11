@@ -28,7 +28,7 @@ export async function readGit($: EngineInterface, repo: string): Promise<GitStat
   const ran = await $.process.run(['git', 'status', '--porcelain=v2', '--branch'], { cwd: repo }).catch(() => undefined)
   if (ran === undefined || ran.exitCode !== 0) return undefined
   const state = gitStateOf(ran.stdout)
-  // No upstream set (a branch pushed without -u, as the mod's ↑ does): compare with origin's branch of the same name, where there is one.
+  // No upstream set (a branch pushed with git push and no -u; ↑ sets one after its push): compare with origin's branch of the same name, where there is one.
   const head = /^# branch\.head (.+)$/m.exec(ran.stdout)?.[1]?.trim()
   const hasUpstream = /^# branch\.upstream /m.test(ran.stdout)
   if (!state.ahead || hasUpstream || head === undefined || head === '(detached)') return state

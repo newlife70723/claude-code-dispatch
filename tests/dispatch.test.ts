@@ -610,7 +610,7 @@ const blobOf = (path: string): string => [...path.toLowerCase()].map(char => cha
 /** A plan's "hashes": each path on disk as the test git hashes it, each deleted one null. */
 const pinsOf = (paths: string[], deleted: string[] = []): Record<string, string | null> => Object.fromEntries([...paths.map(path => [path, blobOf(path)] as const), ...deleted.map(path => [path, null] as const)])
 
-function planGit(on: Parameters<TestBody>[1], state: { head: string; branch: string; ahead: number; changes: string[]; pushed: boolean; staged?: string[]; removed?: string[]; blobs?: Record<string, string> }, calls: { argv: string[]; stdin?: string; cwd?: string }[], clean?: string): void {
+function planGit(on: Parameters<TestBody>[1], state: { head: string; branch: string; ahead: number; changes: string[]; pushed: boolean; staged?: string[]; removed?: string[]; blobs?: Record<string, string>; upstream?: string | null; failPush?: boolean }, calls: { argv: string[]; stdin?: string; cwd?: string }[], clean?: string): void {
   on('process.run', (_, e) => {
     calls.push({ argv: [...e.argv], ...(e.init?.stdin === undefined ? {} : { stdin: e.init.stdin }), ...(e.init?.cwd === undefined ? {} : { cwd: e.init.cwd }) })
     // A repo with nothing to commit or push (the first of a brief's line, in the second-repo test).
@@ -654,8 +654,20 @@ function planGit(on: Parameters<TestBody>[1], state: { head: string; branch: str
     if (args[0] === 'log') return ok(`${state.head.slice(0, 7)} Reports-given count\n`)
     if (args[0] === 'config') return ok('newlife70723\n')
     if (args[0] === 'push') {
+      if (state.failPush === true) return { value: { exitCode: 1, stdout: '', stderr: '! [rejected] (fetch first)', isStdoutTruncated: false, isStderrTruncated: false } }
       state.pushed = true
       state.ahead = 0
+
+      return ok('')
+    }
+    // The branch's upstream: origin/main unless the test sets another (null: none).
+    if (line.startsWith('rev-parse --abbrev-ref --symbolic-full-name ')) {
+      if (state.upstream === null) return { value: { exitCode: 128, stdout: '', stderr: `fatal: no upstream configured for branch '${state.branch}'`, isStdoutTruncated: false, isStderrTruncated: false } }
+
+      return ok(`${state.upstream ?? 'origin/main'}\n`)
+    }
+    if (args[0] === 'branch' && args[1]?.startsWith('--set-upstream-to=')) {
+      state.upstream = args[1].slice('--set-upstream-to='.length)
 
       return ok('')
     }
@@ -792,7 +804,9 @@ test('✓ and ↑ with the executor\'s plan: the plan is shown in a question; on
   expect(question).toContain('Remote: origin https://github.com/newlife70723/claude-code-hand-off.git')
   expect(question).toContain('Owner: newlife70723')
   expect(question).toContain('Account (git config): newlife70723')
-  expect(calls.find(one => one.argv[1] === 'push')?.argv).toEqual(['git', 'push', 'origin', 'main'])
+  expect(calls.find(one => one.argv[1] === 'push')?.argv).toEqual(['git', 'push', 'origin', 'refs/heads/main:refs/heads/main'])
+  // Its upstream was origin/main already: left as it is, and the line says nothing of it.
+  expect(gitRuns()).not.toContain('branch')
   expect(state.pushed).toBe(true)
   expect(fills.at(-1)).toBe('[hand-off-repos] pushed main to origin (by ↑)')
   // The card says it for a while: ✓ pushed.
@@ -4493,7 +4507,7 @@ test('secretary session: secretary_delete moves only paths under E:\\ listed in 
 })
 
 /** Two repos for the multi-repo tests: each its own HEAD, changes and commits ahead; `fail` makes one git step fail in one repo. */
-type TwoRepo = { head: string; branch: string; changes: string[]; ahead: number }
+type TwoRepo = { head: string; branch: string; changes: string[]; ahead: number; upstream?: string | null }
 function twoRepoGit(
   on: Parameters<TestBody>[1],
   repos: Record<string, TwoRepo>,
@@ -4546,6 +4560,12 @@ function twoRepoGit(
     if (args[0] === 'push') {
       if (fail.step === 'push' && fail.repo === cwd) return no('! [rejected] main -> main (fetch first)')
       repo.ahead = 0
+
+      return ok('')
+    }
+    if (line.startsWith('rev-parse --abbrev-ref --symbolic-full-name ')) return repo.upstream === null ? { value: { exitCode: 128, stdout: '', stderr: 'fatal: no upstream configured', isStdoutTruncated: false, isStderrTruncated: false } } : ok(`${repo.upstream ?? 'origin/main'}\n`)
+    if (args[0] === 'branch' && args[1]?.startsWith('--set-upstream-to=')) {
+      repo.upstream = args[1].slice('--set-upstream-to='.length)
 
       return ok('')
     }
@@ -4727,14 +4747,14 @@ test('a push plan of several repos: a repo already on its remote is skipped; the
   // The backend's dry run fails: nothing pushed anywhere.
   await press()
   expect(asked[0]).toContain('Push 2 repos, in order?')
-  expect(pushes()).toEqual([`${front} --dry-run origin main`, `${back} --dry-run origin main`])
+  expect(pushes()).toEqual([`${front} --dry-run origin refs/heads/main:refs/heads/main`, `${back} --dry-run origin refs/heads/main:refs/heads/main`])
   expect(toasts.at(-1)).toBe(`hand-off-repos: not pushed (in no repo): git push --dry-run failed in ${back}: ! [rejected] main -> main (fetch first)`)
 
   // The dry runs pass but the backend's push fails: the frontend's push stays, the toast says which is which; no --force anywhere.
   calls.length = 0
   failure.step = 'push'
   await press()
-  expect(pushes()).toEqual([`${front} --dry-run origin main`, `${back} --dry-run origin main`, `${front} origin main`, `${back} origin main`])
+  expect(pushes()).toEqual([`${front} --dry-run origin refs/heads/main:refs/heads/main`, `${back} --dry-run origin refs/heads/main:refs/heads/main`, `${front} origin refs/heads/main:refs/heads/main`, `${back} origin refs/heads/main:refs/heads/main`])
   expect(toasts.at(-1)).toBe(`hand-off-repos: push stopped at ${back}: git push failed: ! [rejected] main -> main (fetch first). Pushed (stays; a push is not taken back without forcing): ${front}. Not pushed: ${back}`)
   expect(calls.some(one => one.argv.some(arg => arg.startsWith('--force') || arg === '-f'))).toBe(false)
 
@@ -4743,7 +4763,96 @@ test('a push plan of several repos: a repo already on its remote is skipped; the
   failure.step = undefined
   await press()
   expect(asked.at(-1)).toContain(`Already on the remote, skipped: ${front}`)
-  expect(pushes()).toEqual([`${back} --dry-run origin main`, `${back} origin main`])
+  expect(pushes()).toEqual([`${back} --dry-run origin refs/heads/main:refs/heads/main`, `${back} origin refs/heads/main:refs/heads/main`])
   expect(toasts.at(-1)).toBe(`hand-off-repos: pushed main of ${back} to origin`)
   repos = fresh()
+})
+
+test('after ↑ pushes a branch, its upstream is <remote>/<same name>: set where it had none or tracked another branch, said in the pushed line; left alone after a failed push; per repo for a list', async ($, on) => {
+  const files = briefFiles()
+  const toasts: string[] = []
+  const fills: string[] = []
+  engine(on, files, 'C:\\Mgr', [], new Map(), [], toasts)
+  // IUW-2012-client-ip was made from origin/staging-master and still tracks it.
+  const state: Parameters<typeof planGit>[1] = { head: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', branch: 'IUW-2012-client-ip', ahead: 3, changes: [], pushed: false, upstream: 'origin/staging-master', failPush: true }
+  const calls: { argv: string[]; stdin?: string; cwd?: string }[] = []
+  planGit(on, state, calls)
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+
+    return { isFilled: true }
+  })
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+
+    return { result: { answers: { [question]: 'Push' } } } as never
+  })
+  const press = async (): Promise<void> => {
+    await $.command.run({ command: 'dispatch', args: '', ...RUN })
+    await settled()
+    const pane = await $.ui.mount(PANE)
+    const before = toasts.length
+    await pane.press({ key: 'push-hand-off-repos' })
+    for (let turn = 0; turn < 400 && toasts.length === before; turn++) await Promise.resolve()
+    await settled()
+    await pane.unmount()
+  }
+  const planPath = 'C:\\Mgr\\tasks\\hand-off-repos\\push-plan.json'
+  const branchRuns = () => calls.filter(one => one.argv[1] === 'branch').map(one => one.argv.slice(1).join(' '))
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // The push fails: the upstream is not touched.
+  files.set(planPath, JSON.stringify({ repo: 'C:\\Users\\me\\claude-code-hand-off', branch: 'IUW-2012-client-ip', remote: 'origin' }))
+  await press()
+  expect(toasts.at(-1)).toBe('hand-off-repos: not pushed: git push failed: ! [rejected] (fetch first)')
+  expect(branchRuns()).toEqual([])
+  expect(state.upstream).toBe('origin/staging-master')
+
+  // It works: the push goes to the branch of the same name (never the tracked one), then the upstream is set to it.
+  state.failPush = false
+  await press()
+  expect(calls.filter(one => one.argv[1] === 'push').at(-1)?.argv).toEqual(['git', 'push', 'origin', 'refs/heads/IUW-2012-client-ip:refs/heads/IUW-2012-client-ip'])
+  expect(branchRuns()).toEqual(['branch --set-upstream-to=origin/IUW-2012-client-ip IUW-2012-client-ip'])
+  expect(state.upstream).toBe('origin/IUW-2012-client-ip')
+  expect(fills.at(-1)).toBe('[hand-off-repos] pushed IUW-2012-client-ip to origin (upstream now origin/IUW-2012-client-ip, was origin/staging-master) (by ↑)')
+  expect(toasts.at(-1)).toBe('hand-off-repos: pushed IUW-2012-client-ip to origin (upstream now origin/IUW-2012-client-ip, was origin/staging-master)')
+})
+
+test('a push plan as a list: each pushed repo gets its own upstream (none before: set, said "was none"; right already: left alone)', async ($, on) => {
+  const [front, back] = ['E:\\wt\\IUW-2012-client-ip', 'E:\\wt\\IUW-2012-backend']
+  const files = briefFiles()
+  files.set('C:\\Mgr\\tasks\\hand-off-repos\\brief.md', `# hand-off-repos\n\n- Repo / worktree:\n  1. ${front}\n  2. ${back}\n- Branch: IUW-2012\n`)
+  const toasts: string[] = []
+  engine(on, files, 'C:\\Mgr', [], new Map(), [], toasts)
+  const repos: Record<string, TwoRepo> = {
+    [front]: { head: 'aaaa'.repeat(10), branch: 'IUW-2012', changes: [], ahead: 1, upstream: 'origin/IUW-2012' },
+    [back]: { head: 'bbbb'.repeat(10), branch: 'IUW-2012', changes: [], ahead: 1, upstream: null },
+  }
+  const calls: { argv: string[]; cwd?: string }[] = []
+  twoRepoGit(on, repos, calls)
+  on('prompt.fill', () => ({ isFilled: true }))
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+
+    return { result: { answers: { [question]: 'Push' } } } as never
+  })
+  files.set('C:\\Mgr\\tasks\\hand-off-repos\\push-plan.json', JSON.stringify([front, back].map(repo => ({ repo, branch: 'IUW-2012', remote: 'origin' }))))
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  const pane = await $.ui.mount(PANE)
+  const before = toasts.length
+  await pane.press({ key: 'push-hand-off-repos' })
+  for (let turn = 0; turn < 400 && toasts.length === before; turn++) await Promise.resolve()
+  await settled()
+  await pane.unmount()
+  expect(calls.filter(one => one.argv[1] === 'branch').map(one => [one.cwd, ...one.argv.slice(1)].join(' '))).toEqual([`${back} branch --set-upstream-to=origin/IUW-2012 IUW-2012`])
+  expect(repos[back]?.upstream).toBe('origin/IUW-2012')
+  expect(toasts.at(-1)).toBe(`hand-off-repos: pushed IUW-2012 of ${front} to origin, IUW-2012 of ${back} to origin (upstream now origin/IUW-2012, was none)`)
 })
