@@ -4069,7 +4069,7 @@ test('secretary tab: a waiting request shows Allow once / Keep on / Refuse (high
   for (const event of ['"switched on"', '"approved"', '"refused"', '"proposal approved"']) expect(log).toContain(event)
 })
 
-test('the secretary icon: a badge with the count of requests waiting for the person on its top-right corner (9+ past nine); while it works, a lit snake on its outline, bright even when the tab is not chosen; idle, none', async ($, on) => {
+test('the secretary icon: a badge with the count of what waits for the person (requests and capability proposals) on its top-right corner (9+ past nine); while it works, a lit snake on its outline, bright even when the tab is not chosen; idle, none', async ($, on) => {
   const files = sessionFiles()
   const dir = 'C:\\Mgr\\secretary'
   const listed: Record<string, unknown>[] = []
@@ -4124,6 +4124,21 @@ test('the secretary icon: a badge with the count of requests waiting for the per
   expect(icon.rows[0]).toBe(' \u2584\u2584\u2588\u2588\u2588\u2584' + '9+')
   // Not shown in the snake's colour while it is not working.
   expect(icon.colours).not.toContain('#c8f7dc')
+  // A capability proposal waiting for Approve / Refuse counts too: alone "1", with a request "2"; a decided one does not.
+  const proposal = (status: string): string => JSON.stringify({ id: 'p1', at: new Date().toISOString(), by: 'manager', name: 'Jenkins read', rules: ['Bash(jenkins-cli get-job:*)'], risk: 'low', why: 'read job state', status })
+  files.set(`${dir}\\requests.jsonl`, '')
+  files.set(`${dir}\\proposals.jsonl`, `${proposal('waiting')}\n`)
+  await look()
+  icon = await iconParts()
+  expect(icon.badge.map(one => [one.children?.[0], one.props?.color])).toEqual([['1', '#e0af4f']])
+  expect(icon.label).toBe('Show the secretary tab (1 waiting)')
+  files.set(`${dir}\\requests.jsonl`, `${waiting(1)}\n`)
+  await look()
+  expect((await iconParts()).badge.map(one => one.children?.[0])).toEqual(['2'])
+  files.set(`${dir}\\requests.jsonl`, '')
+  files.set(`${dir}\\proposals.jsonl`, `${proposal('approved')}\n`)
+  await look()
+  expect((await iconParts()).badge).toEqual([])
 
   // At work (its listing busy): the snake's pale mint shows on the dimmed clipboard (the manager tab is chosen).
   files.set(`${dir}\\requests.jsonl`, '')

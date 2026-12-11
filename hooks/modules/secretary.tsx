@@ -37,8 +37,14 @@ export const SECRETARY_OUTLINE: readonly (readonly [number, number])[] = [
   [1, 6], [1, 5], [1, 4], [1, 3], [1, 2],
 ]
 
-/** Requests waiting for the person's Allow once / Keep on / Refuse: the badge on the icon. */
-export const waitingCountOf = (): number => secretaryState.requests.filter(one => one.status === 'waiting').length
+/**
+ * What waits for the person in the tab, the badge on the icon: requests waiting
+ * for Allow once / Keep on / Refuse, and capability proposals waiting for
+ * Approve / Refuse (the only two that ask for a decision; the switches, the
+ * recent requests and the trash only show).
+ */
+export const waitingCountOf = (): number =>
+  secretaryState.requests.filter(one => one.status === 'waiting').length + secretaryState.proposals.filter(one => one.status === 'waiting').length
 
 /** The secretary works on a request: its listing says busy, or the mod sent one it has not reported while it runs. */
 export const isSecretaryBusy = (): boolean =>
