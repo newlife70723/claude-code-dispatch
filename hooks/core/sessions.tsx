@@ -171,15 +171,25 @@ const untrustedText = (id: string, cwd: string): string =>
   `Not started: Claude does not trust ${cwd} yet, and a background session cannot ask. Ask the person whether to trust it; on their yes call ${TOOL_PREFIX}open_trust_window with task "${id}": a window opens there with Claude's own trust question. Tell them to accept it and then type /exit there, and try again once they say it is done.`
 
 /**
- * Every full path on a brief's "Repo / worktree:" line (`E:\wt\a, E:\wt\b`),
- * the words around them left out; none for a placeholder or "none".
+ * Every repo a brief names, in order: the full paths on its "Repo / worktree:"
+ * line (one path, or several with commas: `E:\wt\a, E:\wt\b`), then those of
+ * the list under it, numbered or bulleted and indented
+ * (`  1. E:\wt\a` / `  2. E:\wt\b`); the words around them left out, each repo
+ * once; none for a placeholder or "none".
  */
 export function reposOf(brief: string): string[] {
-  const line = /^\s*[-*]?\s*Repo(?:\s*\/\s*worktree)?\s*:\s*(.+)$/im.exec(brief)
-  if (line === null) return []
-  const value = (line[1] ?? '').replace(/`/g, '')
+  const lines = brief.split(/\r?\n/)
+  const at = lines.findIndex(line => /^[ \t]*[-*]?[ \t]*Repo(?:[ \t]*\/[ \t]*worktree)?[ \t]*:/i.test(line))
+  if (at < 0) return []
+  const pathsIn = (text: string): string[] => [...text.replace(/`/g, '').matchAll(/(?:[A-Za-z]:[\\/]|\/)[^\s()<>,;`]*/g)].map(one => one[0].replace(/[.\\/]+$/, '')).filter(one => one !== '')
+  const found = pathsIn((lines[at] ?? '').replace(/^[^:]*:/, ''))
+  // The list under the line: indented items ("1." "2)" "-" "*"), up to the first line that is not one.
+  for (const line of lines.slice(at + 1)) {
+    if (!/^[ \t]+(?:\d+[.)]|[-*])[ \t]+\S/.test(line)) break
+    found.push(...pathsIn(line.replace(/^[ \t]+(?:\d+[.)]|[-*])[ \t]+/, '')))
+  }
 
-  return [...value.matchAll(/(?:[A-Za-z]:[\\/]|\/)[^\s()<>,;`]*/g)].map(one => one[0].replace(/[.\\/]+$/, '')).filter(one => one !== '')
+  return found.filter((one, index) => found.findIndex(other => other.toLowerCase().replace(/\//g, '\\') === one.toLowerCase().replace(/\//g, '\\')) === index)
 }
 
 /**

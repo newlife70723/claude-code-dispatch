@@ -283,26 +283,37 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
               const gitKey = (kind: 'commit' | 'push') => {
                 const glyph = kind === 'commit' ? COMMIT_GLYPH : PUSH_GLYPH
                 if (repo === undefined) return <Text>{' '.repeat(keyCells)}</Text>
-                // A waiting plan may name another repo of the brief's line, so it lights the key whatever the first repo holds.
+                // A waiting plan lights the key; else any repo of the brief with work (a task may list several).
+                const repos = here.board.repoLists?.[one.id] ?? [repo]
                 const hasPlan = here.board.plans?.[one.id]?.[kind] === true
-                const hasWork = hasPlan || (kind === 'commit' ? state?.changes === true : state?.ahead === true)
+                const hasWorkIn = (each: string): boolean => {
+                  const known = each === repo ? state : here.git.get(each)?.state
+
+                  return kind === 'commit' ? known?.changes === true : known?.ahead === true
+                }
+                const hasWork = hasPlan || repos.some(hasWorkIn)
                 if (!isGitReady(one) || !hasWork) return <Text color={TRACK}>{` ${glyph} `}</Text>
                 const name = `${kind}-${one.id}`
                 const isChecking = here.checking.has(name)
-                const repos = here.board.repoLists?.[one.id] ?? [repo]
                 const press = (): void => {
                   if (here.checking.has(name)) return
                   here.checking.add(name)
                   $.ui.invalidate('ui.render')
                   void (async (): Promise<void> => {
                     if (!hasPlan) {
-                      const fresh = await readGit($, repo).catch(() => undefined)
-                      here.git.set(repo, { state: fresh, at: Date.now() })
+                      // Every repo of the task read again; work in any of them goes on.
+                      const answers: (boolean | undefined)[] = []
+                      for (const each of repos) {
+                        const fresh = await readGit($, each).catch(() => undefined)
+                        here.git.set(each, { state: fresh, at: Date.now() })
+                        answers.push(fresh === undefined ? undefined : kind === 'commit' ? fresh.changes : fresh.ahead)
+                      }
                       here.checking.delete(name)
                       $.ui.invalidate('ui.render')
-                      const has = fresh === undefined ? undefined : kind === 'commit' ? fresh.changes : fresh.ahead
-                      if (has === undefined) $.ui.toast(`${one.id}: git could not read ${repo}`)
-                      if (has === false) $.ui.toast(kind === 'commit' ? `${one.id}: nothing to commit: no files changed in ${repo}` : `${one.id}: nothing to push: ${repo} has no commits that are not on the remote`)
+                      const where = repos.join(', ')
+                      const has = answers.includes(true) ? true : answers.includes(undefined) ? undefined : false
+                      if (has === undefined) $.ui.toast(`${one.id}: git could not read ${repos.filter((_, at) => answers[at] === undefined).join(', ')}`)
+                      if (has === false) $.ui.toast(kind === 'commit' ? `${one.id}: nothing to commit: no files changed in ${where}` : `${one.id}: nothing to push: ${where} ${repos.length === 1 ? 'has' : 'have'} no commits that are not on the remote`)
                       if (has !== true) return
                     }
                     // A plan from the executor: the mod shows it and, on the person's yes, runs git. None: the request goes to the prompt.
@@ -318,9 +329,9 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
                     }
                     $.ui.toast(done)
                     // The outcome stays on the card a while: ✓ when git ran, ✗ when it was refused or failed (a plain "not now" leaves none).
-                    const isOk = / (committed|pushed) /.test(done)
+                    const isOk = /^[^:]+: (committed|pushed) /.test(done)
                     if (isOk || !done.includes('(your answer)')) here.gitMarks[one.id.toLowerCase()] = { text: `${isOk ? '✓' : '✗'} ${kind === 'commit' ? 'commit' : isOk ? 'pushed' : 'push'}`, isOk, at: Date.now() }
-                    here.git.set(repo, { state: await readGit($, repo).catch(() => undefined), at: Date.now() })
+                    for (const each of repos) here.git.set(each, { state: await readGit($, each).catch(() => undefined), at: Date.now() })
                     // The plan is marked done now: the key follows git again.
                     if (here.folder !== undefined) here.board = await readBoard($, here.folder, here.chosen)
                     $.ui.invalidate('ui.render')

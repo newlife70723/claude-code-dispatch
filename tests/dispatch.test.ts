@@ -843,9 +843,9 @@ test('a plan may name any repo on the brief\'s Repo line: the waiting plan light
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
 
-  // No plan, first repo clean: ✓ dim.
+  // No plan, first repo clean: every repo of the line is read, and the second has changes, so ✓ lights.
   let pane = await $.ui.mount(PANE)
-  expect(gitKeys(await pane.findAll({ type: 'Button' }))).toEqual([])
+  expect(gitKeys(await pane.findAll({ type: 'Button' }))).toEqual(['commit-hand-off-repos'])
   await pane.unmount()
 
   // A plan naming a repo that is not on the line: the key lights, the press refuses, nothing asked.
@@ -862,9 +862,9 @@ test('a plan may name any repo on the brief\'s Repo line: the waiting plan light
   expect(commit?.cwd).toBe('E:\\claude-tools\\claude-code-app-look')
   expect(calls.find(one => one.argv[1] === 'add')?.cwd).toBe('E:\\claude-tools\\claude-code-app-look')
   expect(toasts.at(-1)).toBe('hand-off-repos: committed c0ffee1')
-  // The plan is done: the key follows the first repo again (clean: dim).
+  // The plan is done: the keys follow git in every repo of the line again: nothing left to commit (✓ dim), the new commit to push (↑ lit).
   pane = await $.ui.mount(PANE)
-  expect(gitKeys(await pane.findAll({ type: 'Button' }))).toEqual([])
+  expect(gitKeys(await pane.findAll({ type: 'Button' }))).toEqual(['push-hand-off-repos'])
   await pane.unmount()
 })
 
@@ -2145,6 +2145,11 @@ test('session mode (the default): the manager starts and messages executors thro
   const executor = files.get('C:\\Mgr\\.dispatch\\executor.md') ?? ''
   expect(executor).toContain('You are an executor.')
   expect(executor).toContain('## You run as a Claude session of your own')
+  // Several repos: plans as lists, one unit; the manager lists the repos numbered under the Repo line.
+  expect(executor).toContain('writes commit-plan.json as a list, one such object per repo')
+  expect(executor).toContain('all or none')
+  expect(executor).toContain('for several repos, a list of such objects, one per repo')
+  expect(rules).toContain('lists them numbered under "- Repo / worktree:"')
   const settings = JSON.parse(files.get('C:\\Mgr\\.dispatch\\executor-settings.json') ?? '{}') as { permissions: { allow: string[]; ask: string[] } }
   expect(settings.permissions.ask).toEqual(['Bash(git commit:*)', 'Bash(git push:*)'])
   // Edit and Write are granted per task by its preset, not in the shared list.
@@ -4148,4 +4153,260 @@ test('secretary session: secretary_delete moves only paths under E:\\ listed in 
     ['rdel1', 'mcp__dispatch__secretary_delete'],
   ])
   expect(log.some(one => one.event === 'moved to trash')).toBe(true)
+})
+
+/** Two repos for the multi-repo tests: each its own HEAD, changes and commits ahead; `fail` makes one git step fail in one repo. */
+type TwoRepo = { head: string; branch: string; changes: string[]; ahead: number }
+function twoRepoGit(
+  on: Parameters<TestBody>[1],
+  repos: Record<string, TwoRepo>,
+  calls: { argv: string[]; cwd?: string }[],
+  fail: { step?: 'commit' | 'push' | 'dry-run'; repo?: string; moveHeadOf?: string } = {},
+): void {
+  let made = 0
+  on('process.run', (_, e) => {
+    const cwd = e.init?.cwd ?? ''
+    calls.push({ argv: [...e.argv], cwd })
+    const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
+    const no = (stderr: string) => ({ value: { exitCode: 1, stdout: '', stderr, isStdoutTruncated: false, isStderrTruncated: false } })
+    const repo = repos[cwd]
+    if (repo === undefined) return no('not a repo')
+    const args = e.argv.slice(1).filter((one, at, all) => one !== '-c' && all[at - 1] !== '-c')
+    const line = args.join(' ')
+    const asked = args.slice(args.indexOf('--') + 1)
+    if (line === 'status --porcelain=v2 --branch') return ok([`# branch.oid ${repo.head}`, `# branch.head ${repo.branch}`, '# branch.upstream origin/main', `# branch.ab +${repo.ahead} -0`, ...repo.changes.map(path => `1 .M N... 100644 100644 100644 abc abc ${path}`), ''].join('\n'))
+    if (line === 'rev-parse --abbrev-ref HEAD') return ok(`${repo.branch}\n`)
+    if (line === 'rev-parse HEAD') return ok(`${repo.head}\n`)
+    if (line.startsWith('status --porcelain=v1')) return ok(repo.changes.map(path => ` M ${path}`).join('\n'))
+    if (args[0] === 'ls-files' || args[0] === 'ls-tree') return ok(repo.changes.filter(path => asked.includes(path)).map(path => `${path}\0`).join(''))
+    if (args[0] === 'hash-object') return ok(`${blobOf(asked[0] ?? '')}\n`)
+    if (args[0] === 'add') return ok('')
+    if (args[0] === 'commit') {
+      if (fail.step === 'commit' && fail.repo === cwd) {
+        // Another commit lands in a repo meanwhile: its HEAD is no longer this press's.
+        const moved = fail.moveHeadOf === undefined ? undefined : repos[fail.moveHeadOf]
+        if (moved !== undefined) moved.head = 'beef000000000000000000000000000000000000'
+
+        return no('error: hook declined the commit')
+      }
+      made += 1
+      repo.head = `c0ffee${made}`.padEnd(40, '0')
+      repo.changes = []
+      repo.ahead += 1
+
+      return ok('')
+    }
+    if (args[0] === 'reset') {
+      repo.head = args[2] ?? repo.head
+
+      return ok('')
+    }
+    if (line === 'remote get-url origin') return ok(`https://github.com/newlife70723/${cwd.split('\\').pop() ?? ''}.git\n`)
+    if (line.startsWith('rev-parse --verify --quiet')) return ok('abc\n')
+    if (args[0] === 'log') return ok(repo.ahead > 0 ? `${repo.head.slice(0, 7)} A commit\n` : '')
+    if (args[0] === 'config') return ok('newlife70723\n')
+    if (args[0] === 'push' && args[1] === '--dry-run') return fail.step === 'dry-run' && fail.repo === cwd ? no('! [rejected] main -> main (fetch first)') : ok('')
+    if (args[0] === 'push') {
+      if (fail.step === 'push' && fail.repo === cwd) return no('! [rejected] main -> main (fetch first)')
+      repo.ahead = 0
+
+      return ok('')
+    }
+
+    return no(`unexpected: git ${line}`)
+  })
+}
+
+test('a task with several repos: the brief lists them numbered under the Repo line (old one-path and comma forms still read); a plan as a list commits them as one unit: all checked first, asked once, committed in order', async ($, on) => {
+  const [front, back] = ['E:\\wt\\IUW-2012-client-ip', 'E:\\wt\\IUW-2012-backend']
+  const files = briefFiles()
+  files.set('C:\\Mgr\\tasks\\hand-off-repos\\brief.md', `# hand-off-repos\n\n- Repo / worktree:\n  1. ${front}\n  2. ${back} (the API)\n- Branch: main\n`)
+  const toasts: string[] = []
+  const asked: string[] = []
+  const fills: string[] = []
+  engine(on, files, 'C:\\Mgr', [], new Map(), [], toasts)
+  const repos: Record<string, TwoRepo> = {
+    [front]: { head: 'aaaa'.repeat(10), branch: 'main', changes: ['src/ip.ts'], ahead: 0 },
+    [back]: { head: 'bbbb'.repeat(10), branch: 'main', changes: ['api/ip.cs'], ahead: 0 },
+  }
+  const calls: { argv: string[]; cwd?: string }[] = []
+  twoRepoGit(on, repos, calls)
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+
+    return { isFilled: true }
+  })
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+    asked.push(question)
+
+    return { result: { answers: { [question]: 'Commit' } } } as never
+  })
+  const entry = (repo: string, file: string, message: string) => ({ repo, branch: 'main', head: repos[repo]?.head ?? '', files: [file], hashes: pinsOf([file]), message, author: { name: 'newlife70723', email: 'newlife70723@users.noreply.github.com' } })
+  const planPath = 'C:\\Mgr\\tasks\\hand-off-repos\\commit-plan.json'
+  const press = async (): Promise<void> => {
+    await $.command.run({ command: 'dispatch', args: '', ...RUN })
+    await settled()
+    const pane = await $.ui.mount(PANE)
+    const before = toasts.length
+    await pane.press({ key: 'commit-hand-off-repos' })
+    for (let turn = 0; turn < 400 && toasts.length === before; turn++) await Promise.resolve()
+    await settled()
+    await pane.unmount()
+  }
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // Both repos of the numbered list are read (the words after a path left out): ✓ lights from their changes.
+  const read = new Set(calls.filter(one => one.argv.join(' ') === 'git status --porcelain=v2 --branch').map(one => one.cwd))
+  expect([...read].sort()).toEqual([back, front].sort())
+
+  // One entry that does not check out (the backend moved since the plan): nothing asked, nothing committed in either repo.
+  files.set(planPath, JSON.stringify([entry(front, 'src/ip.ts', 'Client IP: front'), { ...entry(back, 'api/ip.cs', 'Client IP: API'), head: 'dddd'.repeat(10) }]))
+  await press()
+  expect(toasts.at(-1)).toBe(`hand-off-repos: not committed (in no repo; the plan's repos are one unit): ${back}: the repo moved since the plan (plan main at dddddddd, repo main at bbbbbbbb). Ask the executor for a new plan.`)
+  expect(asked).toHaveLength(0)
+  expect(calls.some(one => one.argv.includes('commit'))).toBe(false)
+
+  // A repo named twice, or a list entry that is not a plan: the file is wrong.
+  files.set(planPath, JSON.stringify([entry(front, 'src/ip.ts', 'a'), { ...entry(front, 'src/ip.ts', 'b'), repo: front.toLowerCase() }]))
+  await press()
+  expect(toasts.at(-1)).toContain('a repo named twice')
+  files.set(planPath, JSON.stringify([entry(front, 'src/ip.ts', 'a'), 'not a plan']))
+  await press()
+  expect(toasts.at(-1)).toContain('repo 2: not a JSON object')
+
+  // Both good: asked once with both repos, committed in the plan's order, the record keeps both shas.
+  files.set(planPath, JSON.stringify([entry(front, 'src/ip.ts', 'Client IP: front'), entry(back, 'api/ip.cs', 'Client IP: API')]))
+  await press()
+  expect(asked).toHaveLength(1)
+  expect(asked[0]).toContain('Commit in 2 repos, as one unit (all or none)?')
+  expect(asked[0]).toContain(`Repo 1: ${front} (main)`)
+  expect(asked[0]).toContain(`Repo 2: ${back} (main)`)
+  expect(calls.filter(one => one.argv.includes('commit')).map(one => one.cwd)).toEqual([front, back])
+  expect(toasts.at(-1)).toBe(`hand-off-repos: committed c0ffee1 in ${front}, c0ffee2 in ${back}`)
+  expect(fills.at(-1)).toBe(`[hand-off-repos] committed c0ffee1 in ${front}, c0ffee2 in ${back} "Client IP: front" (by ✓, not pushed)`)
+  expect(JSON.parse(files.get(planPath) ?? '{}').done).toEqual([`c0ffee1`.padEnd(40, '0'), `c0ffee2`.padEnd(40, '0')])
+})
+
+test('a plan of several repos is all or nothing: a commit failing part-way undoes the commits this press made (git reset --soft to the planned head, only while HEAD is still this press\'s commit); never a reset where it moved', async ($, on) => {
+  const [front, back] = ['E:\\wt\\IUW-2012-client-ip', 'E:\\wt\\IUW-2012-backend']
+  const files = briefFiles()
+  files.set('C:\\Mgr\\tasks\\hand-off-repos\\brief.md', `# hand-off-repos\n\n- Repo / worktree:\n  1. ${front}\n  2. ${back}\n`)
+  const toasts: string[] = []
+  engine(on, files, 'C:\\Mgr', [], new Map(), [], toasts)
+  const fresh = (): Record<string, TwoRepo> => ({
+    [front]: { head: 'aaaa'.repeat(10), branch: 'main', changes: ['src/ip.ts'], ahead: 0 },
+    [back]: { head: 'bbbb'.repeat(10), branch: 'main', changes: ['api/ip.cs'], ahead: 0 },
+  })
+  let repos = fresh()
+  const calls: { argv: string[]; cwd?: string }[] = []
+  const failure: { step?: 'commit' | 'push' | 'dry-run'; repo?: string; moveHeadOf?: string } = { step: 'commit', repo: back }
+  twoRepoGit(on, new Proxy({} as Record<string, TwoRepo>, { get: (_, key) => repos[key as string] }), calls, failure)
+  on('prompt.fill', () => ({ isFilled: true }))
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+
+    return { result: { answers: { [question]: 'Commit' } } } as never
+  })
+  const plan = () => JSON.stringify([front, back].map((repo, at) => ({ repo, branch: 'main', head: repos[repo]?.head ?? '', files: [at === 0 ? 'src/ip.ts' : 'api/ip.cs'], hashes: pinsOf([at === 0 ? 'src/ip.ts' : 'api/ip.cs']), message: 'Client IP', author: { name: 'newlife70723', email: 'newlife70723@users.noreply.github.com' } })))
+  const planPath = 'C:\\Mgr\\tasks\\hand-off-repos\\commit-plan.json'
+  const press = async (): Promise<void> => {
+    await $.command.run({ command: 'dispatch', args: '', ...RUN })
+    await settled()
+    const pane = await $.ui.mount(PANE)
+    const before = toasts.length
+    await pane.press({ key: 'commit-hand-off-repos' })
+    for (let turn = 0; turn < 400 && toasts.length === before; turn++) await Promise.resolve()
+    await settled()
+    await pane.unmount()
+  }
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // The backend's commit fails: the frontend's commit of this press is undone, soft, to its planned head.
+  files.set(planPath, plan())
+  await press()
+  expect(calls.filter(one => one.argv[1] === 'reset').map(one => [one.cwd, ...one.argv.slice(2)])).toEqual([[front, '--soft', 'aaaa'.repeat(10)]])
+  expect(repos[front]?.head).toBe('aaaa'.repeat(10))
+  expect(toasts.at(-1)).toBe(`hand-off-repos: not committed: git commit failed: error: hook declined the commit in ${back}; ${front}: commit c0ffee1 undone (reset --soft to aaaaaaa; its files stay changed, staged)`)
+  // The plan still waits (no done record), so the person can press again once the cause is fixed.
+  expect(JSON.parse(files.get(planPath) ?? '{}')).not.toHaveProperty('done')
+
+  // Again, but the frontend's HEAD moved meanwhile (another commit landed): it is not reset, and the toast says so.
+  repos = fresh()
+  calls.length = 0
+  failure.moveHeadOf = front
+  files.set(planPath, plan())
+  await press()
+  expect(calls.some(one => one.argv[1] === 'reset')).toBe(false)
+  expect(toasts.at(-1)).toContain(`${front}: commit c0ffee2 kept (its HEAD is beef000 now, not this press's commit; not reset)`)
+})
+
+test('a push plan of several repos: a repo already on its remote is skipped; the others are tried with git push --dry-run first (one failing: nothing pushed), then pushed in order; a push failing part-way stops there and says what stays pushed (never forced)', async ($, on) => {
+  const [front, back] = ['E:\\wt\\IUW-2012-client-ip', 'E:\\wt\\IUW-2012-backend']
+  const files = briefFiles()
+  files.set('C:\\Mgr\\tasks\\hand-off-repos\\brief.md', `# hand-off-repos\n\n- Repo / worktree: ${front}, ${back}\n`)
+  const toasts: string[] = []
+  const asked: string[] = []
+  engine(on, files, 'C:\\Mgr', [], new Map(), [], toasts)
+  const fresh = (): Record<string, TwoRepo> => ({
+    [front]: { head: 'aaaa'.repeat(10), branch: 'main', changes: [], ahead: 1 },
+    [back]: { head: 'bbbb'.repeat(10), branch: 'main', changes: [], ahead: 1 },
+  })
+  let repos = fresh()
+  const calls: { argv: string[]; cwd?: string }[] = []
+  const failure: { step?: 'commit' | 'push' | 'dry-run'; repo?: string } = { step: 'dry-run', repo: back }
+  twoRepoGit(on, new Proxy({} as Record<string, TwoRepo>, { get: (_, key) => repos[key as string] }), calls, failure)
+  on('prompt.fill', () => ({ isFilled: true }))
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+    asked.push(question)
+
+    return { result: { answers: { [question]: 'Push' } } } as never
+  })
+  const planPath = 'C:\\Mgr\\tasks\\hand-off-repos\\push-plan.json'
+  files.set(planPath, JSON.stringify([front, back].map(repo => ({ repo, branch: 'main', remote: 'origin' }))))
+  const press = async (): Promise<void> => {
+    await $.command.run({ command: 'dispatch', args: '', ...RUN })
+    await settled()
+    const pane = await $.ui.mount(PANE)
+    const before = toasts.length
+    await pane.press({ key: 'push-hand-off-repos' })
+    for (let turn = 0; turn < 400 && toasts.length === before; turn++) await Promise.resolve()
+    await settled()
+    await pane.unmount()
+  }
+  const pushes = () => calls.filter(one => one.argv[1] === 'push').map(one => [one.cwd, ...one.argv.slice(2)].join(' '))
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // The backend's dry run fails: nothing pushed anywhere.
+  await press()
+  expect(asked[0]).toContain('Push 2 repos, in order?')
+  expect(pushes()).toEqual([`${front} --dry-run origin main`, `${back} --dry-run origin main`])
+  expect(toasts.at(-1)).toBe(`hand-off-repos: not pushed (in no repo): git push --dry-run failed in ${back}: ! [rejected] main -> main (fetch first)`)
+
+  // The dry runs pass but the backend's push fails: the frontend's push stays, the toast says which is which; no --force anywhere.
+  calls.length = 0
+  failure.step = 'push'
+  await press()
+  expect(pushes()).toEqual([`${front} --dry-run origin main`, `${back} --dry-run origin main`, `${front} origin main`, `${back} origin main`])
+  expect(toasts.at(-1)).toBe(`hand-off-repos: push stopped at ${back}: git push failed: ! [rejected] main -> main (fetch first). Pushed (stays; a push is not taken back without forcing): ${front}. Not pushed: ${back}`)
+  expect(calls.some(one => one.argv.some(arg => arg.startsWith('--force') || arg === '-f'))).toBe(false)
+
+  // Pressed again once fixed: the frontend is already on its remote (skipped, said), the backend is pushed.
+  calls.length = 0
+  failure.step = undefined
+  await press()
+  expect(asked.at(-1)).toContain(`Already on the remote, skipped: ${front}`)
+  expect(pushes()).toEqual([`${back} --dry-run origin main`, `${back} origin main`])
+  expect(toasts.at(-1)).toBe(`hand-off-repos: pushed main of ${back} to origin`)
+  repos = fresh()
 })

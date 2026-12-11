@@ -89,3 +89,6 @@ export type PushPlan = { repo: string; branch: string; remote: string }
  * wrong with it, each problem naming its key, for a toast.
  */
 export type PlanRead<T> = undefined | { plan: T; notes: string[] } | { problems: string[] }
+
+/** A plan file read whole: one plan, or a list of them (one per repo; `isList`), or what is wrong; undefined where none waits. */
+export type PlansRead<T> = undefined | { plans: { plan: T; notes: string[] }[]; isList: boolean } | { problems: string[] }

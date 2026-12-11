@@ -3,7 +3,7 @@ import type { Board, ExecutorModel, Look, Progress, Task } from './types'
 import { readText } from './config'
 import { AMBER, COMMIT_PLAN_FILE, CTX_FILE, EXECUTOR_MODELS, GREEN, MUTED, PUSH_PLAN_FILE, RULES_FILE, SHARED_RULES, here } from './constants'
 import { lastCtxOf } from './context'
-import { readCommitPlan, readPushPlan } from './plans'
+import { readCommitPlans, readPushPlans } from './plans'
 import { keepExecutorFiles, managerRules } from './rules'
 import { claude, reposOf, sessionOf } from './sessions'
 import { join, keyOf } from './util'
@@ -43,7 +43,7 @@ const BRIEF_MD = [
   '# <id>: <one-line goal>',
   '',
   '- Ticket: <link or none>',
-  '- Repo / worktree: <full path>',
+  '- Repo / worktree: <full path> (several repos: leave this line empty and list them under it, "  1. <full path>", "  2. <full path>")',
   '- Branch: <name>',
   "- Executor: <the executor's agent id, filled in by the manager>",
   '- Allowed: <e.g. commit locally: yes / push: no>',
@@ -256,8 +256,8 @@ export async function readBoard($: EngineInterface, folder: string, chosen: stri
     const all = reposOf(brief)
     if (all.length > 0) repoLists[one.id] = all
     // A waiting plan, usable or not: a broken one still lights the key, and its press says what is wrong.
-    const commit = readCommitPlan(await readText($, join(dirs[one.id] ?? '', COMMIT_PLAN_FILE))) !== undefined
-    const push = readPushPlan(await readText($, join(dirs[one.id] ?? '', PUSH_PLAN_FILE))) !== undefined
+    const commit = readCommitPlans(await readText($, join(dirs[one.id] ?? '', COMMIT_PLAN_FILE))) !== undefined
+    const push = readPushPlans(await readText($, join(dirs[one.id] ?? '', PUSH_PLAN_FILE))) !== undefined
     if (commit || push) plans[one.id] = { commit, push }
   }
 
@@ -270,12 +270,8 @@ export async function readBoard($: EngineInterface, folder: string, chosen: stri
  * placeholder (`<full path>`), "none", or no such line.
  */
 export function repoOf(brief: string): string | undefined {
-  const line = /^\s*[-*]?\s*Repo(?:\s*\/\s*worktree)?\s*:\s*(.+)$/im.exec(brief)
-  if (line === null) return undefined
-  const value = (line[1] ?? '').replace(/`/g, '')
-  const path = /(?:[A-Za-z]:[\\/]|\/)[^\s()<>,;`]*/.exec(value)?.[0]?.replace(/[.\\/]+$/, '')
-
-  return path === undefined || path === '' ? undefined : path
+  // The first of reposOf: the line's first path, else the first of the numbered list under it.
+  return reposOf(brief)[0]
 }
 
 /**

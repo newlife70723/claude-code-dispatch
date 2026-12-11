@@ -1,5 +1,5 @@
 import type { EngineInterface } from 'claude-code'
-import type { CommitPlan, PlanRead, PushPlan } from './types'
+import type { CommitPlan, PlanRead, PlansRead, PushPlan } from './types'
 import { readText } from './config'
 import { COMMIT_PLAN_FILE, PUSH_PLAN_FILE, here } from './constants'
 import { taskFolderOf } from './sessions'
@@ -209,26 +209,65 @@ async function filesChangedSince($: EngineInterface, repo: string, hashes: Recor
 }
 
 /**
- * ✓ with a commit plan: checks it against the repo, shows it, and on the
- * person's yes commits exactly those files with that message and author.
- * Answers what to tell the person (a toast); undefined where there is no plan.
+ * The plans of a plan file: one plan object, or a list of them, one per repo
+ * (a task with several repos commits or pushes them as one unit). Undefined
+ * where there is none or it is done; problems name the entry ("repo 2: …").
  */
-export async function commitByPlan($: EngineInterface, id: string, repos: readonly string[]): Promise<string | undefined> {
-  const planPath = join(taskFolderOf(id), COMMIT_PLAN_FILE)
-  const read = readCommitPlan(await readText($, planPath))
-  if (read === undefined) return undefined
-  if ('problems' in read) return `${id}: not committed: ${COMMIT_PLAN_FILE} is wrong: ${read.problems.join('; ')}. Ask the executor for a new plan.`
-  const { plan, notes } = read
+function plansOf<T>(text: string | undefined, readOne: (text: string) => PlanRead<T>, repoOfPlan: (plan: T) => string): PlansRead<T> {
+  if (text === undefined || text.trim() === '') return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    return { problems: [`not valid JSON (${firstLineOf(error instanceof Error ? error.message : String(error))})`] }
+  }
+  if (!Array.isArray(parsed)) {
+    const one = readOne(text)
+    if (one === undefined) return undefined
+
+    return 'problems' in one ? one : { plans: [one], isList: false }
+  }
+  if (parsed.length === 0) return { problems: ['an empty list (one plan per repo)'] }
+  const plans: { plan: T; notes: string[] }[] = []
+  const problems: string[] = []
+  parsed.forEach((entry, at) => {
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      problems.push(`repo ${at + 1}: not a JSON object`)
+
+      return
+    }
+    const one = readOne(JSON.stringify(entry))
+    if (one === undefined) problems.push(`repo ${at + 1}: marked done`)
+    else if ('problems' in one) problems.push(...one.problems.map(problem => `repo ${at + 1}: ${problem}`))
+    else plans.push(one)
+  })
+  const keys = plans.map(one => keyOf(repoOfPlan(one.plan)))
+  const twice = plans.filter((one, at) => keys.indexOf(keys[at] as string) !== at).map(one => repoOfPlan(one.plan))
+  if (twice.length > 0) problems.push(`a repo named twice: ${twice.join(', ')} (one entry per repo)`)
+
+  return problems.length > 0 ? { problems } : { plans, isList: true }
+}
+
+/** A commit plan file read: one plan, or a list of them (one per repo). */
+export const readCommitPlans = (text: string | undefined): PlansRead<CommitPlan> => plansOf(text, readCommitPlan, plan => plan.repo)
+
+/** A push plan file read: one plan, or a list of them (one per repo). */
+export const readPushPlans = (text: string | undefined): PlansRead<PushPlan> => plansOf(text, readPushPlan, plan => plan.repo)
+
+/** A commit checked against its repo and ready to run, or why not (`isNothing`: no change in its files). */
+type CommitReady = { plan: CommitPlan; notes: string[]; repo: string; head: string; status: string; toAdd: string[] }
+
+async function readyCommitOf($: EngineInterface, plan: CommitPlan, notes: string[], repos: readonly string[]): Promise<CommitReady | { why: string; isNothing?: true }> {
   const repo = repoOnLineOf(plan.repo, repos)
-  if (repo === undefined) return `${id}: not committed: the plan names ${plan.repo}, which is not on the brief's Repo line (${repos.join(', ') || 'none'})`
+  if (repo === undefined) return { why: `the plan names ${plan.repo}, which is not on the brief's Repo line (${repos.join(', ') || 'none'})` }
   const branch = await gitLine($, repo, ['rev-parse', '--abbrev-ref', 'HEAD'])
   const head = await gitLine($, repo, ['rev-parse', 'HEAD'])
   // A shortened head is taken where it starts the repo's HEAD.
-  if (branch !== plan.branch || head === undefined || !head.toLowerCase().startsWith(plan.head)) return `${id}: not committed: the repo moved since the plan (plan ${plan.branch} at ${plan.head.slice(0, 8)}, repo ${branch ?? '?'} at ${(head ?? '?').slice(0, 8)}). Ask the executor for a new plan.`
+  if (branch !== plan.branch || head === undefined || !head.toLowerCase().startsWith(plan.head)) return { why: `the repo moved since the plan (plan ${plan.branch} at ${plan.head.slice(0, 8)}, repo ${branch ?? '?'} at ${(head ?? '?').slice(0, 8)}). Ask the executor for a new plan.` }
   const problems = plan.files.map(planFileProblemOf).filter((one): one is string => one !== undefined)
-  if (problems.length > 0) return `${id}: not committed: ${problems.join('; ')}`
+  if (problems.length > 0) return { why: problems.join('; ') }
   const status = await git($, repo, ['status', '--porcelain=v1', '--untracked-files=all', '--', ...plan.files])
-  if (status === undefined || status.code !== 0) return `${id}: not committed: git could not read ${repo}`
+  if (status === undefined || status.code !== 0) return { why: `git could not read ${repo}` }
   /**
    * Where each planned path is: in the index or the working tree (git add
    * takes it, a removal on disk included), else only in HEAD (a deletion
@@ -237,88 +276,225 @@ export async function commitByPlan($: EngineInterface, id: string, repos: readon
    */
   const present = await git($, repo, ['ls-files', '-z', '--cached', '--others', '--', ...plan.files])
   const committed = await git($, repo, ['ls-tree', '-r', '-z', '--name-only', 'HEAD', '--', ...plan.files])
-  if (present === undefined || present.code !== 0 || committed === undefined || committed.code !== 0) return `${id}: not committed: git could not read ${repo}`
+  if (present === undefined || present.code !== 0 || committed === undefined || committed.code !== 0) return { why: `git could not read ${repo}` }
   const listOf = (out: string): string[] => out.split('\0').filter(one => one !== '')
   const [here, inHead] = [listOf(present.out), listOf(committed.out)]
   const isPattern = (file: string): boolean => /[*?[]/.test(file)
   const toAdd = plan.files.filter(file => isPattern(file) || here.some(path => isUnder(path, file)))
   const nowhere = plan.files.filter(file => !toAdd.includes(file) && !inHead.some(path => isUnder(path, file)))
-  if (nowhere.length > 0) return `${id}: not committed: not in HEAD, the index or the working tree: ${nowhere.join(', ')}`
-  if (status.out.trim() === '') return `${id}: nothing to commit in the planned files`
+  if (nowhere.length > 0) return { why: `not in HEAD, the index or the working tree: ${nowhere.join(', ')}` }
+  if (status.out.trim() === '') return { why: 'nothing to commit in the planned files', isNothing: true }
   const changedSince = await filesChangedSince($, repo, plan.hashes, status.out)
-  if (changedSince === undefined) return `${id}: not committed: git could not read ${repo}`
-  if (changedSince.unpinned.length > 0) return `${id}: not committed: not in the plan's "hashes": ${changedSince.unpinned.join(', ')}. Ask the executor for a new plan.`
-  if (changedSince.changed.length > 0) return `${id}: not committed: changed since the plan: ${changedSince.changed.join(', ')}. Ask the executor for a new plan.`
-  const author = `${plan.author.name} <${plan.author.email}>`
-  const question = [
-    `Commit in ${repo} (${plan.branch})?`,
-    '',
+  if (changedSince === undefined) return { why: `git could not read ${repo}` }
+  if (changedSince.unpinned.length > 0) return { why: `not in the plan's "hashes": ${changedSince.unpinned.join(', ')}. Ask the executor for a new plan.` }
+  if (changedSince.changed.length > 0) return { why: `changed since the plan: ${changedSince.changed.join(', ')}. Ask the executor for a new plan.` }
+
+  return { plan, notes, repo, head, status: status.out, toAdd }
+}
+
+/** The question's part for one commit. */
+function commitPartOf(one: CommitReady): string[] {
+  return [
     'Files:',
-    ...status.out.trimEnd().split(/\r?\n/).map(line => `  ${line}`),
+    ...one.status.trimEnd().split(/\r?\n/).map(line => `  ${line}`),
     '',
     'Message:',
-    ...plan.message.trim().split(/\r?\n/).map(line => `  ${line}`),
+    ...one.plan.message.trim().split(/\r?\n/).map(line => `  ${line}`),
     '',
-    `Author and committer: ${author}`,
-    `Contents: as planned (${Object.keys(plan.hashes).length} checked by git hash-object)`,
-    ...notes,
-    'Nothing is pushed.',
-  ].join('\n')
-  if (!(await personSaysYes($, question, 'Commit', 'Commit'))) return `${id}: not committed (your answer)`
-  if (toAdd.length > 0) {
-    const added = await git($, repo, ['add', '--', ...toAdd])
-    if (added === undefined || added.code !== 0) return `${id}: not committed: git add failed: ${firstLineOf(added?.err ?? '')}`
-  }
-  const identity = ['-c', `user.name=${plan.author.name}`, '-c', `user.email=${plan.author.email}`]
-  const made = await git($, repo, [...identity, 'commit', '--only', '-F', '-', '--', ...plan.files], `${plan.message.trim()}\n`)
-  if (made === undefined || made.code !== 0) return `${id}: not committed: git commit failed: ${firstLineOf(made?.err || made?.out || '')}`
-  const sha = (await gitLine($, repo, ['rev-parse', 'HEAD'])) ?? '?'
-  await $.fs.write(planPath, `${JSON.stringify({ done: sha, at: new Date().toISOString(), plan }, null, 2)}\n`).catch(() => undefined)
-  await $.prompt.fill({ text: `[${id}] committed ${sha.slice(0, 7)} "${firstLineOf(plan.message)}" (by ✓, not pushed)` }).catch(() => undefined)
+    `Author and committer: ${one.plan.author.name} <${one.plan.author.email}>`,
+    `Contents: as planned (${Object.keys(one.plan.hashes).length} checked by git hash-object)`,
+  ]
+}
 
-  return `${id}: committed ${sha.slice(0, 7)}`
+/** Runs one checked commit: git add, then git commit --only those files; its sha, or why it failed. */
+async function runCommit($: EngineInterface, one: CommitReady): Promise<{ sha: string } | { why: string }> {
+  if (one.toAdd.length > 0) {
+    const added = await git($, one.repo, ['add', '--', ...one.toAdd])
+    if (added === undefined || added.code !== 0) return { why: `git add failed: ${firstLineOf(added?.err ?? '')}` }
+  }
+  const identity = ['-c', `user.name=${one.plan.author.name}`, '-c', `user.email=${one.plan.author.email}`]
+  const made = await git($, one.repo, [...identity, 'commit', '--only', '-F', '-', '--', ...one.plan.files], `${one.plan.message.trim()}\n`)
+  if (made === undefined || made.code !== 0) return { why: `git commit failed: ${firstLineOf(made?.err || made?.out || '')}` }
+
+  return { sha: (await gitLine($, one.repo, ['rev-parse', 'HEAD'])) ?? '?' }
+}
+
+/**
+ * Takes back the commits this press made, newest first, so a plan of several
+ * repos is all or nothing: each repo is reset (git reset --soft) to the head
+ * the plan was checked at, its files kept changed and staged, but only while
+ * its HEAD is still this press's commit; else it is left as it is and said.
+ */
+async function undoCommits($: EngineInterface, made: { one: CommitReady; sha: string }[]): Promise<string[]> {
+  const said: string[] = []
+  for (const { one, sha } of [...made].reverse()) {
+    const now = await gitLine($, one.repo, ['rev-parse', 'HEAD'])
+    if (now === undefined || now.toLowerCase() !== sha.toLowerCase()) {
+      said.push(`${one.repo}: commit ${sha.slice(0, 7)} kept (its HEAD is ${(now ?? '?').slice(0, 7)} now, not this press's commit; not reset)`)
+      continue
+    }
+    const reset = await git($, one.repo, ['reset', '--soft', one.head])
+    said.push(reset !== undefined && reset.code === 0 ? `${one.repo}: commit ${sha.slice(0, 7)} undone (reset --soft to ${one.head.slice(0, 7)}; its files stay changed, staged)` : `${one.repo}: undo failed (${firstLineOf(reset?.err ?? '')}); commit ${sha.slice(0, 7)} stays`)
+  }
+
+  return said
+}
+
+/**
+ * ✓ with a commit plan: checks it against the repo, shows it, and on the
+ * person's yes commits exactly those files with that message and author.
+ * A plan listing several repos (one entry each) is one unit: every entry is
+ * checked first and nothing runs where one fails; the commits run in order,
+ * and where one fails, those this press made are undone (see undoCommits).
+ * Answers what to tell the person (a toast); undefined where there is no plan.
+ */
+export async function commitByPlan($: EngineInterface, id: string, repos: readonly string[]): Promise<string | undefined> {
+  const planPath = join(taskFolderOf(id), COMMIT_PLAN_FILE)
+  const read = readCommitPlans(await readText($, planPath))
+  if (read === undefined) return undefined
+  if ('problems' in read) return `${id}: not committed: ${COMMIT_PLAN_FILE} is wrong: ${read.problems.join('; ')}. Ask the executor for a new plan.`
+  const readies: CommitReady[] = []
+  for (const { plan, notes } of read.plans) {
+    const ready = await readyCommitOf($, plan, notes, repos)
+    if ('why' in ready) {
+      if (!read.isList) return ready.isNothing === true ? `${id}: nothing to commit in the planned files` : `${id}: not committed: ${ready.why}`
+
+      return `${id}: not committed (in no repo; the plan's repos are one unit): ${plan.repo}: ${ready.why}`
+    }
+    readies.push(ready)
+  }
+  const notes = [...new Set(readies.flatMap(one => one.notes))]
+  const first = readies[0] as CommitReady
+  const question = read.isList
+    ? [
+        `Commit in ${readies.length} repos, as one unit (all or none)?`,
+        ...readies.flatMap((one, at) => ['', `Repo ${at + 1}: ${one.repo} (${one.plan.branch})`, ...commitPartOf(one)]),
+        '',
+        ...notes,
+        'Committed in this order; where one fails, the commits already made by this press are undone (git reset --soft, files kept).',
+        'Nothing is pushed.',
+      ].join('\n')
+    : [`Commit in ${first.repo} (${first.plan.branch})?`, '', ...commitPartOf(first), ...notes, 'Nothing is pushed.'].join('\n')
+  if (!(await personSaysYes($, question, 'Commit', 'Commit'))) return `${id}: not committed (your answer)`
+  const made: { one: CommitReady; sha: string }[] = []
+  for (const one of readies) {
+    const ran = await runCommit($, one)
+    if ('why' in ran) {
+      if (!read.isList) return `${id}: not committed: ${ran.why}`
+      const undone = await undoCommits($, made)
+      const said = `${id}: not committed: ${ran.why} in ${one.repo}${undone.length === 0 ? '' : `; ${undone.join('; ')}`}`
+      await $.prompt.fill({ text: `[${id}] ${said.replace(`${id}: `, '')} (by ✓)` }).catch(() => undefined)
+
+      return said
+    }
+    made.push({ one, sha: ran.sha })
+  }
+  const record = read.isList ? { done: made.map(one => one.sha), at: new Date().toISOString(), plans: readies.map(one => one.plan) } : { done: made[0]?.sha ?? '?', at: new Date().toISOString(), plan: first.plan }
+  await $.fs.write(planPath, `${JSON.stringify(record, null, 2)}\n`).catch(() => undefined)
+  const shas = made.map(one => (read.isList ? `${one.sha.slice(0, 7)} in ${one.one.repo}` : one.sha.slice(0, 7))).join(', ')
+  await $.prompt.fill({ text: `[${id}] committed ${shas} "${firstLineOf(first.plan.message)}" (by ✓, not pushed)` }).catch(() => undefined)
+
+  return `${id}: committed ${shas}`
+}
+
+/** A push checked against its repo, or why not (`isNothing`: no commit to push). */
+type PushReady = { plan: PushPlan; notes: string[]; repo: string; url: string; tracked: string | undefined; commits: string; account: string | undefined }
+
+async function readyPushOf($: EngineInterface, plan: PushPlan, notes: string[], repos: readonly string[]): Promise<PushReady | { why: string; isNothing?: true }> {
+  const repo = repoOnLineOf(plan.repo, repos)
+  if (repo === undefined) return { why: `the plan names ${plan.repo}, which is not on the brief's Repo line (${repos.join(', ') || 'none'})` }
+  const branch = await gitLine($, repo, ['rev-parse', '--abbrev-ref', 'HEAD'])
+  if (branch !== plan.branch) return { why: `the plan pushes ${plan.branch}, the repo is on ${branch ?? '?'}` }
+  const url = await gitLine($, repo, ['remote', 'get-url', plan.remote])
+  if (url === undefined) return { why: `no remote ${plan.remote} in ${repo}` }
+  const tracked = await gitLine($, repo, ['rev-parse', '--verify', '--quiet', `refs/remotes/${plan.remote}/${plan.branch}`])
+  const log = await git($, repo, ['log', '--oneline', '-20', tracked === undefined ? 'HEAD' : `${plan.remote}/${plan.branch}..HEAD`])
+  const commits = (log?.out ?? '').trim()
+  if (tracked !== undefined && commits === '') return { why: 'nothing to push', isNothing: true }
+  const account = await gitLine($, repo, ['config', '--get-urlmatch', 'credential.username', url])
+
+  return { plan, notes, repo, url, tracked, commits, account }
+}
+
+/** The question's part for one push. */
+function pushPartOf(one: PushReady): string[] {
+  return [
+    `Remote: ${one.plan.remote} ${one.url}`,
+    `Owner: ${remoteOwnerOf(one.url) ?? '(not found in the URL)'}`,
+    `Account (git config): ${one.account ?? '(none set; the credential helper decides)'}`,
+    '',
+    one.tracked === undefined ? 'New on the remote; its last commits:' : 'Commits not on the remote yet:',
+    ...one.commits.split(/\r?\n/).map(line => `  ${line}`),
+  ]
 }
 
 /**
  * ↑ with a push plan: checks the branch, shows the remote, its owner, the
  * account git would use and the commits, and on the person's yes pushes that
- * branch to that remote (never forced). Undefined where there is no plan.
+ * branch to that remote (never forced). A plan listing several repos: a repo
+ * already on its remote is skipped; the others are each tried with
+ * `git push --dry-run` first (one failing: nothing is pushed), then pushed in
+ * order; a push failing part-way stops there, and pushes already made stay
+ * (a push is not taken back without forcing). Undefined where there is no plan.
  */
 export async function pushByPlan($: EngineInterface, id: string, repos: readonly string[]): Promise<string | undefined> {
   const planPath = join(taskFolderOf(id), PUSH_PLAN_FILE)
-  const read = readPushPlan(await readText($, planPath))
+  const read = readPushPlans(await readText($, planPath))
   if (read === undefined) return undefined
   if ('problems' in read) return `${id}: not pushed: ${PUSH_PLAN_FILE} is wrong: ${read.problems.join('; ')}. Ask the executor for a new plan.`
-  const { plan, notes } = read
-  const repo = repoOnLineOf(plan.repo, repos)
-  if (repo === undefined) return `${id}: not pushed: the plan names ${plan.repo}, which is not on the brief's Repo line (${repos.join(', ') || 'none'})`
-  const branch = await gitLine($, repo, ['rev-parse', '--abbrev-ref', 'HEAD'])
-  if (branch !== plan.branch) return `${id}: not pushed: the plan pushes ${plan.branch}, the repo is on ${branch ?? '?'}`
-  const url = await gitLine($, repo, ['remote', 'get-url', plan.remote])
-  if (url === undefined) return `${id}: not pushed: no remote ${plan.remote} in ${repo}`
-  const tracked = await gitLine($, repo, ['rev-parse', '--verify', '--quiet', `refs/remotes/${plan.remote}/${plan.branch}`])
-  const log = await git($, repo, ['log', '--oneline', '-20', tracked === undefined ? 'HEAD' : `${plan.remote}/${plan.branch}..HEAD`])
-  const commits = (log?.out ?? '').trim()
-  if (tracked !== undefined && commits === '') return `${id}: nothing to push`
-  const account = await gitLine($, repo, ['config', '--get-urlmatch', 'credential.username', url])
-  const question = [
-    `Push ${plan.branch} of ${repo}?`,
-    '',
-    `Remote: ${plan.remote} ${url}`,
-    `Owner: ${remoteOwnerOf(url) ?? '(not found in the URL)'}`,
-    `Account (git config): ${account ?? '(none set; the credential helper decides)'}`,
-    '',
-    tracked === undefined ? 'New on the remote; its last commits:' : 'Commits not on the remote yet:',
-    ...commits.split(/\r?\n/).map(line => `  ${line}`),
-    '',
-    ...notes,
-    'Not forced.',
-  ].join('\n')
-  if (!(await personSaysYes($, question, 'Push', 'Push'))) return `${id}: not pushed (your answer)`
-  const pushed = await git($, repo, ['push', plan.remote, plan.branch])
-  if (pushed === undefined || pushed.code !== 0) return `${id}: not pushed: git push failed: ${firstLineOf(pushed?.err || pushed?.out || '')}`
-  await $.fs.write(planPath, `${JSON.stringify({ done: true, at: new Date().toISOString(), plan }, null, 2)}\n`).catch(() => undefined)
-  await $.prompt.fill({ text: `[${id}] pushed ${plan.branch} to ${plan.remote} (by ↑)` }).catch(() => undefined)
+  const readies: PushReady[] = []
+  const skipped: string[] = []
+  for (const { plan, notes } of read.plans) {
+    const ready = await readyPushOf($, plan, notes, repos)
+    if ('why' in ready) {
+      if (!read.isList) return ready.isNothing === true ? `${id}: nothing to push` : `${id}: not pushed: ${ready.why}`
+      if (ready.isNothing === true) {
+        skipped.push(plan.repo)
+        continue
+      }
 
-  return `${id}: pushed ${plan.branch} to ${plan.remote}`
+      return `${id}: not pushed (in no repo; the plan's repos are one unit): ${plan.repo}: ${ready.why}`
+    }
+    readies.push(ready)
+  }
+  if (readies.length === 0) return `${id}: nothing to push`
+  const notes = [...new Set(readies.flatMap(one => one.notes))]
+  const first = readies[0] as PushReady
+  const question = read.isList
+    ? [
+        `Push ${readies.length} repo${readies.length === 1 ? '' : 's'}, in order?`,
+        ...readies.flatMap((one, at) => ['', `Repo ${at + 1}: ${one.plan.branch} of ${one.repo}`, ...pushPartOf(one)]),
+        ...(skipped.length === 0 ? [] : ['', `Already on the remote, skipped: ${skipped.join(', ')}`]),
+        '',
+        ...notes,
+        'Each is tried with git push --dry-run first; one failing, nothing is pushed. A push that fails part-way stops there; pushes already made stay (never forced).',
+      ].join('\n')
+    : [`Push ${first.plan.branch} of ${first.repo}?`, '', ...pushPartOf(first), '', ...notes, 'Not forced.'].join('\n')
+  if (!(await personSaysYes($, question, 'Push', 'Push'))) return `${id}: not pushed (your answer)`
+  if (read.isList) {
+    for (const one of readies) {
+      const tried = await git($, one.repo, ['push', '--dry-run', one.plan.remote, one.plan.branch])
+      if (tried === undefined || tried.code !== 0) return `${id}: not pushed (in no repo): git push --dry-run failed in ${one.repo}: ${firstLineOf(tried?.err || tried?.out || '')}`
+    }
+  }
+  const pushed: PushReady[] = []
+  for (const one of readies) {
+    const ran = await git($, one.repo, ['push', one.plan.remote, one.plan.branch])
+    if (ran === undefined || ran.code !== 0) {
+      const why = `git push failed: ${firstLineOf(ran?.err || ran?.out || '')}`
+      if (!read.isList) return `${id}: not pushed: ${why}`
+      const rest = readies.slice(pushed.length).map(other => other.repo)
+      const said = `${id}: push stopped at ${one.repo}: ${why}. Pushed (stays; a push is not taken back without forcing): ${pushed.map(other => other.repo).join(', ') || 'none'}. Not pushed: ${rest.join(', ')}`
+      await $.prompt.fill({ text: `[${id}] ${said.replace(`${id}: `, '')} (by ↑)` }).catch(() => undefined)
+
+      return said
+    }
+    pushed.push(one)
+  }
+  const record = read.isList ? { done: true, at: new Date().toISOString(), plans: readies.map(one => one.plan) } : { done: true, at: new Date().toISOString(), plan: first.plan }
+  await $.fs.write(planPath, `${JSON.stringify(record, null, 2)}\n`).catch(() => undefined)
+  const what = read.isList ? pushed.map(one => `${one.plan.branch} of ${one.repo} to ${one.plan.remote}`).join(', ') : `${first.plan.branch} to ${first.plan.remote}`
+  await $.prompt.fill({ text: `[${id}] pushed ${what} (by ↑)` }).catch(() => undefined)
+
+  return `${id}: pushed ${what}`
 }

@@ -46,7 +46,8 @@ export async function checkGit($: EngineInterface, force: boolean): Promise<void
   if (here.isCheckingGit) return
   here.isCheckingGit = true
   try {
-    const repos = new Set(here.board.tasks.filter(isGitReady).map(task => here.board.repos[task.id]).filter((repo): repo is string => repo !== undefined))
+    // Every repo of each such task (a task may list several), each read once.
+    const repos = new Set(here.board.tasks.filter(isGitReady).flatMap(task => here.board.repoLists?.[task.id] ?? (here.board.repos[task.id] === undefined ? [] : [here.board.repos[task.id] as string])))
     let isChanged = false
     for (const repo of repos) {
       const known = here.git.get(repo)
