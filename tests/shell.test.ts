@@ -1,7 +1,7 @@
 // The shell's tests: modules and their switches, tabs and icons (the Jira tab with them), and what each module declares: tools, rules, state and settings (shared parts in helpers.ts).
 
 import { expect } from 'claude-code/testing'
-import { allModules, moduleSettingOf, moduleStatesOf } from '../hooks/shell/registry'
+import { allModules, cardKeysOf, cardTabsOf, moduleSettingOf, moduleStatesOf } from '../hooks/shell/registry'
 import type { ModuleManifest } from '../hooks/shell/registry'
 import { SHELL_STORE_KEYS, shell } from '../hooks/shell/state'
 import { here } from '../hooks/core/constants'
@@ -373,4 +373,26 @@ test('tabs: an icon per module at the top, 8 × 8 pixels in half blocks, one col
   const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
   expect(rules).toContain(`The DISPATCH pane's jira tab shows ${ticketsPath}`)
   expect(rules).toContain('Never put a token or password in it.')
+})
+
+test('card extension points (B3): a module declares the keys it adds to a card row (order, slot cells, how it looks while the card is locked) and the tabs it adds to the open card; the Manager declares its own ✉, 🤝 and HAND-OFF; keys and tabs come in order, only from the modules on', async () => {
+  const manager = allModules().find(one => one.id === 'manager')
+  expect(manager?.cardKeys?.map(one => [one.id, one.order, one.whenLocked])).toEqual([
+    ['mail', 10, 'live'],
+    ['handoff', 20, 'blank'],
+  ])
+  expect(manager?.cardTabs?.map(one => [one.id, one.title])).toEqual([['handoff', 'HAND-OFF']])
+  expect(manager?.cardTabs?.[0]?.name('IUW-2012')).toBe('Show the hand-off settings of IUW-2012')
+
+  // Keys from several modules: one row, smallest order first, each with its module; a module not given (off) adds none.
+  const base = { icon: 'x', label: 'X', title: 'x', isDefaultOn: true }
+  const one: ModuleManifest = { ...base, id: 'one', order: 0, cardKeys: [{ id: 'b', order: 30, cells: () => 3, whenLocked: 'blank' }, { id: 'a', order: 10, cells: () => 2, whenLocked: 'live' }] }
+  const two: ModuleManifest = { ...base, id: 'two', order: 1, cardKeys: [{ id: 'c', order: 20, cells: () => 4, whenLocked: 'live' }], cardTabs: [{ id: 'late', title: 'LATE', order: 20, name: id => id, isShown: () => true }, { id: 'early', title: 'EARLY', order: 5, name: id => id, isShown: card => !card.isLocked }] }
+  expect(cardKeysOf([one, two]).map(each => `${each.module}.${each.key.id}`)).toEqual(['one.a', 'two.c', 'one.b'])
+  expect(cardKeysOf([one]).map(each => each.key.id)).toEqual(['a', 'b'])
+  expect(cardKeysOf([two, one]).reduce((sum, each) => sum + each.key.cells(), 0)).toBe(9)
+  // Tabs: in order, only where shown on that card.
+  expect(cardTabsOf({ id: 't', isLocked: false }, [one, two]).map(each => each.tab.title)).toEqual(['EARLY', 'LATE'])
+  expect(cardTabsOf({ id: 't', isLocked: true }, [one, two]).map(each => each.tab.title)).toEqual(['LATE'])
+  expect(cardTabsOf({ id: 't', isLocked: false }, [one])).toEqual([])
 })

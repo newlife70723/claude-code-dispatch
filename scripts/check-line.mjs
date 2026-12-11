@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url'
 const hooks = join(dirname(fileURLToPath(import.meta.url)), '..', 'hooks')
 const MANAGER_LOGIC = ['board', 'delete', 'git', 'handoff', 'manager', 'marks', 'plans', 'refresh', 'reports', 'sessions', 'snapshots', 'rules', 'secretary', 'context', 'permissions'].map(one => `../core/${one}`)
 const FROM_MANAGER = { 'shell/pane.tsx': ['managerViewOf'], 'shell/registry.tsx': ['managerModule'], 'shell/kit.tsx': [] }
-const VIEW_FROM_SHELL = ['DesignKit', 'PaneModule']
+const VIEW_FROM_SHELL = ['DesignKit', 'PaneModule', 'CardKey', 'CardTab', 'MANAGER_ID', 'cardKeysOf', 'cardTabsOf', 'drawCardKey', 'drawCardTab']
 /** Text that belongs to a module's own rules, never to the Manager's (step B4). */
 const MODULE_RULES = { 'core/rules.tsx': ['## The secretary', 'request_secretary', 'propose_capability'] }
 /** Tool specs belong to the module that declares them in its manifest (step B1): the core's tool code names none. */
@@ -95,7 +95,7 @@ if (used.size === 0 || declared.length === 0) crossings.push('no store key found
 const tests = join(hooks, '..', 'tests')
 const OWN_TESTS = {
   'secretary.test.ts': [/^secretary\b/, /^the secretary\b/, /^a renamed secretary\b/],
-  'shell.test.ts': [/^tabs:/, /^modules:/, /^tools per module\b/, /^rules per module\b/, /^state and settings per module\b/],
+  'shell.test.ts': [/^tabs:/, /^modules:/, /^tools per module\b/, /^rules per module\b/, /^state and settings per module\b/, /^card extension points\b/],
 }
 const testFiles = readdirSync(tests).filter(name => name.endsWith('.test.ts'))
 for (const name of Object.keys(OWN_TESTS)) if (!testFiles.includes(name)) crossings.push(`tests/${name} is missing: its module's tests belong there`)

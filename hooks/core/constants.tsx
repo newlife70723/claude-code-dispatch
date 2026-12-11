@@ -111,7 +111,7 @@ export const here = {
   /** The task whose card is open (its chevron pressed); none at the start: every card shows its label and status only. */
   expanded: undefined as string | undefined,
   /** The tab each card's panel shows (TASK or HAND-OFF), kept while the pane runs; none: TASK. */
-  panelTabs: {} as Record<string, 'task' | 'handoff'>,
+  panelTabs: {} as Record<string, string>,
   /** The tab each card's progress panel shows (NOW, NEXT or ASK), kept while the pane runs; none: NOW. */
   progressTabs: {} as Record<string, 'now' | 'next' | 'ask'>,
   isWatching: false,

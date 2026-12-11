@@ -21,11 +21,29 @@ import { drawSecretary, refreshSecretary, secretaryModule } from '../modules/sec
 /** A part of a module that needs another module (Jira: "make a task from a ticket" needs the Manager). */
 export type ModuleFeature = { id: string; title: string; requires: string[] }
 
-/** A key a module adds to a task card's row (extension point of the Manager; wired from step B). */
-export type CardKey = { key: string; name: string; text: string; press: () => void }
+/**
+ * What a card key or tab is told about its card: plain data. (The engine
+ * follows $ only into functions called by name, so a module draws its keys
+ * and tabs through a named function, never a closure in its manifest: the
+ * Manager in its own view, another module through drawCardKey / drawCardTab.)
+ */
+export type CardContext = { id: string; isLocked: boolean }
 
-/** A tab a module adds to a task's open card (extension point of the Manager; wired from step B). */
-export type CardTab = { id: string; title: string; rows: () => RenderChildren[] }
+/**
+ * A key a module adds to a task card's row, after the chevron and before ✓ ↑,
+ * smallest `order` first (step B3). `cells`: its slot, kept on every card so
+ * no row shifts when the key comes or goes (0: no slot now). `whenLocked`:
+ * while the card is locked (reports held behind ✉), 'live' is drawn as
+ * always, 'blank' becomes a blank of its slot (an emoji cannot be drawn dim).
+ */
+export type CardKey = { id: string; order: number; cells: () => number; whenLocked: 'live' | 'blank' }
+
+/**
+ * A tab a module adds to the panel of a task's open card, after TASK,
+ * smallest `order` first, on the cards where `isShown` (step B3); `name`: the
+ * label of its press.
+ */
+export type CardTab = { id: string; title: string; order: number; name: (taskId: string) => string; isShown: (card: CardContext) => boolean }
 
 /** A tool a module registers for the manager session (session mode): the engine's own ToolSpec. */
 export type ModuleTool = ToolSpec
@@ -34,8 +52,7 @@ export type ModuleTool = ToolSpec
  * What a module is, for the shell: one per tab. The first fields place it in
  * the tab strip; `order`, `isDefaultOn` and `requires` decide whether it is
  * on; the rest are optional hooks. `rules`, `badge`, `outline` and `busy` are
- * used now (`ruleSections`, `tools`, `settings` and `state` too); `cardKeys` and `cardTabs` name the
- * extension points a module will use from step B3 (roadmap-core.md).
+ * used now (`ruleSections`, `tools`, `settings`, `state`, `cardKeys` and `cardTabs` too).
  */
 export type ModuleManifest = {
   /** Stable: kept in the store as the chosen tab, used in key names and in the settings. */
@@ -65,10 +82,10 @@ export type ModuleManifest = {
   /** The icon's outline as pixels (x, y) in order round it: a lit "snake" runs along it while busy() says the tab's work runs. */
   outline?: readonly (readonly [number, number])[]
   busy?: () => boolean
-  /** Keys it adds to a task card's row (step B). */
-  cardKeys?: (taskId: string) => CardKey[]
-  /** Tabs it adds to a task's open card (step B). */
-  cardTabs?: (taskId: string) => CardTab[]
+  /** Keys it adds to a task card's row (step B3; drawn by the module, see CardKey). */
+  cardKeys?: readonly CardKey[]
+  /** Tabs it adds to the panel of a task's open card (step B3; their rows drawn by the module, see CardTab). */
+  cardTabs?: readonly CardTab[]
   /** Tools it registers in the manager session (session mode), while it is on; a call of one while it is off is refused (the engine cannot unregister). */
   tools?: ModuleTool[]
   /** Its own settings and their defaults: dispatch.json "settings": { "<id>": { ... } } overrides each, read through moduleSettingOf (a value of another type than its default is not taken). */
@@ -148,6 +165,41 @@ export function moduleSettingOf(id: string, key: string, modules: readonly Modul
   const isSameType = value !== undefined && value !== null && typeof value === typeof fallback && Array.isArray(value) === Array.isArray(fallback)
 
   return isSameType ? value : fallback
+}
+
+/** The card keys of the modules on (or `modules`), each with its module, in row order. */
+export function cardKeysOf(modules: readonly ModuleManifest[] = paneModules()): { module: string; key: CardKey }[] {
+  return modules.flatMap(one => (one.cardKeys ?? []).map(key => ({ module: one.id, key }))).sort((a, b) => a.key.order - b.key.order)
+}
+
+/** The card tabs of the modules on (or `modules`) shown on this card, each with its module, in order. */
+export function cardTabsOf(card: CardContext, modules: readonly ModuleManifest[] = paneModules()): { module: string; tab: CardTab }[] {
+  return modules
+    .flatMap(one => (one.cardTabs ?? []).map(tab => ({ module: one.id, tab })))
+    .filter(one => one.tab.isShown(card))
+    .sort((a, b) => a.tab.order - b.tab.order)
+}
+
+/** Another module's card key (the Manager draws its own in its view): one case per module; none declares one yet. */
+export function drawCardKey($: EngineInterface, e: RenderInput<'Pane'>, module: string, key: string, card: CardContext): RenderElement | undefined {
+  void $
+  void e
+  void module
+  void key
+  void card
+
+  return undefined
+}
+
+/** Another module's card tab rows (the Manager draws its own in its view): one case per module; none declares one yet. */
+export function drawCardTab($: EngineInterface, e: RenderInput<'Pane'>, module: string, tab: string, card: CardContext): RenderChildren[] {
+  void $
+  void e
+  void module
+  void tab
+  void card
+
+  return []
 }
 
 /** Whether any tab's work runs now (its snake moves: the pane is drawn again each step). */
