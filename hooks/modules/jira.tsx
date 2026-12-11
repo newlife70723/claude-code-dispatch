@@ -1,6 +1,6 @@
-import type { EngineInterface, RenderInput } from 'claude-code'
+import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 import type { PixelIcon } from '../core/draw'
-import type { PaneModule } from './index'
+import type { PaneModule } from '../shell/registry'
 import { AMBER, MUTED, here } from '../core/constants'
 import { readText } from '../core/config'
 import { fitCells, join } from '../core/util'
@@ -64,7 +64,7 @@ export async function refreshJira($: EngineInterface): Promise<void> {
 }
 
 /** The jira tab: the tickets, one row each, cut by terminal cells; or how the file gets filled; or why it could not be read. */
-export function drawJira($: EngineInterface, e: RenderInput<'Pane'>, room: number) {
+export function drawJira($: EngineInterface, e: RenderInput<'Pane'>, room: number): RenderElement {
   const { Box, Text } = $.ui.resolve(e)
   const path = here.folder === undefined ? 'tickets.json' : jiraFileOf(here.folder)
   if (jiraState.problem !== undefined) {
@@ -113,6 +113,13 @@ export function jiraModule(): PaneModule {
     title: 'jira',
     label: 'Jira',
     pixels: JIRA_ICON,
+    // Off by default (dispatch.json "modules": { "jira": true } turns it on). Its tickets need nothing else; a task made from a ticket needs the Manager.
+    order: 2,
+    isDefaultOn: false,
+    features: [
+      { id: 'tickets', title: 'list and refresh tickets', requires: [] },
+      { id: 'task-from-ticket', title: 'make a task from a ticket', requires: ['manager'] },
+    ],
     rules: folder => [
       `- The DISPATCH pane's jira tab shows ${jiraFileOf(folder)}. When the person asks to refresh jira (or about their tickets), read Jira with your Atlassian connector (a JQL the person agrees, e.g. their open tickets) and write that file as {"at": "<ISO time>", "query": "<the JQL>", "tickets": [{"key", "summary", "status", "assignee", "updated", "url"}]} (key, summary and status needed). Never put a token or password in it.`,
     ],

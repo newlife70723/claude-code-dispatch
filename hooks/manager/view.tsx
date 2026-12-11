@@ -1,10 +1,9 @@
-import type { EngineInterface, RenderInput } from 'claude-code'
-
+import type { EngineInterface, RenderChildren, RenderElement, RenderInput } from 'claude-code'
 import type { Look, Note } from '../core/types'
 import { commitText, handoffText, isDone, isGitReady, lookOf, needsPerson, pushText, rankOf, readBoard, taskPrefix } from '../core/board'
-import { AMBER, GREEN, HANDOFF_GLYPH, MAIL_GLYPH, MUTED, PIN_GLYPH, RETRY_MS, WIDTH, here } from '../core/constants'
+import { AMBER, GREEN, HANDOFF_GLYPH, MAIL_GLYPH, MUTED, PIN_GLYPH, RETRY_MS, here } from '../core/constants'
 import { archiveRefusalOf, archiveTask, deleteRefusalOf, deleteTask } from '../core/delete'
-import { centredOf, keyRowsOf, shortPathOf } from '../core/draw'
+import { keyRowsOf } from '../core/draw'
 import { readGit } from '../core/git'
 import { changeHandoffSettings, chooseHandoff, handoffPlaceOf, isHandoffOn, isHandoffSetFor, pressHandoff, settingsPartsOf } from '../core/handoff'
 import { assign, browseTaskRoot, pickFolder } from '../core/manager'
@@ -15,136 +14,30 @@ import { errorTextOf } from '../core/refs'
 import { heldCountOf, releaseHeld, sessionStateOf } from '../core/reports'
 import { chooseSnapshot, folderNameOf, openRestoreList, snapshotText } from '../core/snapshots'
 import { cellsOf, fit, fitCells } from '../core/util'
-import { CALM, CHOOSE, CHOOSING, COMMIT_GLYPH, FRAME_CELLS, HANDOFF_KEY, HANDOFF_NO, HANDOFF_YES, INK, NEW_TASK, NEW_TASK_TEXT, NOTE_COMMAND, PREFIX, PUSH_GLYPH, RESTORE_KEY, TRACK, USE_THIS } from '../core/constants'
+import { CALM, CHOOSE, CHOOSING, COMMIT_GLYPH, FRAME_CELLS, HANDOFF_KEY, HANDOFF_NO, HANDOFF_YES, NEW_TASK, NEW_TASK_TEXT, NOTE_COMMAND, PREFIX, PUSH_GLYPH, RESTORE_KEY, TRACK, USE_THIS } from '../core/constants'
 import { changeNote } from './notes'
-
-import { chooseTab } from '../core/tabs'
-import { drawModule, paneModules } from './index'
-
 import type { PixelIcon } from '../core/draw'
-import type { PaneModule } from './index'
-import { PANE_DIM, SNAKE_COLOUR, SNAKE_STEP_MS, TAB_GAP, ARCHIVE_KEY, DELETE_KEY, SNAPSHOT_KEY } from '../core/constants'
-import { LIT, badgeTextOf, litOf, pixelCellsOf, pixelLinesOf, snakeAtOf, trimRunsOf } from '../core/draw'
-
+import type { PaneModule } from '../shell/registry'
+import { ARCHIVE_KEY, DELETE_KEY, SNAPSHOT_KEY } from '../core/constants'
 import { RED } from '../core/board'
 import { GIT_MARK_MS } from '../core/constants'
-
 import { ASK_CAP, LINE_CAP, NOW_CAP } from '../core/constants'
 import { cappedOf } from '../core/util'
+import type { DesignKit } from '../shell/kit'
 
 /**
- * The manager's view of the pane: the FOLDER panel (manager folder, task root), NOTES, the
- * counters and the status strip, NEW TASK and RESTORE, the cards (or the
- * choice of a manager folder, or the work as another session sees it).
- * Drawn by the pane's ui.render hook, inside its try/catch.
+ * The Manager's view (the core's own tab, always there): the FOLDER panel
+ * (manager folder, task root), NOTES, the counters and the status strip,
+ * NEW TASK and RESTORE, the cards. Before the manager folder is chosen, or
+ * in a session that is not the manager, it gives a "gate" view the shell
+ * draws alone (no tab strip). It talks to the shell only through the design
+ * kit and this answer; the shell never reaches into it.
  */
-export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
+export type ManagerView = { gate: RenderElement } | { body: () => RenderChildren[] }
+
+export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: DesignKit, room: number): ManagerView {
     const { Box, Text, Button } = $.ui.resolve(e)
-    const room = Math.max(24, (e.props as { bodyColumns?: number }).bodyColumns ?? WIDTH)
-    /** A colored chip: dark ink on the color, a space each side. */
-    const chip = (text: string, color: string) => (
-      <Text backgroundColor={color} color={INK} weight="bold">
-        {` ${text} `}
-      </Text>
-    )
-    /**
-     * A key, as the dashboard draws its HAND-OFF tab: a dim round frame, the
-     * label bold in its tint, no fill (#1079: no key has a background). The whole label is the press.
-     */
-    const keyButton = (key: string, name: string, label: string, tint: string, press: () => void) => keyOf([{ key, name, text: label, press }], tint)
-    /** The cells inside the keys of one row (README, Design): the row's widest label and one cell each side, so it never touches the frame. */
-    const keyCellsOf = (texts: string[]): number => Math.max(...texts.map(text => text.trim().length)) + 2
-    /** A key's label in `cells` (README, Design): with a prefix (≡ opens, + creates, ▶ runs) left, one cell in; a plain label centred. */
-    const labelIn = (text: string, cells: number): string => {
-      const label = text.trim()
-
-      return /^[≡+▶] /.test(label) ? ` ${label}`.padEnd(cells) : centredOf(label, cells)
-    }
-    /**
-     * The one way a key is drawn (README, Design): a round frame, its label
-     * bold in its tint, no fill. Every key the pane draws has one part (one
-     * action); a part with no press is dim (TRACK), and a key with no press
-     * at all has a dim frame too.
-     */
-    const keyOf = (parts: { key: string; name: string; text: string; press?: () => void }[], tint: string) => {
-      const cells = parts.reduce((sum, one) => sum + one.text.length, 0)
-      const isAllDim = parts.every(one => one.press === undefined)
-      const edge = (text: string) => (isAllDim ? <Text color={TRACK}>{text}</Text> : <Text dimColor>{text}</Text>)
-
-      return (
-        <Box flexDirection="column">
-          {edge(`╭${'─'.repeat(cells)}╮`)}
-          {isAllDim ? (
-            <Text color={TRACK}>{`│${parts.map(one => one.text).join('')}│`}</Text>
-          ) : (
-          <Box flexDirection="row">
-            {edge('│')}
-            {parts.map((one, at) =>
-              one.press === undefined ? (
-                <Text key={`dim-${at}`} color={TRACK}>
-                  {one.text}
-                </Text>
-              ) : (
-                <Button key={one.key} plain label={one.name} onPress={one.press}>
-                  <Text color={tint} weight="bold">
-                    {one.text}
-                  </Text>
-                </Button>
-              ),
-            )}
-            {edge('│')}
-          </Box>
-          )}
-          {edge(`╰${'─'.repeat(cells)}╯`)}
-        </Box>
-      )
-    }
-    /**
-     * The one way a panel is drawn (README, Design), as the FOLDER panel is:
-     * a round frame in CALM, a filled title chip at its top left, then rows.
-     * Given tabs instead of one title, the titles sit side by side: the chosen
-     * one a filled chip, each other one plain (CALM, bold) and pressable.
-     */
-    type PanelTab = { title: string; key: string; name: string; isOn: boolean; press: () => void; tint?: string }
-    const panelOf = (key: string, title: string | PanelTab[], rows: unknown) => (
-      <Box key={key} flexDirection="column" borderStyle="round" borderColor={CALM} paddingX={1}>
-        {typeof title === 'string' ? (
-          chip(title, CALM)
-        ) : (
-          <Box flexDirection="row" columnGap={1}>
-            {title.map(one =>
-              one.isOn ? (
-                <Box key={`${one.key}-on`}>{chip(one.title, one.tint ?? CALM)}</Box>
-              ) : (
-                <Button key={one.key} plain label={one.name} onPress={one.press}>
-                  <Text color={one.tint ?? CALM} weight="bold">{` ${one.title} `}</Text>
-                </Button>
-              ),
-            )}
-          </Box>
-        )}
-        {rows as never}
-      </Box>
-    )
-    /**
-     * A panel row: its name (9 cells), the value cut to fit (a path keeps its
-     * end), and ✎ at the right end where it can be changed. `outer`: the cells
-     * the panel itself has.
-     */
-    const panelLine = (name: string, value: string, outer: number, edit?: { key: string; label: string; press: () => void }, ink: string = MUTED, isPath = true) => (
-      <Box key={`${edit?.key ?? `${name}-${value}`}-line`} flexDirection="row" justifyContent="space-between">
-        {/* A path is cut to fit, its end kept; any other value wraps. */}
-        <Text color={ink} wrap={isPath ? 'truncate-end' : 'wrap'}>{`${name.padEnd(9)}${isPath ? shortPathOf(value, Math.max(8, outer - 4 - 9 - 4)) : value}`}</Text>
-        {edit !== undefined && (
-          <Button key={edit.key} plain label={edit.label} onPress={edit.press}>
-            <Text color={CALM} weight="bold">
-              {' ✎ '}
-            </Text>
-          </Button>
-        )}
-      </Box>
-    )
-
+    const { chip, keyButton, keyCellsOf, labelIn, keyOf, panelOf, panelLine } = kit
     /** The work: tiles, the strip, then `between` (the NEW TASK and RESTORE keys), the tasks, the one chosen. */
     const workView = (width = room, between?: ReturnType<typeof keyButton>) => {
       const { chosen, detail } = here.board
@@ -608,7 +501,7 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
         })()
       }
 
-      return (
+      return { gate: (
         <Box flexDirection="column">
           <Box borderStyle="round" borderColor={tone} flexDirection="column" paddingX={1}>
             <Box flexDirection="row" justifyContent="space-between">
@@ -662,12 +555,12 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
           </Box>
           {!isNew && taskArea()}
         </Box>
-      )
+      ) }
     }
 
     // ---- assigned, but this session is not the manager ---------------------
     if (!here.isManager) {
-      return (
+      return { gate: (
         <Box flexDirection="column">
           <Box borderStyle="round" borderColor={GREEN} flexDirection="column" paddingX={1}>
             <Box flexDirection="row" justifyContent="space-between">
@@ -687,7 +580,7 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
           </Box>
           {taskArea()}
         </Box>
-      )
+      ) }
     }
 
     // The manager's own keys: a new task (the prompt is filled for the person to finish), and the setup.
@@ -859,117 +752,27 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
         )}
       </Box>
     )
-
-    // Top to bottom, with the gap the pane's frame once took and no frame line (two cells each side, a row above and below; each section has its own frame): the FOLDER panel (manager folder and task root, each with ✎), a note, the counters and the status strip, NEW TASK and RESTORE, the cards.
-    /**
-     * The tab row at the top of the frame: one round key per module, the
-     * chosen one bright, then the chosen tab's name. A module other than the
-     * manager draws everything under it (a throw there is said in one line).
-     */
-    const modules = paneModules()
-    const chosen = modules.find(one => one.id === here.tab) ?? modules[0]
-    // Icons (pixels in half blocks) with their label where every module's fits (its width and a gap each); a narrower pane gets one glyph per tab.
-    const iconWidthOf = (one: (typeof modules)[number]): number | undefined => (one.pixels === undefined ? undefined : pixelCellsOf(one.pixels))
-    const tabCells = modules.map(one => {
-      const width = iconWidthOf(one)
-
-      return width === undefined ? 2 : Math.max(one.label.length, width)
-    })
-    const isIconTabs = room - FRAME_CELLS + TAB_GAP >= tabCells.reduce((sum, cells) => sum + cells + TAB_GAP, 0)
-    const tabRow = (
-      <Box key="tab-row" flexDirection="column">
-        <Box flexDirection="row" columnGap={isIconTabs ? TAB_GAP : 1}>
-          {modules.slice(0, isIconTabs ? modules.length : Math.max(1, Math.floor((room - FRAME_CELLS + 1) / 3))).map((one, at) => {
-            const isChosen = one.id === chosen?.id
-            // The whole icon is the key: one Text of its rows (its colour, dimmed when not chosen), its English label under it.
-            const cells = tabCells[at] ?? 8
-            const dimTo = isChosen ? undefined : PANE_DIM
-            const width = iconWidthOf(one) ?? 0
-            const pad = Math.floor((cells - width) / 2)
-            // What waits for the person: a badge on the top-right corner, amber; while the tab's work runs, a lit snake round the outline (bright even when not chosen).
-            const badge = badgeTextOf(one.badge?.() ?? 0)
-            const isBusy = one.outline !== undefined && one.busy?.() === true
-            const icon = one.pixels !== undefined && isBusy && one.outline !== undefined ? litOf(one.pixels, one.outline, snakeAtOf(one.outline.length, SNAKE_STEP_MS, Date.now()), SNAKE_COLOUR) : one.pixels
-            const lines = isIconTabs && icon !== undefined ? pixelLinesOf(icon, dimTo, [LIT]) : undefined
-            const right = Math.max(0, cells - pad - width)
-
-            return (
-              <Button key={`tab-${one.id}`} plain label={`Show the ${one.title} tab${badge === '' ? '' : ` (${badge} waiting)`}`} onPress={() => void chooseTab($, one.id).catch(() => undefined)}>
-                {lines === undefined ? (
-                  <Text color={isChosen ? CALM : TRACK} weight={isChosen ? 'bold' : undefined}>
-                    {` ${one.icon}`}
-                    {badge === '' ? '' : <Text color={AMBER} weight="bold">{badge}</Text>}
-                  </Text>
-                ) : (
-                  <Text>
-                    {lines.flatMap((runs, y) => {
-                      // The badge takes the right margin first, then the icon's last cells on its top row.
-                      const corner = y === 0 ? badge : ''
-                      const shown = corner === '' ? runs : trimRunsOf(runs, Math.max(0, corner.length - right))
-
-                      return [
-                        ' '.repeat(pad),
-                        ...shown.map((run, x) => (
-                          <Text key={`icon-${one.id}-${y}-${x}`} {...(run.colour === undefined ? {} : { color: run.colour })} {...(run.background === undefined ? {} : { backgroundColor: run.background })}>
-                            {run.text}
-                          </Text>
-                        )),
-                        ' '.repeat(Math.max(0, right - corner.length)),
-                        ...(corner === '' ? [] : [<Text key={`badge-${one.id}`} color={AMBER} weight="bold">{corner}</Text>]),
-                        '\n',
-                      ]
-                    })}
-                    <Text color={isChosen ? CALM : TRACK} weight={isChosen ? 'bold' : undefined}>
-                      {centredOf(one.label, cells)}
-                    </Text>
-                  </Text>
-                )}
-              </Button>
-            )
-          })}
-        </Box>
-        <Text color={MUTED}>{`── ${chosen?.title ?? 'manager'} `.padEnd(room - FRAME_CELLS, '─')}</Text>
-      </Box>
-    )
-    const moduleView = (() => {
-      if (chosen === undefined) return undefined
-      try {
-        return drawModule($, e, chosen.id, room - FRAME_CELLS)
-      } catch (error) {
-        return <Text color={AMBER} wrap="wrap">{`The ${chosen.title} tab could not be drawn: ${errorTextOf(error)}`}</Text>
-      }
-    })()
-    if (moduleView !== undefined) {
-      return (
-        <Box key="pane-frame" flexDirection="column" paddingX={2} paddingY={1}>
-          {tabRow}
-          <Box key={`tab-view-${chosen?.id ?? ''}`} flexDirection="column" marginTop={1}>
-            {moduleView as never}
-          </Box>
-        </Box>
-      )
-    }
-
-    return (
-      <Box key="pane-frame" flexDirection="column" paddingX={2} paddingY={1}>
-        {tabRow}
-        {askHandoff}
-        {/* The FOLDER panel, always shown: the manager folder and (session mode) the task root, each with its own ✎; long paths keep their end. */}
-        {panelOf('folder-box', 'FOLDER', [
+    // What the shell draws under the tab strip while the Manager's tab is chosen, top to bottom: the hand-off question,
+    // the FOLDER panel (manager folder and task root, each with ✎), a note, NOTES, then the counters, the status strip,
+    // NEW TASK and RESTORE and the cards. A function, so nothing of it is drawn while another tab is chosen.
+    return {
+      body: () => [
+        askHandoff,
+        panelOf('folder-box', 'FOLDER', [
           folderLine('manager', here.folder ?? '', 'folder-manager-edit', 'Change the manager folder', editManager),
           here.mode === 'session' && folderLine('tasks', here.isPicking ? 'choosing…' : (here.taskRoot ?? 'not chosen yet'), 'folder-tasks-edit', 'Change where task folders go', tasksRoot, here.taskRoot === undefined && !here.isPicking ? AMBER : MUTED),
-        ])}
-        {here.mode === 'session' && here.note !== '' && (
+        ]),
+        here.mode === 'session' && here.note !== '' && (
           <Box paddingLeft={1}>
             <Text color={AMBER} wrap="wrap">
               {here.note}
             </Text>
           </Box>
-        )}
-        {notesSection}
-        <Box marginTop={1}>{workView(room - FRAME_CELLS, workKeys)}</Box>
-      </Box>
-    )
+        ),
+        notesSection,
+        <Box key="work" marginTop={1}>{workView(room - FRAME_CELLS, workKeys)}</Box>,
+      ],
+    }
 }
 
 /** The manager tab's icon: a compass, its ring and needle, in amber (8 × 8 pixels in half blocks). */
@@ -978,7 +781,8 @@ export const MANAGER_ICON: PixelIcon = {
   palette: { '#': '#e0af68' },
 }
 
-/** The manager's own view, as a module (drawn by drawManagerPane). */
+/** The Manager's tab in the tab strip (its view: managerViewOf, drawn by the shell). */
 export function managerModule(): PaneModule {
-  return { id: 'manager', icon: '🧭', title: 'manager', label: 'Manager', pixels: MANAGER_ICON }
+  // Shipped with the shell, on by default; can be switched off (dispatch.json "modules": { "manager": false }).
+  return { id: 'manager', icon: '🧭', title: 'manager', label: 'Manager', pixels: MANAGER_ICON, order: 0, isDefaultOn: true }
 }

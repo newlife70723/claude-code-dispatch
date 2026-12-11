@@ -43,8 +43,11 @@ async function readKeptConfig($: EngineInterface): Promise<Config> {
     const roots = Array.isArray(kept.taskRoots) ? kept.taskRoots.flatMap(one => (word(one) === undefined ? [] : [word(one) as string])) : []
     const folder = word(kept.folder)
     const taskRoot = word(kept.taskRoot)
+    // Which modules are on: { "<id>": true | false }; a module not named takes its default.
+    const switches = typeof kept.modules === 'object' && kept.modules !== null && !Array.isArray(kept.modules) ? Object.entries(kept.modules as Record<string, unknown>).filter(([, on]) => typeof on === 'boolean') : []
+    const modules = Object.fromEntries(switches.map(([id, on]) => [id.toLowerCase(), on as boolean]))
 
-    return { ...(folder === undefined ? {} : { folder }), ...(taskRoot === undefined ? {} : { taskRoot }), ...(roots.length > 0 ? { taskRoots: roots } : {}) }
+    return { ...(folder === undefined ? {} : { folder }), ...(taskRoot === undefined ? {} : { taskRoot }), ...(roots.length > 0 ? { taskRoots: roots } : {}), ...(switches.length > 0 ? { modules } : {}) }
   } catch {
     return {}
   }

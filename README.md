@@ -10,6 +10,8 @@ This is an unofficial mod, not made or supported by Anthropic.
 /plugin install dispatch --marketplace newlife70723/claude-code-dispatch
 ```
 
+`node scripts/check-line.mjs` checks the line between the shell and the Manager (see Shell, Manager and modules).
+
 Working on the mod from a clone, with a copy installed in `~/.claude/skills/dispatch`: `node scripts/install-check.mjs [installed folder]` lists each file where the installed copy differs from the clone (`.claude-plugin/plugin.json`, `hooks/`, `tests/`, `types/`, `README.md`; line endings ignored): changed, missing there, or there but not here. It exits 0 when they match and 1 when they do not. It only reads; copying is up to you, and Claude loads the copy only when it starts.
 
 ## Set up
@@ -107,7 +109,7 @@ The pane, top to bottom: the **FOLDER** panel, always shown (no key opens or clo
 
 ## Design
 
-One look for every key and panel the pane draws, so new UI follows it (code: `keyOf` and `panelOf` / `panelLine` in `hooks/modules/manager.tsx`).
+One look for every key and panel the pane draws, so new UI follows it (code: `designKitOf` in `hooks/shell/kit.tsx`: `keyOf`, `panelOf`, `panelLine`, `labelIn`, `keyCellsOf`, `chip`; the Manager and every module draw with it).
 
 - **Key:** a round frame in the dim border colour, the label bold in the tint, no fill (no key has a background). Label in capitals.
 - **Prefix only where it says something:** `≡` opens a list or a panel (`≡ RESTORE`), `+` creates (`+ NEW TASK`), `▶` runs (`▶ HAND-OFF`); a direct action has a plain label (`SNAPSHOT`, `ARCHIVE`, `DELETE`, `USE THIS FOLDER`, `YES`).
@@ -122,6 +124,22 @@ One look for every key and panel the pane draws, so new UI follows it (code: `ke
 - **Panel tabs:** a panel with more than one view has its views as tabs in its title, side by side (`TASK` `HAND-OFF`; `NOW` `NEXT` `ASK`): the shown one a filled chip, each other one plain (bold) and pressable to switch. A tab's tint is CALM; a tab whose content waits for the person carries its count and is amber (`ASK 2`), so nothing that needs an answer is hidden. The choice is kept per card while the pane runs (not across restarts); a tab that does not apply (hand-off off) falls back to the first.
 - **No box round boxes:** the pane draws no frame line of its own; each section (FOLDER, NOTES, the counters, a card, a panel) has its own. The pane keeps the gap a frame would take (two cells each side, a row above and below), so its content sits as it did.
 - **Order in an open card:** header, the TASK / HAND-OFF panel (each tab ending with its actions), the NOW / NEXT / ASK panel. Two panels, not one with five tabs: the facts and settings stay apart from the progress, and either panel's tabs fit the narrowest card.
+
+## Shell, Manager and modules
+
+The pane is a shell with modules, one tab each. The **shell** (`hooks/shell/`) draws the gap round the pane, the tab strip and its rule, and the chosen tab; it holds the design kit (`kit.tsx`) and the module list (`registry.tsx`). The **Manager** (`hooks/manager/view.tsx`, with its logic in `hooks/core/`) is the core's own view: the FOLDER panel, NOTES, the counters, NEW TASK and RESTORE, the cards. It ships with the shell but is a module like the others for the switch. The shell reaches the Manager only through `managerViewOf` and its manifest; the Manager uses the shell only through the design kit and the manifest type. `node scripts/check-line.mjs` checks that line in the sources (exit 0: it holds; 1: each crossing listed).
+
+Every module is described by a `ModuleManifest` (`hooks/shell/registry.tsx`): `id`, `title`, `label`, `icon` and `pixels` (its tab), `order` (its place), `isDefaultOn`, `requires` (the modules it needs), `features` (parts that need another module), and the optional `rules`, `badge`, `outline` / `busy`. The fields `cardKeys`, `cardTabs`, `tools`, `settings` and `state` name the extension points the next step wires in (keys on a card row, a tab in the open card, its own tools, settings and store keys).
+
+| Module | Default | Needs | Notes |
+|---|---|---|---|
+| Manager | on | nothing | tasks, cards, executors, ✉, ✓ ↑, snapshots |
+| Secretary | on | Manager | its requests come from the manager session |
+| Jira | off | nothing | "make a task from a ticket" (later) needs the Manager |
+
+Switch modules in `~/.claude/dispatch.json` (or `<folder>\.dispatch\config.json` with `DISPATCH_FOLDER`): `"modules": { "jira": true, "secretary": false }`; a module not named takes its default. A change takes effect at the next `/dispatch` (or start). A module that is wanted but needs one that is off stays off, and the tab strip says so in one dim line where its tab would be (`◌ Secretary needs Manager, which is off`). With the Manager off, the pane shows only the tabs that are on (no FOLDER, NOTES, counters, keys or cards), and the session's rules (`.dispatch/manager.md`) hold only the lines of the modules that are on: no tasks.md, executors, ✉, commit or push. With no module on, the pane says how to turn one on.
+
+Still to move into the modules (the next step): the tools (all in `core/reports.tsx` today, registered whatever is on), the Secretary's rules lines (written inline in the Manager's rules), the 🤝 and HAND-OFF parts and the ✉ key (drawn inside the Manager's card), the state (one shared `here`) and the tests (one file). Report delivery, reference numbers and the executor hooks still run in a manager session with the Manager off.
 
 ## Executors as Claude sessions of their own
 

@@ -7,7 +7,7 @@ import { checkPlaces, checkSetupWatch, findHandoff } from './handoff'
 import { publishMarks } from './marks'
 import { checkSessions, deliverReports } from './reports'
 import { keepRootRules } from './sessions'
-import { readNotes } from '../modules/notes'
+import { readNotes } from '../manager/notes'
 import { refreshModules } from './tabs'
 
 import { GIT_MARK_MS } from './constants'

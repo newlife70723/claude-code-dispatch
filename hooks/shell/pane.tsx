@@ -1,0 +1,149 @@
+import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
+import { AMBER, MUTED, WIDTH, here } from '../core/constants'
+import { centredOf } from '../core/draw'
+import { errorTextOf } from '../core/refs'
+import { CALM, FRAME_CELLS, TRACK } from '../core/constants'
+import { chooseTab } from '../core/tabs'
+import { MANAGER_ID, drawModule, isModuleOn, moduleStatesOf, paneModules } from './registry'
+import { PANE_DIM, SNAKE_COLOUR, SNAKE_STEP_MS, TAB_GAP } from '../core/constants'
+import { LIT, badgeTextOf, litOf, pixelCellsOf, pixelLinesOf, snakeAtOf, trimRunsOf } from '../core/draw'
+import { designKitOf } from './kit'
+import { managerViewOf } from '../manager/view'
+
+/**
+ * The shell: the whole DISPATCH pane. The gap round it (two cells each side,
+ * a row above and below, where a frame line once was), the tab strip (one
+ * pixel icon per module, its badge and busy snake), the `── <tab> ──` rule,
+ * then the chosen tab: the Manager's view (managerViewOf) or a module's
+ * (drawModule). The Manager may answer a gate view (no folder chosen yet,
+ * or not the manager session), drawn alone. Drawn by the pane's ui.render
+ * hook, inside its try/catch.
+ */
+export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElement {
+    const ui = $.ui.resolve(e)
+    const { Box, Text, Button } = ui
+    const room = Math.max(24, (e.props as { bodyColumns?: number }).bodyColumns ?? WIDTH)
+    // The Manager, where it is on, may answer a gate view (no folder chosen yet, or not the manager session), drawn alone.
+    const view = isModuleOn(MANAGER_ID) ? managerViewOf($, e, designKitOf(ui), room) : undefined
+    if (view !== undefined && 'gate' in view) return view.gate
+    // Modules the settings want on but that need one that is off: one dim line each, where their tab would be.
+    const blocked = moduleStatesOf(here.moduleSettings).blocked
+    const blockedLines = blocked.map(one => (
+      <Text key={`blocked-${one.module.id}`} color={TRACK} wrap="wrap">{`◌ ${one.reason}`}</Text>
+    ))
+
+    /**
+     * The tab row at the top of the frame: one round key per module, the
+     * chosen one bright, then the chosen tab's name. A module other than the
+     * manager draws everything under it (a throw there is said in one line).
+     */
+    const modules = paneModules()
+    // No module on: what to do, and why any is off.
+    if (modules.length === 0) {
+      return (
+        <Box key="pane-frame" flexDirection="column" paddingX={2} paddingY={1}>
+          <Text color={AMBER} weight="bold">No module is on.</Text>
+          <Text color={MUTED} wrap="wrap">{'Turn one on in dispatch.json: "modules": { "manager": true } (or "jira", "secretary"), then /dispatch.'}</Text>
+          {blockedLines}
+        </Box>
+      )
+    }
+    const chosen = modules.find(one => one.id === here.tab) ?? modules[0]
+    // Icons (pixels in half blocks) with their label where every module's fits (its width and a gap each); a narrower pane gets one glyph per tab.
+    const iconWidthOf = (one: (typeof modules)[number]): number | undefined => (one.pixels === undefined ? undefined : pixelCellsOf(one.pixels))
+    const tabCells = modules.map(one => {
+      const width = iconWidthOf(one)
+
+      return width === undefined ? 2 : Math.max(one.label.length, width)
+    })
+    const isIconTabs = room - FRAME_CELLS + TAB_GAP >= tabCells.reduce((sum, cells) => sum + cells + TAB_GAP, 0)
+    const tabRow = (
+      <Box key="tab-row" flexDirection="column">
+        <Box flexDirection="row" columnGap={isIconTabs ? TAB_GAP : 1}>
+          {modules.slice(0, isIconTabs ? modules.length : Math.max(1, Math.floor((room - FRAME_CELLS + 1) / 3))).map((one, at) => {
+            const isChosen = one.id === chosen?.id
+            // The whole icon is the key: one Text of its rows (its colour, dimmed when not chosen), its English label under it.
+            const cells = tabCells[at] ?? 8
+            const dimTo = isChosen ? undefined : PANE_DIM
+            const width = iconWidthOf(one) ?? 0
+            const pad = Math.floor((cells - width) / 2)
+            // What waits for the person: a badge on the top-right corner, amber; while the tab's work runs, a lit snake round the outline (bright even when not chosen).
+            const badge = badgeTextOf(one.badge?.() ?? 0)
+            const isBusy = one.outline !== undefined && one.busy?.() === true
+            const icon = one.pixels !== undefined && isBusy && one.outline !== undefined ? litOf(one.pixels, one.outline, snakeAtOf(one.outline.length, SNAKE_STEP_MS, Date.now()), SNAKE_COLOUR) : one.pixels
+            const lines = isIconTabs && icon !== undefined ? pixelLinesOf(icon, dimTo, [LIT]) : undefined
+            const right = Math.max(0, cells - pad - width)
+
+            return (
+              <Button key={`tab-${one.id}`} plain label={`Show the ${one.title} tab${badge === '' ? '' : ` (${badge} waiting)`}`} onPress={() => void chooseTab($, one.id).catch(() => undefined)}>
+                {lines === undefined ? (
+                  <Text color={isChosen ? CALM : TRACK} weight={isChosen ? 'bold' : undefined}>
+                    {` ${one.icon}`}
+                    {badge === '' ? '' : <Text color={AMBER} weight="bold">{badge}</Text>}
+                  </Text>
+                ) : (
+                  <Text>
+                    {lines.flatMap((runs, y) => {
+                      // The badge takes the right margin first, then the icon's last cells on its top row.
+                      const corner = y === 0 ? badge : ''
+                      const shown = corner === '' ? runs : trimRunsOf(runs, Math.max(0, corner.length - right))
+
+                      return [
+                        ' '.repeat(pad),
+                        ...shown.map((run, x) => (
+                          <Text key={`icon-${one.id}-${y}-${x}`} {...(run.colour === undefined ? {} : { color: run.colour })} {...(run.background === undefined ? {} : { backgroundColor: run.background })}>
+                            {run.text}
+                          </Text>
+                        )),
+                        ' '.repeat(Math.max(0, right - corner.length)),
+                        ...(corner === '' ? [] : [<Text key={`badge-${one.id}`} color={AMBER} weight="bold">{corner}</Text>]),
+                        '\n',
+                      ]
+                    })}
+                    <Text color={isChosen ? CALM : TRACK} weight={isChosen ? 'bold' : undefined}>
+                      {centredOf(one.label, cells)}
+                    </Text>
+                  </Text>
+                )}
+              </Button>
+            )
+          })}
+        </Box>
+        {blockedLines}
+        <Text color={MUTED}>{`── ${chosen?.title ?? 'manager'} `.padEnd(room - FRAME_CELLS, '─')}</Text>
+      </Box>
+    )
+    const moduleView = (() => {
+      if (chosen === undefined) return undefined
+      try {
+        return drawModule($, e, chosen.id, room - FRAME_CELLS)
+      } catch (error) {
+        return <Text color={AMBER} wrap="wrap">{`The ${chosen.title} tab could not be drawn: ${errorTextOf(error)}`}</Text>
+      }
+    })()
+    // Another module's tab (or the Manager's, where the Manager is off: none can be chosen then).
+    if (moduleView !== undefined || view === undefined) {
+      return (
+        <Box key="pane-frame" flexDirection="column" paddingX={2} paddingY={1}>
+          {tabRow}
+          <Box key={`tab-view-${chosen?.id ?? ''}`} flexDirection="column" marginTop={1}>
+            {moduleView}
+          </Box>
+        </Box>
+      )
+    }
+
+    // The Manager's tab: its body under the tab strip, in the same gap.
+    const body = view.body()
+
+    return (
+      <Box key="pane-frame" flexDirection="column" paddingX={2} paddingY={1}>
+        {tabRow}
+        {body[0]}
+        {body[1]}
+        {body[2]}
+        {body[3]}
+        {body[4]}
+      </Box>
+    )
+}

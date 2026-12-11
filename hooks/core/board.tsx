@@ -4,7 +4,8 @@ import { readText } from './config'
 import { AMBER, COMMIT_PLAN_FILE, CTX_FILE, EXECUTOR_MODELS, GREEN, MUTED, PUSH_PLAN_FILE, RULES_FILE, SHARED_RULES, here } from './constants'
 import { lastCtxOf } from './context'
 import { readCommitPlans, readPushPlans } from './plans'
-import { keepExecutorFiles, managerRules } from './rules'
+import { keepExecutorFiles, managerRules, moduleRules } from './rules'
+import { MANAGER_ID, isModuleOn } from '../shell/registry'
 import { claude, reposOf, sessionOf } from './sessions'
 import { join, keyOf } from './util'
 
@@ -103,9 +104,11 @@ export async function layOut($: EngineInterface, folder: string): Promise<string
  */
 export async function keepRules($: EngineInterface, folder: string): Promise<void> {
   const rulesPath = join(folder, ...RULES_FILE)
-  const rules = `${managerRules(folder, here.model, here.mode)}\n`
+  // The Manager off: only the lines of the modules that are on; no executor files.
+  const isManager = isModuleOn(MANAGER_ID)
+  const rules = `${isManager ? managerRules(folder, here.model, here.mode) : moduleRules(folder)}\n`
   if ((await readText($, rulesPath)) !== rules) await $.fs.write(rulesPath, rules)
-  if (here.mode === 'session') await keepExecutorFiles($, folder).catch(() => undefined)
+  if (isManager && here.mode === 'session') await keepExecutorFiles($, folder).catch(() => undefined)
   const claudePath = join(folder, 'CLAUDE.md')
   const claude = await readText($, claudePath)
   if (claude === undefined) {

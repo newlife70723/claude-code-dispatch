@@ -1,6 +1,7 @@
 import { expect, test as engineTest } from 'claude-code/testing'
 import type { TestBody, TestOptions, TestRest } from 'claude-code/testing'
 import type { TaskMarks } from '../types'
+import { allModules, moduleStatesOf } from '../hooks/shell/registry'
 
 /**
  * Each test's time limit. The default 5 s was passed once (#880) by a test
@@ -3203,6 +3204,89 @@ test('held reports lock the card: only ✉ works (its slot kept blank on every r
   expect(rules).toContain('reports held for <id>: press ✉ first')
 })
 
+test('modules: one manifest shape for every tab (order, default, requires, features); the settings switch any module on or off, the Manager too; a module whose requirement is off is off with a reason', async ($, on) => {
+  // The shipped modules, in tab order: the Manager and the Secretary on by default, Jira off; the Secretary needs the Manager; a Jira feature needs it too.
+  const shipped = allModules().map(one => ({ id: one.id, order: one.order, isDefaultOn: one.isDefaultOn, requires: one.requires ?? [] }))
+  expect(shipped).toEqual([
+    { id: 'manager', order: 0, isDefaultOn: true, requires: [] },
+    { id: 'secretary', order: 1, isDefaultOn: true, requires: ['manager'] },
+    { id: 'jira', order: 2, isDefaultOn: false, requires: [] },
+  ])
+  expect(allModules().find(one => one.id === 'jira')?.features?.map(one => [one.id, one.requires])).toEqual([['tickets', []], ['task-from-ticket', ['manager']]])
+  // The switch: defaults; a module named takes the setting; the Manager off blocks the Secretary, with why.
+  const ids = (settings: Record<string, boolean>) => moduleStatesOf(settings).on.map(one => one.id)
+  expect(ids({})).toEqual(['manager', 'secretary'])
+  expect(ids({ jira: true })).toEqual(['manager', 'secretary', 'jira'])
+  expect(ids({ secretary: false })).toEqual(['manager'])
+  expect(ids({ manager: false, jira: true })).toEqual(['jira'])
+  expect(moduleStatesOf({ manager: false, jira: true }).blocked.map(one => one.reason)).toEqual(['Secretary needs Manager, which is off'])
+  // Switched off by the settings: not blocked, nothing to say.
+  expect(moduleStatesOf({ secretary: false }).blocked).toEqual([])
+
+  // The pane with the Secretary off: no secretary tab, the Manager's view as before.
+  const files = sessionFiles()
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', modules: { secretary: false } }))
+  sessionEngine(on, 'C:\\Mgr', files, { store: new Map() })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const keysOf = async (): Promise<string[]> => {
+    const pane = await $.ui.mount(PANE)
+    const keys = (await pane.findAll({ type: 'Button' })).map(one => one.key ?? '')
+    await pane.unmount()
+
+    return keys
+  }
+  const textsOf = async (): Promise<string[]> => {
+    const pane = await $.ui.mount(PANE)
+    const texts = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
+    await pane.unmount()
+
+    return texts
+  }
+  let keys = await keysOf()
+  expect(keys.filter(key => key.startsWith('tab-'))).toEqual(['tab-manager'])
+  expect(keys).toContain('new-task')
+
+  // The Manager off, Jira on: only the jira tab; no Manager part (no FOLDER, NEW TASK, RESTORE, cards, notes); the Secretary blocked, said in one line where its tab would be.
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', modules: { manager: false, jira: true } }))
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  keys = await keysOf()
+  expect(keys.filter(key => key.startsWith('tab-'))).toEqual(['tab-jira'])
+  for (const key of ['new-task', 'restore', 'notes-toggle', 'folder-manager-edit', 'name-CA-graphmail', 'task-CA-graphmail']) expect(keys).not.toContain(key)
+  let texts = await textsOf()
+  expect(texts).not.toContain(' FOLDER ')
+  expect(texts.some(text => text.startsWith('── jira'))).toBe(true)
+  expect(texts).toContain('◌ Secretary needs Manager, which is off')
+  // The session's rules: no Manager rules (tasks.md, executors, ✉, commit and push), only the lines of the modules on.
+  const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
+  expect(rules).toContain('The Manager is off')
+  expect(rules).toContain("The DISPATCH pane's jira tab shows")
+  for (const part of ['tasks.md', 'start_executor', 'report held', 'Commit, push']) expect(rules).not.toContain(part)
+
+  // Nothing on: one panel says how to turn a module on (and why the Secretary would be off).
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', modules: { manager: false } }))
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  keys = await keysOf()
+  expect(keys.filter(key => key.startsWith('tab-'))).toEqual([])
+  texts = await textsOf()
+  expect(texts).toContain('No module is on.')
+  expect(texts).toContain('◌ Secretary needs Manager, which is off')
+
+  // Back to the defaults: the Manager's rules again, its tab first.
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' }))
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  expect((await keysOf()).filter(key => key.startsWith('tab-'))).toEqual(['tab-manager', 'tab-secretary'])
+  expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('# Dispatch: this session is the manager')
+  // A setting written by the mod (the task root) keeps the modules the person set.
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', modules: { jira: true } }))
+  await $.command.run({ command: 'dispatch', args: 'taskroot E:\\tasks', ...RUN })
+  await settled()
+  expect(JSON.parse(files.get('C:\\Home\\.claude\\dispatch.json') ?? '{}').modules).toEqual({ jira: true })
+})
+
 /** The manager's one-line notices for held reports, each as "STATUS: <STATUS> #<n>", in order. */
 function noticesOf(prompts: { text: string }[]): string[] {
   return prompts.flatMap(one => {
@@ -3584,6 +3668,8 @@ test('notes: notes.md parsed (date, task, 📌, text; other lines left out); NOT
 
 test('tabs: an icon per module at the top, 8 × 8 pixels in half blocks, one colour each, nothing drawn outside the shape (a compass for manager, a blue tile with empty chevrons for jira, a clipboard for secretary; no frame) with its English label under it, the chosen one bright, the rest dimmed, kept in the store; jira shows tickets.json one row each, cut by cells, or how it gets filled, or why it cannot be read; /dispatch tab', async ($, on) => {
   const files = sessionFiles()
+  // Jira is off by default: switched on in the settings, as in the person's own.
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', modules: { jira: true } }))
   const store = new Map<string, unknown>()
   sessionEngine(on, 'C:\\Mgr', files, { store })
   const ticketsPath = 'C:\\Mgr\\modules\\jira\\tickets.json'

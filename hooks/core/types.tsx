@@ -37,7 +37,7 @@ export type Board = {
  * (`taskRoot`; the roots used before it in `taskRoots`, where older tasks are
  * still looked for).
  */
-export type Config = { folder?: string; taskRoot?: string; taskRoots?: string[] }
+export type Config = { folder?: string; taskRoot?: string; taskRoots?: string[]; modules?: Record<string, boolean> }
 
 export type Look = { kind: 'needs' | 'blocked' | 'running' | 'done'; word: string; color: string }
 

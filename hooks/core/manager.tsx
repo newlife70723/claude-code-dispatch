@@ -3,7 +3,7 @@ import type { Board } from './types'
 import { isExecutorModel, keepRules, layOut } from './board'
 import { envFolder, readConfig, readText, rootOf, writeConfig } from './config'
 import { DEFAULT_MODEL, DISMISSED, EXECUTOR_MODELS, HANDOFF_CHOICE, PANE, RULES_FILE, SNAKE_STEP_MS, TITLE, WIDTH, here } from './constants'
-import { isAnyTabBusy } from '../modules/index'
+import { isAnyTabBusy } from '../shell/registry'
 import { findHandoff } from './handoff'
 import { refresh } from './refresh'
 import { registerTools } from './reports'
@@ -112,12 +112,26 @@ export async function openPane($: EngineInterface): Promise<void> {
   await $.ui.open({ id: PANE, title: TITLE, columns: WIDTH, backgroundColor: 'transparent' }).catch(() => undefined)
 }
 
+/**
+ * Reads which modules the settings switch on or off (dispatch.json "modules");
+ * where that changed, the session's rules follow (the Manager's, or only the
+ * modules' lines) and the pane is drawn again.
+ */
+export async function readModuleSettings($: EngineInterface): Promise<void> {
+  const modules = (await readConfig($)).modules ?? {}
+  if (JSON.stringify(modules) === JSON.stringify(here.moduleSettings)) return
+  here.moduleSettings = modules
+  if (here.isManager && here.folder !== undefined) await keepRules($, here.folder).catch(() => undefined)
+  $.ui.invalidate('ui.render')
+}
+
 /** Reads the kept folder; in the manager session, defines the executor and opens the pane. */
 export async function settle($: EngineInterface, isOpening: boolean): Promise<void> {
   const config = await readConfig($)
   here.folder = config.folder
   here.taskRoot = config.taskRoot
   here.taskRoots = config.taskRoots ?? []
+  here.moduleSettings = config.modules ?? {}
   here.root = await rootOf($)
   here.isPinned = (await envFolder($)) !== undefined
   here.isManager = here.folder !== undefined && keyOf(here.root) === keyOf(here.folder)

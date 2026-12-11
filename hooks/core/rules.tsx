@@ -1,4 +1,4 @@
-import { paneModules } from '../modules/index'
+import { paneModules } from '../shell/registry'
 import type { EngineInterface } from 'claude-code'
 import type { ExecutorMode, ExecutorModel } from './types'
 import { envFolder, readText } from './config'
@@ -93,6 +93,21 @@ export const modelRule = (model: ExecutorModel): string =>
   model === 'inherit'
     ? 'Leave its model out (the dispatch model setting is inherit).'
     : `Pass model "${model}" (the dispatch model setting).`
+
+/**
+ * The session's rules where the Manager is off: no tasks, executors, ✉ or
+ * commit and push; only what each module that is on adds (its own lines).
+ */
+export function moduleRules(folder: string): string {
+  const lines = paneModules().flatMap(one => one.rules?.(folder) ?? [])
+
+  return [
+    '# Dispatch: the modules on in this folder',
+    `This session was started in the dispatch folder ${folder}. The Manager is off (dispatch.json "modules"), so there are no tasks or executors here.`,
+    '',
+    ...(lines.length > 0 ? lines : ['- No module that is on adds anything for this session.']),
+  ].join('\n')
+}
 
 export function managerRules(folder: string, model: ExecutorModel, mode: ExecutorMode = 'session'): string {
   const isSession = mode === 'session'

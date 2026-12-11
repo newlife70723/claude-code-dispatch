@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 import { TAB_CHOICE, here } from './constants'
-import { paneModules, refreshModule } from '../modules/index'
+import { paneModules, refreshModule } from '../shell/registry'
 
 // ---- the tabs of the manager's pane ----------------------------------------------
 

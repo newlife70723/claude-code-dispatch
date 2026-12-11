@@ -1,6 +1,6 @@
-import type { EngineInterface, RenderInput } from 'claude-code'
+import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 import type { PixelIcon } from '../core/draw'
-import type { PaneModule } from './index'
+import type { PaneModule } from '../shell/registry'
 import type { Capability, Proposal, SecretaryRequest, Toggles } from '../core/secretary'
 import { AMBER, CALM, GREEN, MUTED, TRACK, here } from '../core/constants'
 import { fitCells } from '../core/util'
@@ -130,7 +130,7 @@ export async function refreshSecretary($: EngineInterface, isTick = false): Prom
 const RISK_COLOUR = { low: GREEN, mid: AMBER, high: RED } as const
 
 /** The secretary tab's view. */
-export function drawSecretary($: EngineInterface, e: RenderInput<'Pane'>, room: number) {
+export function drawSecretary($: EngineInterface, e: RenderInput<'Pane'>, room: number): RenderElement {
   const { Box, Text, Button } = $.ui.resolve(e)
   const folder = here.folder ?? ''
   const state = secretaryState
@@ -259,5 +259,6 @@ export function drawSecretary($: EngineInterface, e: RenderInput<'Pane'>, room: 
 
 /** The secretary module (tab). */
 export function secretaryModule(): PaneModule {
-  return { id: 'secretary', icon: '📋', title: 'secretary', label: 'Secretary', pixels: SECRETARY_ICON, badge: waitingCountOf, outline: SECRETARY_OUTLINE, busy: isSecretaryBusy }
+  // On by default. It needs the Manager: its requests come from the manager session (request_secretary), its reports go back to it.
+  return { id: 'secretary', icon: '📋', title: 'secretary', label: 'Secretary', pixels: SECRETARY_ICON, order: 1, isDefaultOn: true, requires: ['manager'], badge: waitingCountOf, outline: SECRETARY_OUTLINE, busy: isSecretaryBusy }
 }

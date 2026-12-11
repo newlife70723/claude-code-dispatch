@@ -92,6 +92,8 @@ export const here = {
   notesWhole: new Set<string>(),
   /** Per task (id in lower case): reports written in reports.jsonl and not given to the manager yet, as the last pass counted. */
   unsent: {} as Record<string, number>,
+  /** Which modules the settings switch on or off (dispatch.json "modules"), as last read; a module not named takes its default. */
+  moduleSettings: {} as Record<string, boolean>,
   /** Per task (id in lower case): the reports.jsonl line numbers held for the card's ✉ key, as the last pass read them. */
   held: {} as Record<string, number[]>,
   /** The tasks whose ✉ was pressed: the next pass gives their held reports to the manager. */

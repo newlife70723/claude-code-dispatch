@@ -1,4 +1,4 @@
-import { drawManagerPane } from './modules/manager'
+import { drawPane } from './shell/pane'
 import { SECRETARY, logSecretary, proposeCapability, registerSecretaryTools, secretaryDelete, secretaryNoteOf } from './core/secretary'
 
 // dispatch: one folder is the "manager" of a person's work. A Claude session
@@ -25,7 +25,7 @@ import { deleteRefusalOf, deleteTask } from './core/delete'
 import { centredOf, keyRowsOf, shortPathOf } from './core/draw'
 import { checkGit, readGit } from './core/git'
 import { autoNoteFor, changeHandoffSettings, checkPlaces, checkSetupWatch, chooseHandoff, findHandoff, handoffPlaceOf, isHandoffOn, isHandoffSetFor, pressHandoff, selfAutoNote, settingsPartsOf } from './core/handoff'
-import { assign, browseTaskRoot, chooseMode, chooseModel, chooseTaskRoot, listText, openPane, pickFolder, settle } from './core/manager'
+import { assign, browseTaskRoot, chooseMode, chooseModel, chooseTaskRoot, listText, openPane, pickFolder, readModuleSettings, settle } from './core/manager'
 import { edgeColourOf, publishMarks } from './core/marks'
 import { commitByPlan, pushByPlan } from './core/plans'
 import { refresh } from './core/refresh'
@@ -35,7 +35,7 @@ import { keepExecutorFiles } from './core/rules'
 import { taskFolderOf } from './core/sessions'
 import { chooseSnapshot, folderNameOf, isFullPath, openRestoreList, packSnapshot, restoreSnapshot, snapshotArgsOf, snapshotText } from './core/snapshots'
 import { cellsOf, fit, fitCells, join } from './core/util'
-import { addNote, changeNote, readNotes } from './modules/notes'
+import { addNote, changeNote, readNotes } from './manager/notes'
 import { chooseTab, refreshModules } from './core/tabs'
 
 /** The id of the hand-off mod's setup popup (its pane), as that mod opens it. */
@@ -81,6 +81,8 @@ export const register: Register = on => {
       }
     }
     if (here.folder === undefined) await settle($, false)
+    // The modules switched on or off in the settings take effect at /dispatch, no restart needed.
+    await readModuleSettings($).catch(() => undefined)
     if (here.folder === undefined) {
       await openPane($)
 
@@ -346,7 +348,7 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     // Whatever fails while drawing, the pane says so (and how to close an open card) instead of going blank.
     try {
-      return drawManagerPane($, e)
+      return drawPane($, e)
     } catch (error) {
       const { Box, Text } = $.ui.resolve(e)
 
