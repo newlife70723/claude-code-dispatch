@@ -3,7 +3,7 @@ import { SECRETARY, proposeCapability, requestSecretary, secretaryDirOf, secreta
 import type { Listed } from './types'
 import { dirOf } from './board'
 import { readText } from './config'
-import { CTX_FILE, DELIVERED, GIVEN_FILE, RETRY_MS, SENT_REF_NUMBER, here } from './constants'
+import { CTX_FILE, DELIVERED, GIVEN_FILE, HELD, HELD_CAP, MAIL_GLYPH, RETRY_MS, SENT_REF_NUMBER, here } from './constants'
 import { openTrustWindow } from './delete'
 import { firstLineOf } from './plans'
 import { countOf, inRefTurn, keepSent, refLineOf, reportNumberOf, seeRef, sendNote, sentRefs, writeRefLine } from './refs'
@@ -23,7 +23,7 @@ const SESSION_TOOLS = [
   {
     name: 'start_executor',
     description:
-      "Starts a task's executor as a background Claude session of its own (named dispatch-<task>, in the repo the task's brief.md names), records it on the brief's \"- Session:\" line, and gives it the message. Its reports come back as \"[dispatch] Report from <task>\" messages.",
+      "Starts a task's executor as a background Claude session of its own (named dispatch-<task>, in the repo the task's brief.md names), records it on the brief's \"- Session:\" line, and gives it the message. Its reports are held on the task's card (one line \"[dispatch] <task> #<n> <STATUS> — report held (✉)\" comes to you) and reach you as \"[dispatch] Report from <task>\" when the person presses ✉. Refused while reports are held for the task.",
     inputSchema: {
       type: 'object',
       properties: { task: { type: 'string', description: 'The task id (its folder name under tasks/).' }, message: { type: 'string', description: 'The message, starting with "[#<n>] ".' } },
@@ -32,7 +32,7 @@ const SESSION_TOOLS = [
   },
   {
     name: 'send_executor',
-    description: "Sends a message to a task's executor session; a stopped one is woken from the brief's Session line first. Its report comes back as a \"[dispatch] Report from <task>\" message.",
+    description: "Sends a message to a task's executor session; a stopped one is woken from the brief's Session line first. Its report is held on the task's card (you get one line) and reaches you as a \"[dispatch] Report from <task>\" message when the person presses ✉. Refused while reports are held for the task.",
     inputSchema: {
       type: 'object',
       properties: { task: { type: 'string', description: 'The task id.' }, message: { type: 'string', description: 'The message, starting with "[#<n>] ".' } },
@@ -119,6 +119,9 @@ export async function serveTool($: EngineInterface, tool: string, call: Record<s
   }
   if (tool !== 'start_executor' && tool !== 'send_executor') return `No dispatch tool ${tool}.`
   if (message.trim() === '') return 'The message is empty.'
+  // A task with reports held on its card: nothing reaches its executor until the person presses ✉ (the card is locked too).
+  const held = heldRefusalOf(id)
+  if (held !== undefined) return `Not sent: ${held}. Its held reports then reach you; send after reading them.`
   const number = SENT_REF_NUMBER.exec(message)?.[1]
   if (number !== undefined) {
     await seeRef($, Number(number), `to ${id}`, message).catch(() => undefined)
@@ -240,25 +243,69 @@ async function handOver($: EngineInterface, text: string): Promise<string | unde
   }
 }
 
+/** The held line numbers in a reports-given.json ("held": [..]), or undefined where it has none. */
+export function heldFileOf(text: string | undefined): number[] | undefined {
+  if (text === undefined) return undefined
+  try {
+    const held = (JSON.parse(text) as { held?: unknown }).held
+
+    return Array.isArray(held) && held.every(one => typeof one === 'number' && Number.isInteger(one) && one >= 0) ? (held as number[]) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The task's reports held for its card's ✉ key, as the last pass read them (0: none; the card is then not locked). */
+export const heldCountOf = (id: string): number => here.held[id.toLowerCase()]?.length ?? 0
+
+/** Why a task's executor may not be messaged, or its card keys pressed: reports are held for it. */
+export const heldRefusalOf = (id: string): string | undefined => (heldCountOf(id) > 0 ? `reports held for ${id}: press ${MAIL_GLYPH} first` : undefined)
+
+/** The one line the manager gets for a held report. */
+export const heldNoticeOf = (id: string, answer: string, number: number | undefined): string => {
+  const status = /^\s*STATUS:\s*([A-Z_]+)/m.exec(answer)?.[1] ?? 'no STATUS line'
+
+  return `[dispatch] ${id}${number === undefined ? '' : ` #${number}`} ${status} — report held (${MAIL_GLYPH})`
+}
+
+/** The task card's ✉ pressed: its held reports go to the manager, oldest first, in the pass this starts. */
+export async function releaseHeld($: EngineInterface, id: string): Promise<void> {
+  here.releasing.add(id.toLowerCase())
+  await deliverReports($)
+}
+
 /**
  * In the manager: the reports the executor sessions wrote since the last
- * look, each passed in as a prompt of its own (it waits while a turn runs),
- * with its "from" line in refs.md. A report written while the manager was
- * closed is passed in at its next start.
+ * look. A task's report is held on its card (the ✉ key): the manager is given
+ * one line for it ("[dispatch] <id> #<n> <STATUS> — report held (✉)") with its
+ * "from" line in refs.md, and the report itself only when the person presses
+ * ✉ (then it is no longer held). A HANDED_OFF report while nothing is held for
+ * the task, and every report of the secretary, is given whole at once, as
+ * before. At most HELD_CAP are held per task: a newer one drops the oldest
+ * (it stays in reports.jsonl). Each prompt waits while a turn runs. A report
+ * written while the manager was closed is passed in at its next start.
  *
- * A report counts as given only once the prompt entered: a prompt a hook
- * drops (the hand-off setup holds the keys, say) or a submit that fails stops
- * the pass, nothing counted, and the next pass (the refresh tick, a start,
- * /dispatch) tries again from that report, after RETRY_MS. What waits is
- * counted per task for the cards.
+ * A report counts as given (its line, or its whole text) only once the prompt
+ * entered: a prompt a hook drops (the hand-off setup holds the keys, say) or a
+ * submit that fails stops the pass, nothing counted, and the next pass (the
+ * refresh tick, a start, /dispatch) tries again from that report, after
+ * RETRY_MS (a ✉ press tries at once). What waits is counted per task for the cards.
  */
 export async function deliverReports($: EngineInterface): Promise<void> {
-  if (!here.isManager || here.mode !== 'session' || here.folder === undefined || here.isDelivering) return
+  if (!here.isManager || here.mode !== 'session' || here.folder === undefined) return
+  if (here.isDelivering) {
+    // One pass at a time; a ✉ press during one gets a pass of its own right after (a tick waits for the next).
+    if (here.releasing.size > 0) here.isDeliverAgain = true
+    return
+  }
   here.isDelivering = true
   try {
     const value = await $.store.get(DELIVERED).catch(() => undefined)
     const given = typeof value === 'object' && value !== null ? { ...(value as Record<string, number>) } : {}
+    const heldValue = await $.store.get(HELD).catch(() => undefined)
+    const heldStored = typeof heldValue === 'object' && heldValue !== null ? { ...(heldValue as Record<string, number[]>) } : {}
     const unsent: Record<string, number> = {}
+    const heldNow: Record<string, number[]> = {}
     // The engine's clock (Date.now where it cannot answer), for the wait after a failed hand-over.
     const told = await $.clock.now().catch(() => undefined)
     const now = typeof told === 'number' && Number.isFinite(told) ? told : Date.now()
@@ -267,28 +314,56 @@ export async function deliverReports($: EngineInterface): Promise<void> {
     // The tasks, and the secretary (no task, a folder of its own in the manager folder).
     for (const task of [...here.board.tasks, { id: SECRETARY }]) {
       const folder = task.id === SECRETARY ? secretaryDirOf(here.folder) : taskFolderOf(task.id)
+      const key = task.id.toLowerCase()
+      const isReleasing = here.releasing.delete(key)
       const text = await readText($, join(folder, REPORTS_FILE))
       if (text === undefined) continue
       const reports = reportsOf(text)
-      const key = task.id.toLowerCase()
       // The count is kept in two places (the store and the task folder); the larger trusted one wins and both get it back.
       const givenPath = join(folder, GIVEN_FILE)
-      const kept = givenFileCountOf(await readText($, givenPath))
+      const givenText = await readText($, givenPath)
+      const kept = givenFileCountOf(givenText)
       const stored = typeof given[key] === 'number' ? given[key] : undefined
       // What this run gave counts too where neither place could be written (never above the lines: a replaced file starts over).
       const floor = here.givenFloor[key] ?? 0
       let count = Math.max(givenCountOf(stored, kept, reports.length), floor <= reports.length ? floor : 0)
+      // The held lines: the task folder's, else the store's, else this run's; only lines counted already (a replaced file drops them).
+      const heldFile = heldFileOf(givenText)
+      const heldKept = heldFile ?? (Array.isArray(heldStored[key]) ? heldStored[key] : undefined) ?? here.held[key] ?? []
+      let held = [...new Set(heldKept)].filter(line => line < count).sort((a, b) => a - b)
       const keep = async (): Promise<void> => {
         given[key] = count
+        if (held.length > 0) heldStored[key] = held
+        else delete heldStored[key]
         const isStored = await $.store.set(DELIVERED, given).then(() => true, () => false)
-        const isWritten = await $.fs.write(givenPath, `${JSON.stringify({ count })}\n`).then(() => true, () => false)
+        const isHeldStored = await $.store.set(HELD, heldStored).then(() => true, () => false)
+        const isWritten = await $.fs.write(givenPath, `${JSON.stringify(held.length > 0 ? { count, held } : { count })}\n`).then(() => true, () => false)
         // Kept in memory only while a place could not be written, so a report given is not given again.
-        if (isStored && isWritten) delete here.givenFloor[key]
+        if (isStored && isHeldStored && isWritten) delete here.givenFloor[key]
         else here.givenFloor[key] = count
       }
-      if (stored !== count || kept !== count) await keep()
-      for (const report of isStopped ? [] : reports.slice(count)) {
-        const problem = await handOver($, reportTextOf(task.id, report.answer, (await sentRefs($))[key]))
+      if (stored !== count || kept !== count || JSON.stringify(heldFile ?? []) !== JSON.stringify(held)) await keep()
+      // ✉ pressed: the held reports, whole, oldest first; each one given leaves the list.
+      if (isReleasing && task.id !== SECRETARY) {
+        while (held.length > 0) {
+          const line = held[0] ?? 0
+          const problem = await handOver($, reportTextOf(task.id, reports[line]?.answer ?? '', (await sentRefs($))[key]))
+          if (problem !== undefined) {
+            here.deliveryProblem = problem
+            here.retryAt = now + RETRY_MS
+            isStopped = true
+            break
+          }
+          held = held.slice(1)
+          await keep()
+        }
+      }
+      for (const [at, report] of isStopped ? [] : [...reports.entries()].slice(count)) {
+        const status = /^\s*STATUS:\s*([A-Z_]+)/m.exec(report.answer)?.[1]
+        const number = reportNumberOf(report.answer) ?? (await sentRefs($))[key]
+        // Held: a task's report; a HANDED_OFF one only behind others held (the order stays); the secretary's never.
+        const isHeld = task.id !== SECRETARY && (status !== 'HANDED_OFF' || held.length > 0)
+        const problem = await handOver($, isHeld ? heldNoticeOf(task.id, report.answer, number) : reportTextOf(task.id, report.answer, (await sentRefs($))[key]))
         if (problem !== undefined) {
           // Not given: not counted. Nothing more this pass (the order stays); the next pass after RETRY_MS tries this report again.
           here.deliveryProblem = problem
@@ -297,24 +372,30 @@ export async function deliverReports($: EngineInterface): Promise<void> {
           break
         }
         count += 1
+        // The newest HELD_CAP are kept; an older one leaves the list (its line stays in reports.jsonl).
+        if (isHeld) held = [...held, at].slice(-HELD_CAP)
         await keep()
         if (task.id === SECRETARY) await secretaryReported($, here.folder, report.answer).catch(() => undefined)
-        const status = /^\s*STATUS:\s*([A-Z_]+)/m.exec(report.answer)?.[1]
-        const number = status === undefined ? undefined : (reportNumberOf(report.answer) ?? (await sentRefs($))[key])
         if (status !== undefined && number !== undefined) await inRefTurn(() => writeRefLine($, refLineOf(number, new Date(), `from ${task.id}`, `report ${status}`))).catch(() => undefined)
       }
       if (reports.length > count) {
         unsent[key] = reports.length - count
         isAllGiven = false
       }
+      if (held.length > 0) heldNow[key] = held
     }
     if (isAllGiven) here.deliveryProblem = undefined
-    if (JSON.stringify(unsent) !== JSON.stringify(here.unsent)) {
+    if (JSON.stringify(unsent) !== JSON.stringify(here.unsent) || JSON.stringify(heldNow) !== JSON.stringify(here.held)) {
       here.unsent = unsent
+      here.held = heldNow
       $.ui.invalidate('ui.render')
     }
   } finally {
     here.isDelivering = false
+    if (here.isDeliverAgain) {
+      here.isDeliverAgain = false
+      void deliverReports($).catch(() => undefined)
+    }
   }
 }
 

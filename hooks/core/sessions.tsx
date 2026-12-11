@@ -63,8 +63,11 @@ export function listedOf(text: string): Listed[] | undefined {
 
 export async function claude($: EngineInterface, args: readonly string[], cwd?: string, timeoutMs = 30_000): Promise<{ exitCode: number; out: string } | undefined> {
   // Anything but a read of the list may start, wake or stop a session: the shared list is read again next time.
-  if (args[0] !== 'agents') here.sessionsRead = undefined
+  const isChange = args[0] !== 'agents'
+  if (isChange) forgetSessions()
   const ran = await $.process.run(['claude', ...args], { ...(cwd === undefined ? {} : { cwd }), timeoutMs }).catch(() => undefined)
+  // Again once it ran: a read that started before it ended may hold the list from before.
+  if (isChange) forgetSessions()
 
   return ran === undefined ? undefined : { exitCode: ran.exitCode, out: `${ran.stdout}\n${ran.stderr}` }
 }
@@ -86,11 +89,22 @@ const LIST_REUSE_MS = 2_000
  * LIST_REUSE_MS. Starting, waking and stopping read the list fresh
  * (listSessions), and any other claude command clears the shared one.
  */
+/** Counts the times the shared list was dropped for a claude command that may change the sessions. */
+let sessionsEpoch = 0
+
+/** Drops the shared list: a session may have been started, woken or stopped; a read in flight then is not kept. */
+function forgetSessions(): void {
+  here.sessionsRead = undefined
+  sessionsEpoch += 1
+}
+
 export async function recentSessions($: EngineInterface): Promise<Listed[] | undefined> {
   const kept = here.sessionsRead
   if (kept !== undefined && Date.now() - kept.at < LIST_REUSE_MS) return kept.listed
+  const epoch = sessionsEpoch
   const listed = await listSessions($)
-  here.sessionsRead = listed === undefined ? undefined : { at: Date.now(), listed }
+  // Kept for the next look only where no start, wake or stop ran meanwhile (its list could be from before it).
+  if (epoch === sessionsEpoch) here.sessionsRead = listed === undefined ? undefined : { at: Date.now(), listed }
 
   return listed
 }
@@ -388,7 +402,7 @@ export async function startExecutor($: EngineInterface, id: string, message: str
   const sent = await $.session.send({ to: name, text: firstMessageOf(message, taskFolderOf(id)) }).catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
 
   return sent.isDelivered
-    ? `Started ${name} (session ${sessionId}, in ${cwd}${addDirs.length > 0 ? `, with ${addDirs.join(', ')}` : ''}; ${permissions}) and gave it the message. Its report comes back here as "[dispatch] Report from ${id}". The brief's Session line keeps the session.`
+    ? `Started ${name} (session ${sessionId}, in ${cwd}${addDirs.length > 0 ? `, with ${addDirs.join(', ')}` : ''}; ${permissions}) and gave it the message. Its report is held on the card (✉; you get one line) and comes here as "[dispatch] Report from ${id}" when the person presses ✉. The brief's Session line keeps the session.`
     : `Started ${name} (session ${sessionId}, in ${cwd}), but the message was not delivered: ${sent.reason}`
 }
 
@@ -414,7 +428,7 @@ export async function sendExecutor($: EngineInterface, id: string, message: stri
   }
   const sent = await $.session.send({ to: name, text: message }).catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
 
-  return sent.isDelivered ? `Delivered to ${name}${woke}. Its report comes back here as "[dispatch] Report from ${id}".` : `Not delivered to ${name}: ${sent.reason}`
+  return sent.isDelivered ? `Delivered to ${name}${woke}. Its report is held on the card (✉; you get one line) and comes here as "[dispatch] Report from ${id}" when the person presses ✉.` : `Not delivered to ${name}: ${sent.reason}`
 }
 
 /** stop_executor: ends the task's executor session; its conversation is kept, and send_executor wakes it. */

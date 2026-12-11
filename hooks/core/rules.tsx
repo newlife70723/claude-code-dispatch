@@ -2,7 +2,7 @@ import { paneModules } from '../modules/index'
 import type { EngineInterface } from 'claude-code'
 import type { ExecutorMode, ExecutorModel } from './types'
 import { envFolder, readText } from './config'
-import { COMMIT_PLAN_FILE, EXECUTOR_RULES_FILE, EXECUTOR_SETTINGS_FILE, HANDOFF_GLYPH, NOTES_DELETED_FILE, NOTES_FILE, PIN_GLYPH, PUSH_PLAN_FILE, REPO_MD_CHOICE, REPO_MD_ENV, SESSION_LINE, TOOL_PREFIX, here } from './constants'
+import { COMMIT_PLAN_FILE, EXECUTOR_RULES_FILE, EXECUTOR_SETTINGS_FILE, HANDOFF_GLYPH, HELD_CAP, MAIL_GLYPH, NOTES_DELETED_FILE, NOTES_FILE, PIN_GLYPH, PUSH_PLAN_FILE, REPO_MD_CHOICE, REPO_MD_ENV, SESSION_LINE, TOOL_PREFIX, here } from './constants'
 import { sessionNameOf } from './sessions'
 import { join } from './util'
 
@@ -149,7 +149,7 @@ export function managerRules(folder: string, model: ExecutorModel, mode: Executo
     '',
     '## When an executor reports',
     isSession
-      ? 'Its report reaches you as a message "[dispatch] Report from <id> (its executor session)": the dispatch mod passes each final message of the executor on, also one written while you were closed or cleared. It starts with STATUS: DONE, NEEDS_INPUT or BLOCKED (HANDED_OFF: see Hand off). A report headed "… for #<n> (older: #<m> was sent to it since …)" answers an older message: handle it as that answer, and wait for the report to #<m>; do not take it as the answer to #<m>.'
+      ? `The dispatch mod holds each final message of an executor (also one written while you were closed or cleared) on its task's card, behind the ${MAIL_GLYPH} key, and gives you one line for it: "[dispatch] <id> #<n> <STATUS> — report held (${MAIL_GLYPH})". Then update the task's row in tasks.md (status needs you, waiting on "${MAIL_GLYPH} <STATUS> #<n>", updated) and say at most one line to the person; do nothing else for that task. While reports are held its card is locked and ${TOOL_PREFIX}send_executor and ${TOOL_PREFIX}start_executor refuse it ("reports held for <id>: press ${MAIL_GLYPH} first"): only the person's press on ${MAIL_GLYPH} gives you the held reports (the newest ${HELD_CAP} at most), each as a message "[dispatch] Report from <id> (its executor session)", oldest first; handle each as below. A HANDED_OFF report while nothing is held for the task, and every report of the secretary, comes to you whole at once. A report starts with STATUS: DONE, NEEDS_INPUT or BLOCKED (HANDED_OFF: see Hand off). A report headed "… for #<n> (older: #<m> was sent to it since …)" answers an older message: handle it as that answer, and wait for the report to #<m>; do not take it as the answer to #<m>.`
       : 'It returns STATUS: DONE, NEEDS_INPUT or BLOCKED (HANDED_OFF: see Hand off).',
     `- NEEDS_INPUT: ask the person its questions, short and numbered. Send the answer to the same executor with ${isSession ? send : 'SendMessage (to: "<id>")'}. Set the row to needs you while waiting, back to running after.`,
     '- BLOCKED: tell the person what blocks it and what is needed.',

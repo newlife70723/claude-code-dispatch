@@ -2,7 +2,7 @@ import type { EngineInterface } from 'claude-code'
 import type { Listed } from './types'
 import { findTaskDir, readBoard } from './board'
 import { readText } from './config'
-import { DELIVERED, MADE_BY_DISPATCH, REF_SENT, here } from './constants'
+import { DELIVERED, HELD, MADE_BY_DISPATCH, REF_SENT, here } from './constants'
 import { readGit } from './git'
 import { firstLineOf, personSaysYes } from './plans'
 import { stampOf } from './refs'
@@ -41,8 +41,10 @@ export function trashPathOf(dir: string, id: string, at: Date): string {
   return join(parent, TRASH, `${id}-${stampOf(at).replace(' ', '-').replace(':', '')}`)
 }
 
-/** Why the task may not be deleted now (its executor works or waits, a plan waits, reports are unsent), or undefined. */
+/** Why the task may not be deleted now (reports are held for its ✉, its executor works or waits, a plan waits, reports are unsent), or undefined. */
 export function deleteRefusalOf(id: string, live: Listed | undefined): string | undefined {
+  // Held reports lock the card: only ✉ works until they are read.
+  if ((here.held[id.toLowerCase()]?.length ?? 0) > 0) return `reports held for ${id}: press ✉ first`
   if (live !== undefined && (live.status === 'busy' || live.state === 'blocked')) return `its executor session is ${sessionStateOf(live)}`
   // A subagent executor that runs (session mode counts idle sessions as live too: those are stopped, not refused).
   if (here.mode === 'subagent' && here.live.has(id)) return 'its executor is working'
@@ -132,8 +134,10 @@ export async function deleteTask($: EngineInterface, id: string): Promise<string
   await $.fs.write(tasksPath, withoutRow((await readText($, tasksPath)) ?? '', id))
   await forgetTaskHandoffPlace($, dir).catch(() => undefined)
   await forgetIn($, DELIVERED, id)
+  await forgetIn($, HELD, id)
   await forgetIn($, REF_SENT, id)
   delete here.unsent[id.toLowerCase()]
+  delete here.held[id.toLowerCase()]
   delete here.givenFloor[id.toLowerCase()]
   if (here.expanded === id) here.expanded = undefined
   here.board = await readBoard($, here.folder, here.chosen)
@@ -283,8 +287,10 @@ export async function archiveTask($: EngineInterface, id: string): Promise<strin
   await $.fs.write(tasksPath, withoutRow((await readText($, tasksPath)) ?? '', id))
   await forgetTaskHandoffPlace($, dir).catch(() => undefined)
   await forgetIn($, DELIVERED, id)
+  await forgetIn($, HELD, id)
   await forgetIn($, REF_SENT, id)
   delete here.unsent[id.toLowerCase()]
+  delete here.held[id.toLowerCase()]
   delete here.givenFloor[id.toLowerCase()]
   if (here.expanded === id) here.expanded = undefined
   here.board = await readBoard($, here.folder, here.chosen)

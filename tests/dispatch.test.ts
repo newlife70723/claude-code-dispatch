@@ -2094,7 +2094,7 @@ function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, 
   })
   on('prompt.submit', (_, e) => {
     // A hook beneath that drops the next reports (the hand-off setup holding the keys), one per entry.
-    const drop = e.text.startsWith('[dispatch] Report from') ? options.drops?.shift() : undefined
+    const drop = e.text.startsWith('[dispatch] Report from') || e.text.endsWith('— report held (✉)') ? options.drops?.shift() : undefined
     if (drop !== undefined) return { drop }
     prompts.push({ text: e.text, context: e.context ?? [] })
 
@@ -2881,7 +2881,7 @@ test('a session that is no executor writes nothing and adds nothing', async ($, 
   expect(files.has('C:\\Mgr\\tasks\\CA-graphmail\\ctx.json')).toBe(false)
 })
 
-test('the manager is given each new report of an executor session once, with its "from" line in refs.md, also one written while it was closed', async ($, on) => {
+test('the manager is given one line for each new report of an executor session once (held on the card), with its "from" line in refs.md, also one written while it was closed; ✉ gives the held reports whole, oldest first', async ($, on) => {
   const files = sessionFiles()
   const row = (answer: string): string => JSON.stringify({ at: '2026-12-08T01:00:00Z', session: CA_SESSION, answer })
   files.set('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl', `${row('STATUS: NEEDS_INPUT #5\nQuestions: 1. Friday?')}\n`)
@@ -2892,16 +2892,22 @@ test('the manager is given each new report of an executor session once, with its
   await settled()
 
   const reports = () => prompts.filter(one => one.text.startsWith('[dispatch] Report from'))
-  expect(reports().map(one => one.text)).toEqual(['[dispatch] Report from CA-graphmail (its executor session):\n\nSTATUS: NEEDS_INPUT #5\nQuestions: 1. Friday?'])
+  const notices = () => prompts.filter(one => one.text.endsWith('— report held (✉)')).map(one => one.text)
+  // Held: one line, not the report.
+  expect(notices()).toEqual(['[dispatch] CA-graphmail #5 NEEDS_INPUT — report held (✉)'])
+  expect(reports()).toEqual([])
   // Read again: nothing new, nothing given twice.
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
-  expect(reports()).toHaveLength(1)
+  expect(notices()).toHaveLength(1)
   // The next report, and a restart: only the new one.
   files.set('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl', `${files.get('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl') ?? ''}${row('STATUS: DONE #7\nSummary: done.')}\n`)
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
-  expect(reports().map(one => one.text.split('\n')[2])).toEqual(['STATUS: NEEDS_INPUT #5', 'STATUS: DONE #7'])
+  expect(noticesOf(prompts)).toEqual(['STATUS: NEEDS_INPUT #5', 'STATUS: DONE #7'])
+  expect(reports()).toEqual([])
   expect(store.get('delivered-reports')).toEqual({ 'ca-graphmail': 2 })
+  expect(store.get('held-reports')).toEqual({ 'ca-graphmail': [0, 1] })
+  expect(JSON.parse(files.get('C:\\Mgr\\tasks\\CA-graphmail\\reports-given.json') ?? '{}')).toEqual({ count: 2, held: [0, 1] })
   const refs = (files.get('C:\\Mgr\\refs.md') ?? '').split('\n').filter(line => line.includes('from CA-graphmail'))
   expect(refs.map(line => line.replace(/ · \d{4}-\d\d-\d\d \d\d:\d\d · /, ' · '))).toEqual(['- #5 · from CA-graphmail · report NEEDS_INPUT', '- #7 · from CA-graphmail · report DONE'])
   // The card: the session works, so its fill shows live.
@@ -2909,9 +2915,26 @@ test('the manager is given each new report of an executor session once, with its
   const pane = await $.ui.mount(PANE)
   expect((await pane.findAll({ type: 'Text', text: /ctx 41%/ })).length).toBeGreaterThan(0)
   expect((await pane.findAll({ type: 'Text', text: /^session / })).map(one => one.text)).toEqual([])
+  // ✉ 2 in amber on the row; pressed, the two reports whole, oldest first, and nothing held any more.
+  expect((await pane.findAll({ type: 'Text', text: ' ✉ 2 ' })).map(one => one.props.color)).toEqual(['#e0af4f'])
+  await pane.press({ key: 'mail-CA-graphmail' })
+  await settled()
+  expect(reports().map(one => one.text)).toEqual([
+    '[dispatch] Report from CA-graphmail (its executor session):\n\nSTATUS: NEEDS_INPUT #5\nQuestions: 1. Friday?',
+    '[dispatch] Report from CA-graphmail (its executor session):\n\nSTATUS: DONE #7\nSummary: done.',
+  ])
   await pane.unmount()
-  // The count is kept beside reports.jsonl too.
+  const after = await $.ui.mount(PANE)
+  expect(await after.findAll({ type: 'Text', text: / ✉ / })).toEqual([])
+  await after.unmount()
+  // The count is kept beside reports.jsonl too; nothing held.
   expect(JSON.parse(files.get('C:\\Mgr\\tasks\\CA-graphmail\\reports-given.json') ?? '{}')).toEqual({ count: 2 })
+  expect(store.get('held-reports')).toEqual({})
+  // Given once: a new look gives neither again; refs.md got no second line.
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  expect(reports()).toHaveLength(2)
+  expect((files.get('C:\\Mgr\\refs.md') ?? '').split('\n').filter(line => line.includes('from CA-graphmail'))).toHaveLength(2)
 })
 
 test('a report a hook drops is not counted: the card says it waits and why, the next pass after the wait gives it once, then the count moves', async ($, on) => {
@@ -2924,7 +2947,7 @@ test('a report a hook drops is not counted: the card says it waits and why, the 
   const store = new Map<string, unknown>([['delivered-reports', { 'ca-graphmail': 1 }]])
   const drops = ['The hand-off setup is open: it has the keys until Save or Cancel.']
   const { prompts } = sessionEngine(on, 'C:\\Mgr', files, { store, drops })
-  const given = (): string[] => prompts.filter(one => one.text.startsWith('[dispatch] Report from')).map(one => one.text.split('\n')[2] ?? '')
+  const given = (): string[] => noticesOf(prompts)
   // A look as at a start or a tick (the reports are passed in as prompts of their own, outside a command).
   const look = async (): Promise<void> => {
     await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
@@ -2962,7 +2985,7 @@ test('a report a hook drops is not counted: the card says it waits and why, the 
   // After the wait: given once, counted in both places, the sign gone.
   await look()
   expect(given()).toEqual(['STATUS: NEEDS_INPUT #481'])
-  expect(JSON.parse(files.get(givenPath) ?? '{}')).toEqual({ count: 2 })
+  expect(JSON.parse(files.get(givenPath) ?? '{}')).toEqual({ count: 2, held: [1] })
   expect(store.get('delivered-reports')).toEqual({ 'ca-graphmail': 2 })
   await look()
   expect(given()).toEqual(['STATUS: NEEDS_INPUT #481'])
@@ -2980,10 +3003,20 @@ test('a report for an older number than the last message sent to the task says s
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
   const reports = (): string[] => prompts.filter(one => one.text.startsWith('[dispatch] Report from')).map(one => one.text.split('\n')[0] ?? '')
+  // Held, then given by ✉ on the card.
+  const release = async (): Promise<void> => {
+    await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
+    const pane = await $.ui.mount(PANE)
+    await pane.press({ key: 'mail-CA-graphmail' })
+    await settled()
+    await pane.unmount()
+  }
+  await release()
   expect(reports()).toEqual(['[dispatch] Report from CA-graphmail (its executor session) for #659 (older: #660 was sent to it since; its answer comes in a report of its own):'])
   files.set('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl', `${files.get('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl') ?? ''}${row('STATUS: NEEDS_INPUT #660\nQuestions: 1. ok?')}\n`)
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
+  await release()
   expect(reports().at(-1)).toBe('[dispatch] Report from CA-graphmail (its executor session):')
   // The manager's rules say how to read one.
   expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('answers an older message: handle it as that answer, and wait for the report to #<m>')
@@ -2997,7 +3030,7 @@ test('the count of given reports is kept in the store and in the task folder; th
   const lines = (...numbers: number[]): string => numbers.map(n => `${row(n)}\n`).join('')
   const store = new Map<string, unknown>()
   const { prompts } = sessionEngine(on, 'C:\\Mgr', files, { store })
-  const given = (): string[] => prompts.filter(one => one.text.startsWith('[dispatch] Report from')).map(one => one.text.split('\n')[2] ?? '')
+  const given = (): string[] => noticesOf(prompts)
   // A look as at a start (the reports are passed in as prompts of their own, outside a command).
   const look = async (): Promise<void> => {
     await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
@@ -3052,6 +3085,132 @@ test('the count of given reports is kept in the store and in the task folder; th
   expect(given().slice(3)).toEqual(['STATUS: DONE #11', 'STATUS: DONE #12'])
   expect(both()).toEqual([2, 2])
 })
+
+test('held reports lock the card: only ✉ works (its slot kept blank on every row, so the row never shifts; ✓ ↑ 🤝 and the open card\'s keys dim, send_executor and start_executor refuse); the newest 3 are held; a HANDED_OFF report comes whole while nothing is held, held behind others; the secretary is never held', async ($, on) => {
+  const files = sessionFiles()
+  const reportsPath = 'C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl'
+  const row = (answer: string): string => `${JSON.stringify({ at: '2026-12-11T01:00:00Z', session: CA_SESSION, answer })}\n`
+  // A commit plan waits: the ✓ key is live while nothing is held.
+  files.set('C:\\Mgr\\tasks\\CA-graphmail\\commit-plan.json', JSON.stringify({ repo: 'E:\\wt\\CA-be', branch: 'main', head: 'abcdef1', files: ['a'], message: 'm', author: 'a <a@b>' }))
+  // Hand-off on (its mod is there): 🤝 on the row while unlocked.
+  const store = new Map<string, unknown>([['handoff', 'on']])
+  on('command.list', () => ({ value: [{ name: 'handoff', description: 'Compact by hand-off', source: 'plugin' as const }] }))
+  const { prompts, sends } = sessionEngine(on, 'C:\\Mgr', files, { store, listed: [{ id: '1a2b3c4d', name: 'dispatch-CA-graphmail', sessionId: CA_SESSION, pid: 9, status: 'idle' }] })
+  const call = async (tool: string, input: Record<string, unknown>): Promise<string> => String((await $.tool.call({ tool: `mcp__dispatch__${tool}`, ...input } as never)).result ?? '')
+  const look = async (): Promise<void> => {
+    await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+    await settled()
+  }
+  const reports = (): string[] => prompts.filter(one => one.text.startsWith('[dispatch] Report from')).map(one => one.text.split('\n')[2] ?? '')
+  const keysOf = async (): Promise<string[]> => {
+    await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
+    const pane = await $.ui.mount(PANE)
+    const keys = (await pane.findAll({ type: 'Button' })).map(one => one.key ?? '').filter(key => key.endsWith('-CA-graphmail'))
+    await pane.unmount()
+
+    return keys
+  }
+  // The name's cells on the row: the ✉ slot is kept on every card, so they never change.
+  const nameText = async (): Promise<string> => {
+    const pane = await $.ui.mount(PANE)
+    const name = (await pane.findAll({ type: 'Text' })).map(one => one.text).find(text => /^CA-graphmail *$/.test(text)) ?? ''
+    await pane.unmount()
+
+    return name
+  }
+  const press = async (key: string): Promise<void> => {
+    const pane = await $.ui.mount(PANE)
+    await pane.press({ key })
+    await settled()
+    await pane.unmount()
+  }
+  await look()
+
+  // Nothing held: no ✉; ✓ and SNAPSHOT live (the card open).
+  let keys = await keysOf()
+  expect(keys).not.toContain('mail-CA-graphmail')
+  expect(keys).toContain('commit-CA-graphmail')
+  expect(keys).toContain('snapshot-CA-graphmail')
+  expect(keys).toContain('handoff-CA-graphmail')
+  const unlocked = await nameText()
+  expect(unlocked.length).toBeGreaterThan('CA-graphmail'.length)
+  // The blank ✉ slot, drawn in the dim colour on every card; ✉ takes its place on a held card.
+  const blanks = async (): Promise<number> => {
+    const pane = await $.ui.mount(PANE)
+    const count = (await pane.findAll({ type: 'Text', text: '     ' })).filter(one => one.props.color === '#4a5060').length
+    await pane.unmount()
+
+    return count
+  }
+  const blanksUnlocked = await blanks()
+
+  // A HANDED_OFF report while nothing is held comes whole, at once.
+  files.set(reportsPath, row('STATUS: HANDED_OFF #20\nNote: C:\\Mgr\\tasks\\CA-graphmail\\hand-off\\n.md'))
+  await look()
+  expect(reports()).toEqual(['STATUS: HANDED_OFF #20'])
+
+  // Five reports; then a HANDED_OFF behind them: all held (one line each), the newest 3 kept.
+  files.set(reportsPath, `${files.get(reportsPath) ?? ''}${[21, 22, 23, 24, 25].map(n => row(`STATUS: DONE #${n}\nSummary: ${n}.`)).join('')}${row('STATUS: HANDED_OFF #26\nNote: x.md')}`)
+  await look()
+  expect(noticesOf(prompts)).toEqual(['STATUS: DONE #21', 'STATUS: DONE #22', 'STATUS: DONE #23', 'STATUS: DONE #24', 'STATUS: DONE #25', 'STATUS: HANDED_OFF #26'])
+  expect(reports()).toHaveLength(1)
+  expect(JSON.parse(files.get('C:\\Mgr\\tasks\\CA-graphmail\\reports-given.json') ?? '{}')).toEqual({ count: 7, held: [4, 5, 6] })
+
+  // Locked: only ✉ (with its count) and the chevron and name; ✓, SNAPSHOT, DELETE, HAND-OFF dim.
+  keys = await keysOf()
+  expect(keys.filter(key => !/^(name|task|panel-tab|progress-tab|handoff-setup)-/.test(key))).toEqual(['mail-CA-graphmail'])
+  // 🤝's slot blank while locked (an emoji cannot be drawn dim), its width kept.
+  {
+    const pane = await $.ui.mount(PANE)
+    expect(await pane.findAll({ type: 'Text', text: ' 🤝 ' })).toEqual([])
+    await pane.unmount()
+  }
+  {
+    const pane = await $.ui.mount(PANE)
+    expect((await pane.findAll({ type: 'Text', text: ' ✉ 3 ' })).length).toBe(1)
+    expect((await pane.findAll({ type: 'Text', text: ' ✓ ' })).map(one => one.props.color)).toEqual(['#4a5060'])
+    await pane.unmount()
+  }
+  expect(await nameText()).toBe(unlocked)
+  expect(await blanks()).toBe(blanksUnlocked - 1)
+  // The tools refuse, and nothing is sent.
+  const sentBefore = sends.length
+  expect(await call('send_executor', { task: 'CA-graphmail', message: '[#30] Go on.' })).toContain('reports held for CA-graphmail: press ✉ first')
+  expect(await call('start_executor', { task: 'CA-graphmail', message: '[#31] Start.' })).toContain('reports held for CA-graphmail: press ✉ first')
+  expect(sends).toHaveLength(sentBefore)
+
+  // ✉: the 3 held, whole, oldest first; the card unlocked; the tools work again.
+  await press('mail-CA-graphmail')
+  expect(reports()).toEqual(['STATUS: HANDED_OFF #20', 'STATUS: DONE #24', 'STATUS: DONE #25', 'STATUS: HANDED_OFF #26'])
+  expect(JSON.parse(files.get('C:\\Mgr\\tasks\\CA-graphmail\\reports-given.json') ?? '{}')).toEqual({ count: 7 })
+  keys = await keysOf()
+  expect(keys).not.toContain('mail-CA-graphmail')
+  expect(keys).toContain('commit-CA-graphmail')
+  expect(keys).toContain('snapshot-CA-graphmail')
+  expect(await nameText()).toBe(unlocked)
+  expect(await call('send_executor', { task: 'CA-graphmail', message: '[#32] Go on.' })).toContain('Delivered to dispatch-CA-graphmail')
+
+  // The secretary's report is never held: it comes whole.
+  files.set('C:\\Mgr\\secretary\\reports.jsonl', `${JSON.stringify({ at: 'x', session: 's', answer: 'STATUS: DONE request r1\nRead.' })}\n`)
+  await look()
+  expect(prompts.filter(one => one.text.startsWith('[dispatch] Report from secretary')).length).toBe(1)
+  expect(prompts.filter(one => one.text.startsWith('[dispatch] secretary'))).toEqual([])
+
+  // The manager's rules say how a held report reaches it.
+  const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
+  expect(rules).toContain('"[dispatch] <id> #<n> <STATUS> — report held (✉)"')
+  expect(rules).toContain('say at most one line to the person')
+  expect(rules).toContain('reports held for <id>: press ✉ first')
+})
+
+/** The manager's one-line notices for held reports, each as "STATUS: <STATUS> #<n>", in order. */
+function noticesOf(prompts: { text: string }[]): string[] {
+  return prompts.flatMap(one => {
+    const notice = /^\[dispatch\] \S+ #(\d+) (\w+) — report held \(✉\)$/.exec(one.text)
+
+    return notice === null ? [] : [`STATUS: ${notice[2] ?? ''} #${notice[1] ?? ''}`]
+  })
+}
 
 /** The marks dispatch writes to $.state, in order (the engine's state store stands in here). */
 function stateWrites(on: Parameters<TestBody>[1]): TaskMarks[] {

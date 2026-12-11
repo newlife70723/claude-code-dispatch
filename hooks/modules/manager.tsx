@@ -2,7 +2,7 @@ import type { EngineInterface, RenderInput } from 'claude-code'
 
 import type { Look, Note } from '../core/types'
 import { commitText, handoffText, isDone, isGitReady, lookOf, needsPerson, pushText, rankOf, readBoard, taskPrefix } from '../core/board'
-import { AMBER, GREEN, HANDOFF_GLYPH, MUTED, PIN_GLYPH, RETRY_MS, WIDTH, here } from '../core/constants'
+import { AMBER, GREEN, HANDOFF_GLYPH, MAIL_GLYPH, MUTED, PIN_GLYPH, RETRY_MS, WIDTH, here } from '../core/constants'
 import { archiveRefusalOf, archiveTask, deleteRefusalOf, deleteTask } from '../core/delete'
 import { centredOf, keyRowsOf, shortPathOf } from '../core/draw'
 import { readGit } from '../core/git'
@@ -12,7 +12,7 @@ import { edgeColourOf } from '../core/marks'
 import { commitByPlan, pushByPlan } from '../core/plans'
 import { refresh } from '../core/refresh'
 import { errorTextOf } from '../core/refs'
-import { sessionStateOf } from '../core/reports'
+import { heldCountOf, releaseHeld, sessionStateOf } from '../core/reports'
 import { chooseSnapshot, folderNameOf, openRestoreList, snapshotText } from '../core/snapshots'
 import { cellsOf, fit, fitCells } from '../core/util'
 import { CALM, CHOOSE, CHOOSING, COMMIT_GLYPH, FRAME_CELLS, HANDOFF_KEY, HANDOFF_NO, HANDOFF_YES, INK, NEW_TASK, NEW_TASK_TEXT, NOTE_COMMAND, PREFIX, PUSH_GLYPH, RESTORE_KEY, TRACK, USE_THIS } from '../core/constants'
@@ -178,11 +178,17 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
       const ctxCells = 9
       /** The hand-off key after the chevron, before ✓ and ↑ (' 🤝 ', the emoji two cells wide): on every card while hand-off is on, none while off. */
       const handoffCells = isHandoffOn() ? 4 : 0
+      /**
+       * The report inbox key before 🤝 (' ✉ n ', amber) on a card with reports held; its slot is kept blank on every
+       * card of a session-mode manager, so no row shifts when ✉ comes or goes. While it shows, the card is locked:
+       * 🤝 ✓ ↑ and the open card's keys are dim.
+       */
+      const mailCells = here.isManager && here.mode === 'session' ? 5 : 0
       /** The task's edge colour as a small square in front of its name ('■ '): the colour its parts get in the conversation. */
       const swatchCells = 2
       /** ARCHIVE and DELETE in the open card (delete was 🗑 on the row): in the manager. The row keeps only 🤝, ✓ and ↑. */
       const isDeleteKey = here.isManager
-      const idCells = Math.max(8, innerCells - lightCells - swatchCells - ctxCells - chevronCells - 2 * keyCells - handoffCells)
+      const idCells = Math.max(8, innerCells - lightCells - swatchCells - ctxCells - chevronCells - 2 * keyCells - handoffCells - mailCells)
       const ctxText = (id: string) => {
         // Reports written and not given to the manager yet: said in place of the fill, in amber, until they are.
         const unsent = here.unsent[id.toLowerCase()] ?? 0
@@ -232,6 +238,9 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
               try {
               const look = lookOf(one)
               const isOpen = one.id === openId
+              // Reports held for this card's ✉: the card is locked until they are given to the manager.
+              const held = here.isManager ? heldCountOf(one.id) : 0
+              const isLocked = held > 0
               // The card's chevron: opens this card (and closes any other), or closes it.
               const toggle = (): void => {
                 if (here.expanded === one.id) {
@@ -292,7 +301,7 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
                   return kind === 'commit' ? known?.changes === true : known?.ahead === true
                 }
                 const hasWork = hasPlan || repos.some(hasWorkIn)
-                if (!isGitReady(one) || !hasWork) return <Text color={TRACK}>{` ${glyph} `}</Text>
+                if (!isGitReady(one) || !hasWork || isLocked) return <Text color={TRACK}>{` ${glyph} `}</Text>
                 const name = `${kind}-${one.id}`
                 const isChecking = here.checking.has(name)
                 const press = (): void => {
@@ -357,6 +366,8 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
                 if (!isHandoffOn()) return null
                 const hasExecutor = here.board.executors[one.id] !== undefined || here.board.sessions[one.id] !== undefined || here.ctx[one.id] !== undefined || here.live.has(one.id)
                 if (!hasExecutor) return <Text>{' '.repeat(handoffCells)}</Text>
+                // Locked (reports held for ✉): a blank of its size, as with no executor (an emoji cannot be drawn dim).
+                if (isLocked) return <Text>{' '.repeat(handoffCells)}</Text>
 
                 return (
                   <Button key={`handoff-${one.id}`} plain label={handoffText(one.id)} onPress={() => void pressHandoff($, one.id).catch(() => undefined)}>
@@ -364,6 +375,18 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
                   </Button>
                 )
               }
+
+              /** The report inbox key: gives the held reports to the manager (whole, oldest first); then the card is unlocked. */
+              const mailKey = () =>
+                isLocked ? (
+                  <Button key={`mail-${one.id}`} plain label={`Give the manager the ${held} held report(s) of ${one.id}`} onPress={() => void releaseHeld($, one.id).catch(() => undefined)}>
+                    <Text color={AMBER} weight="bold">
+                      {` ${MAIL_GLYPH} ${Math.min(held, 9)} `}
+                    </Text>
+                  </Button>
+                ) : mailCells > 0 ? (
+                  <Text color={TRACK}>{' '.repeat(mailCells)}</Text>
+                ) : null
 
               return (
                 // Every card is framed in its status color, open or closed; closed, it is the same three rows as every other.
@@ -388,6 +411,7 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
                         {isOpen ? ' ▴ ' : ' ▾ '}
                       </Text>
                     </Button>
+                    {mailKey()}
                     {handoffKey()}
                     {gitKey('commit')}
                     {gitKey('push')}
@@ -438,7 +462,7 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
                         </Box>
                       ))
                     const taskKeys = [
-                      ...(isSnapshotKey ? [actionKey(`snapshot-${one.id}`, snapshotText(one.id), SNAPSHOT_KEY, CALM, () => void $.prompt.fill({ text: snapshotText(one.id) }).catch(() => undefined))] : []),
+                      ...(isSnapshotKey ? [actionKey(`snapshot-${one.id}`, snapshotText(one.id), SNAPSHOT_KEY, CALM, isLocked ? undefined : () => void $.prompt.fill({ text: snapshotText(one.id) }).catch(() => undefined))] : []),
                       ...(isDeleteKey
                         ? [
                             actionKey(`archive-${one.id}`, `Archive ${one.id}`, ARCHIVE_KEY, GREEN, archiveRefusalOf(one.id, one.status, here.sessionsLive[one.id]) === undefined ? () => void archiveTask($, one.id).then(said => $.ui.toast(said)).catch(() => undefined) : undefined),
@@ -453,7 +477,7 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
                     const edit = (row: string) => ({ key: row === 'notes' ? `handoff-setup-${one.id}` : `handoff-setup-${one.id}-${row}`, label: `${parts === undefined ? 'Set up' : 'Change'} hand-off settings for ${target}`, press: () => void changeHandoffSettings($, one.id, target).catch(() => undefined) })
                     // The HAND-OFF tab's action: ▶ HAND-OFF does what 🤝 does (dim, no press, where 🤝 is blank: no executor).
                     const hasExecutor = here.board.executors[one.id] !== undefined || here.board.sessions[one.id] !== undefined || here.ctx[one.id] !== undefined || here.live.has(one.id)
-                    const playKeys = [actionKey(`handoff-key-${one.id}`, handoffText(one.id), HANDOFF_KEY, CALM, hasExecutor ? () => void pressHandoff($, one.id).catch(() => undefined) : undefined)]
+                    const playKeys = [actionKey(`handoff-key-${one.id}`, handoffText(one.id), HANDOFF_KEY, CALM, hasExecutor && !isLocked ? () => void pressHandoff($, one.id).catch(() => undefined) : undefined)]
                     const settingsRows =
                       parts === undefined
                         ? [panelLine('settings', 'not set up yet', inner, edit('notes'), AMBER)]

@@ -22,6 +22,19 @@ export const MUTED = '#8b93a5'
  */
 export const HANDOFF_GLYPH = '🤝'
 
+/**
+ * The report inbox key on a task card, left of 🤝 (' ✉ n ', amber), shown only
+ * while the task has reports held: an executor's report is kept on its card,
+ * the manager gets one line; pressing it gives the manager the held reports.
+ */
+export const MAIL_GLYPH = '✉'
+
+/** At most this many reports are held per task: a newer one drops the oldest (it stays in reports.jsonl). */
+export const HELD_CAP = 3
+
+/** The $.store key: per task (id in lower case), the line numbers of reports.jsonl held for the ✉ key, oldest first. */
+export const HELD = 'held-reports'
+
 /** The $.store key of the person's answer to "Use hand-off from DISPATCH?": 'on' or 'off'; unset, the pane asks. */
 export const HANDOFF_CHOICE = 'handoff'
 
@@ -79,6 +92,12 @@ export const here = {
   notesWhole: new Set<string>(),
   /** Per task (id in lower case): reports written in reports.jsonl and not given to the manager yet, as the last pass counted. */
   unsent: {} as Record<string, number>,
+  /** Per task (id in lower case): the reports.jsonl line numbers held for the card's ✉ key, as the last pass read them. */
+  held: {} as Record<string, number[]>,
+  /** The tasks whose ✉ was pressed: the next pass gives their held reports to the manager. */
+  releasing: new Set<string>(),
+  /** A pass was asked for while one ran: one more runs after it. */
+  isDeliverAgain: false,
   /** Per task: the count given in this run, a floor where the store and reports-given.json could not be written. */
   givenFloor: {} as Record<string, number>,
   /** Why the last hand-over failed (a hook dropped the prompt, or the submit failed); undefined once one goes through. */
