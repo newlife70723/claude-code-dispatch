@@ -52,6 +52,8 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
      * label bold in its tint, no fill (#1079: no key has a background). The whole label is the press.
      */
     const keyButton = (key: string, name: string, label: string, tint: string, press: () => void) => keyOf([{ key, name, text: label, press }], tint)
+    /** The cells inside the keys of one row (README, Design): the row's widest label and one cell each side, so it never touches the frame. */
+    const keyCellsOf = (texts: string[]): number => Math.max(...texts.map(text => text.trim().length)) + 2
     /** A key's label in `cells` (README, Design): with a prefix (≡ opens, + creates, ▶ runs) left, one cell in; a plain label centred. */
     const labelIn = (text: string, cells: number): string => {
       const label = text.trim()
@@ -427,8 +429,8 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
                     task, after a question) and DELETE (after a question). HAND-OFF: the repo's
                     hand-off settings, each row with ✎ (the setup), or one row "settings  not set
                     up yet" with its ✎; then its action ▶ HAND-OFF (what 🤝 does). A tab's
-                    actions sit at its bottom-right (README, Design): keys of one width (the widest
-                    label, one cell in front: 3 × 13 + 2 gaps = 41, a default panel's inside),
+                    actions sit at its bottom-right (README, Design): a row's keys of one width (its widest
+                    label, a cell each side: 3 × 12 + 2 gaps = 38, in a default panel's 41),
                     tinted by kind (DELETE red, ARCHIVE green, the rest CALM), dim with no press
                     where the action would be refused now; rows right-aligned, whole keys wrap.
                   */}
@@ -447,10 +449,11 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
                       ...(here.board.executors[one.id] !== undefined ? [['agent', here.board.executors[one.id] ?? '']] : []),
                       ...(here.board.sessions[one.id] !== undefined ? [['session', `${(here.board.sessions[one.id] ?? '').slice(0, 8)} · ${sessionStateOf(here.sessionsLive[one.id])}`]] : []),
                     ].map(([name, value]) => panelLine(name ?? '', value ?? '', inner, undefined, MUTED, name === 'where'))
-                    // A tab's actions: one width (the widest label of the panel's keys and one cell in front), right-aligned rows, whole keys wrap.
+                    // A tab's actions: one width per row (its widest label and a cell each side), right-aligned rows, whole keys wrap.
                     const room = inner - 4
-                    const cells = Math.max(...[SNAPSHOT_KEY, ARCHIVE_KEY, DELETE_KEY, HANDOFF_KEY].map(text => text.trim().length)) + 1
-                    const actionKey = (key: string, name: string, text: string, tint: string, press: (() => void) | undefined) => ({
+                    const taskCells = keyCellsOf([SNAPSHOT_KEY, ARCHIVE_KEY, DELETE_KEY])
+                    const playCells = keyCellsOf([HANDOFF_KEY])
+                    const actionKey = (key: string, name: string, text: string, tint: string, press: (() => void) | undefined, cells: number) => ({
                       label: ' '.repeat(cells),
                       // A plain label is centred in its key; a label with a prefix (≡ + ▶) sits left, one cell in, its sign in front (README, Design).
                       draw: () => keyOf([{ key, name, text: labelIn(text, cells), ...(press === undefined ? {} : { press }) }], tint),
@@ -462,11 +465,11 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
                         </Box>
                       ))
                     const taskKeys = [
-                      ...(isSnapshotKey ? [actionKey(`snapshot-${one.id}`, snapshotText(one.id), SNAPSHOT_KEY, CALM, isLocked ? undefined : () => void $.prompt.fill({ text: snapshotText(one.id) }).catch(() => undefined))] : []),
+                      ...(isSnapshotKey ? [actionKey(`snapshot-${one.id}`, snapshotText(one.id), SNAPSHOT_KEY, CALM, isLocked ? undefined : () => void $.prompt.fill({ text: snapshotText(one.id) }).catch(() => undefined), taskCells)] : []),
                       ...(isDeleteKey
                         ? [
-                            actionKey(`archive-${one.id}`, `Archive ${one.id}`, ARCHIVE_KEY, GREEN, archiveRefusalOf(one.id, one.status, here.sessionsLive[one.id]) === undefined ? () => void archiveTask($, one.id).then(said => $.ui.toast(said)).catch(() => undefined) : undefined),
-                            actionKey(`delete-${one.id}`, `Delete ${one.id}`, DELETE_KEY, RED, deleteRefusalOf(one.id, here.sessionsLive[one.id]) === undefined ? () => void deleteTask($, one.id).then(said => $.ui.toast(said)).catch(() => undefined) : undefined),
+                            actionKey(`archive-${one.id}`, `Archive ${one.id}`, ARCHIVE_KEY, GREEN, archiveRefusalOf(one.id, one.status, here.sessionsLive[one.id]) === undefined ? () => void archiveTask($, one.id).then(said => $.ui.toast(said)).catch(() => undefined) : undefined, taskCells),
+                            actionKey(`delete-${one.id}`, `Delete ${one.id}`, DELETE_KEY, RED, deleteRefusalOf(one.id, here.sessionsLive[one.id]) === undefined ? () => void deleteTask($, one.id).then(said => $.ui.toast(said)).catch(() => undefined) : undefined, taskCells),
                           ]
                         : []),
                     ]
@@ -477,7 +480,7 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
                     const edit = (row: string) => ({ key: row === 'notes' ? `handoff-setup-${one.id}` : `handoff-setup-${one.id}-${row}`, label: `${parts === undefined ? 'Set up' : 'Change'} hand-off settings for ${target}`, press: () => void changeHandoffSettings($, one.id, target).catch(() => undefined) })
                     // The HAND-OFF tab's action: ▶ HAND-OFF does what 🤝 does (dim, no press, where 🤝 is blank: no executor).
                     const hasExecutor = here.board.executors[one.id] !== undefined || here.board.sessions[one.id] !== undefined || here.ctx[one.id] !== undefined || here.live.has(one.id)
-                    const playKeys = [actionKey(`handoff-key-${one.id}`, handoffText(one.id), HANDOFF_KEY, CALM, hasExecutor && !isLocked ? () => void pressHandoff($, one.id).catch(() => undefined) : undefined)]
+                    const playKeys = [actionKey(`handoff-key-${one.id}`, handoffText(one.id), HANDOFF_KEY, CALM, hasExecutor && !isLocked ? () => void pressHandoff($, one.id).catch(() => undefined) : undefined, playCells)]
                     const settingsRows =
                       parts === undefined
                         ? [panelLine('settings', 'not set up yet', inner, edit('notes'), AMBER)]
@@ -734,8 +737,8 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
       </Box>
     )
 
-    // NEW TASK and RESTORE: one width (the longer label and one cell in front), labels left-aligned as every key's (README, Design), no fill.
-    const keyCellsAll = Math.max(...[NEW_TASK, RESTORE_KEY].map(one => one.trim().length)) + 1
+    // NEW TASK and RESTORE: one width (the longer label and a cell each side), labels left-aligned one cell in (README, Design), no fill.
+    const keyCellsAll = keyCellsOf([NEW_TASK, RESTORE_KEY])
     /**
      * NEW TASK and RESTORE, under the status strip and above the cards, whole,
      * in as many rows as the pane's width needs; then the snapshot list RESTORE opened.
@@ -857,7 +860,7 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
       </Box>
     )
 
-    // Top to bottom, inside the pane's own rounded frame (a card floating in the dock, as tall as what it holds): the FOLDER panel (manager folder and task root, each with ✎), a note, the counters and the status strip, NEW TASK and RESTORE, the cards.
+    // Top to bottom, with the gap the pane's frame once took and no frame line (two cells each side, a row above and below; each section has its own frame): the FOLDER panel (manager folder and task root, each with ✎), a note, the counters and the status strip, NEW TASK and RESTORE, the cards.
     /**
      * The tab row at the top of the frame: one round key per module, the
      * chosen one bright, then the chosen tab's name. A module other than the
@@ -938,7 +941,7 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
     })()
     if (moduleView !== undefined) {
       return (
-        <Box key="pane-frame" flexDirection="column" borderStyle="round" borderColor={TRACK} paddingX={1}>
+        <Box key="pane-frame" flexDirection="column" paddingX={2} paddingY={1}>
           {tabRow}
           <Box key={`tab-view-${chosen?.id ?? ''}`} flexDirection="column" marginTop={1}>
             {moduleView as never}
@@ -948,7 +951,7 @@ export function drawManagerPane($: EngineInterface, e: RenderInput<'Pane'>) {
     }
 
     return (
-      <Box key="pane-frame" flexDirection="column" borderStyle="round" borderColor={TRACK} paddingX={1}>
+      <Box key="pane-frame" flexDirection="column" paddingX={2} paddingY={1}>
         {tabRow}
         {askHandoff}
         {/* The FOLDER panel, always shown: the manager folder and (session mode) the task root, each with its own ✎; long paths keep their end. */}

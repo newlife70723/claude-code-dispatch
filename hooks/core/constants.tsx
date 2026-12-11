@@ -239,7 +239,7 @@ export const PUSH_PLAN_FILE = 'push-plan.json'
 /** After a failed hand-over, the wait before the next try. */
 export const RETRY_MS = 30_000
 
-/** The manager pane's own rounded frame and its padding: a cell each side for the border, one for the padding. */
+/** The gap round the pane's content: two cells each side (where its frame line and padding once were; the line is no longer drawn). */
 export const FRAME_CELLS = 4
 
 export const CALM = '#7aa2f7'
