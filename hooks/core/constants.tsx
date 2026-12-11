@@ -35,6 +35,16 @@ export const HELD_CAP = 3
 /** The $.store key: per task (id in lower case), the line numbers of reports.jsonl held for the ✉ key, oldest first. */
 export const HELD = 'held-reports'
 
+/** The $.store key of the model executors run on (`/dispatch model <name>`); unset: DEFAULT_MODEL. */
+export const MODEL_CHOICE = 'model'
+
+/** The $.store key of the executor mode. */
+export const MODE_CHOICE = 'executor-mode'
+
+/** The $.store keys of the reference numbers: the last number given; executors' agent ids to their tasks, as the Agent results gave them. */
+export const REF_COUNTER = 'ref-counter'
+export const REF_AGENTS = 'ref-agents'
+
 /** The $.store key of the person's answer to "Use hand-off from DISPATCH?": 'on' or 'off'; unset, the pane asks. */
 export const HANDOFF_CHOICE = 'handoff'
 
@@ -74,17 +84,10 @@ export const here = {
   /** True while reports are being passed into the manager (one pass at a time). */
   isDelivering: false,
   /** The notes in the manager folder's notes.md, as last read. */
-  /** The chosen tab of the manager's pane (a module id), kept in the store; read from there once. */
-  tab: 'manager',
   /** The session list as recentSessions last read it, with when; a claude command that may change the sessions clears it. */
   sessionsRead: undefined as { at: number; listed: Listed[] } | undefined,
-  isTabRead: false,
   /** Per task (id in lower case): the outcome of the last ✓ / ↑ press, shown on its card for GIT_MARK_MS. */
   gitMarks: {} as Record<string, { text: string; isOk: boolean; at: number }>,
-  /** In the secretary session: the request it works on now (from its last "[secretary] request <id>" prompt). */
-  secretaryRequest: undefined as string | undefined,
-  /** In the manager: when the mod last tried to start the secretary for a request waiting to be sent (0: never). */
-  secretaryTriedAt: 0,
   notes: [] as Note[],
   /** The NOTES header pressed open: the unpinned notes show too. */
   isNotesOpen: false,
@@ -92,8 +95,6 @@ export const here = {
   notesWhole: new Set<string>(),
   /** Per task (id in lower case): reports written in reports.jsonl and not given to the manager yet, as the last pass counted. */
   unsent: {} as Record<string, number>,
-  /** Which modules the settings switch on or off (dispatch.json "modules"), as last read; a module not named takes its default. */
-  moduleSettings: {} as Record<string, boolean>,
   /** Per task (id in lower case): the reports.jsonl line numbers held for the card's ✉ key, as the last pass read them. */
   held: {} as Record<string, number[]>,
   /** The tasks whose ✉ was pressed: the next pass gives their held reports to the manager. */
@@ -291,9 +292,6 @@ export const PREFIX = /^\[[^\]\s]+\]\s*/
 export const NOTE_COMMAND = '/dispatch note '
 
 export const RESTORE_KEY = ' ≡ RESTORE '
-
-/** The $.store key of the chosen tab. */
-export const TAB_CHOICE = 'pane-tab'
 
 /** What an icon of a tab not chosen is dimmed toward: the dark of the pane. */
 export const PANE_DIM = '#1a1b26'

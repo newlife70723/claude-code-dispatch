@@ -7,7 +7,7 @@ import { readGit } from './git'
 import { firstLineOf, personSaysYes } from './plans'
 import { stampOf } from './refs'
 import { sessionStateOf } from './reports'
-import { SECRETARY, secretaryDirOf } from './secretary'
+import { SECRETARY, secretaryDirOf, secretaryHere } from './secretary'
 import { claude, listSessions, liveOf, placeOf, sessionNameOf } from './sessions'
 import { join, keyOf } from './util'
 
@@ -319,7 +319,7 @@ export async function openTrustWindow($: EngineInterface, id: string): Promise<s
     .run(['powershell.exe', '-NoProfile', '-Command', `Start-Process powershell.exe -WorkingDirectory '${quoted}' -ArgumentList '-NoExit','-Command','claude'`], { timeoutMs: 30_000 })
     .catch(() => undefined)
   // The secretary is tried again at the next look, not after the usual wait.
-  if (isSecretary) here.secretaryTriedAt = 0
+  if (isSecretary) secretaryHere.triedAt = 0
   if (ran === undefined || ran.exitCode !== 0) return `No window could be opened. The person can run claude in ${cwd} themselves and accept its trust question.`
 
   return `A window opened in ${cwd} running Claude. The person accepts its trust question there, then types /exit. ${isSecretary ? 'Then the mod starts the secretary and sends the waiting request by itself (within a few minutes).' : 'Then start the executor again.'}`

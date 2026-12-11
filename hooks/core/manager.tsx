@@ -2,7 +2,8 @@ import type { EngineInterface } from 'claude-code'
 import type { Board } from './types'
 import { isExecutorModel, keepRules, layOut } from './board'
 import { envFolder, readConfig, readText, rootOf, writeConfig } from './config'
-import { DEFAULT_MODEL, DISMISSED, EXECUTOR_MODELS, HANDOFF_CHOICE, PANE, RULES_FILE, SNAKE_STEP_MS, TITLE, WIDTH, here } from './constants'
+import { DEFAULT_MODEL, DISMISSED, EXECUTOR_MODELS, HANDOFF_CHOICE, MODEL_CHOICE, MODE_CHOICE, PANE, RULES_FILE, SNAKE_STEP_MS, TITLE, WIDTH, here } from './constants'
+import { shell } from '../shell/state'
 import { isAnyTabBusy } from '../shell/registry'
 import { findHandoff } from './handoff'
 import { refresh } from './refresh'
@@ -14,11 +15,6 @@ import { join, keyOf } from './util'
 /** How often the open pane reads the task files again. */
 const READ_EVERY_MS = 5_000
 
-/** The $.store key of the model executors run on (`/dispatch model <name>`); unset: DEFAULT_MODEL. */
-const MODEL_CHOICE = 'model'
-
-/** The $.store key of the executor mode. */
-const MODE_CHOICE = 'executor-mode'
 
 /**
  * Opens the system's own folder window, starting at `from`, and answers the
@@ -113,14 +109,17 @@ export async function openPane($: EngineInterface): Promise<void> {
 }
 
 /**
- * Reads which modules the settings switch on or off (dispatch.json "modules");
- * where that changed, the session's rules follow (the Manager's, or only the
- * modules' lines) and the pane is drawn again.
+ * Reads which modules the settings switch on or off (dispatch.json "modules")
+ * and each module's own settings ("settings"); where the switches changed,
+ * the session's rules follow (the Manager's, or only the modules' lines) and
+ * the pane is drawn again.
  */
 export async function readModuleSettings($: EngineInterface): Promise<void> {
-  const modules = (await readConfig($)).modules ?? {}
-  if (JSON.stringify(modules) === JSON.stringify(here.moduleSettings)) return
-  here.moduleSettings = modules
+  const config = await readConfig($)
+  shell.settings = config.settings ?? {}
+  const modules = config.modules ?? {}
+  if (JSON.stringify(modules) === JSON.stringify(shell.switches)) return
+  shell.switches = modules
   if (here.isManager && here.folder !== undefined) await keepRules($, here.folder).catch(() => undefined)
   $.ui.invalidate('ui.render')
 }
@@ -131,7 +130,8 @@ export async function settle($: EngineInterface, isOpening: boolean): Promise<vo
   here.folder = config.folder
   here.taskRoot = config.taskRoot
   here.taskRoots = config.taskRoots ?? []
-  here.moduleSettings = config.modules ?? {}
+  shell.switches = config.modules ?? {}
+  shell.settings = config.settings ?? {}
   here.root = await rootOf($)
   here.isPinned = (await envFolder($)) !== undefined
   here.isManager = here.folder !== undefined && keyOf(here.root) === keyOf(here.folder)

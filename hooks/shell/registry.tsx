@@ -1,7 +1,7 @@
 import type { EngineInterface, RenderChildren, RenderElement, RenderInput, ToolSpec } from 'claude-code'
 import type { PixelIcon } from '../core/draw'
 import type { ExecutorMode } from '../core/types'
-import { here } from '../core/constants'
+import { shell } from './state'
 import { drawJira, jiraModule, refreshJira } from '../modules/jira'
 import { managerModule } from '../manager/view'
 import { drawSecretary, refreshSecretary, secretaryModule } from '../modules/secretary'
@@ -34,8 +34,8 @@ export type ModuleTool = ToolSpec
  * What a module is, for the shell: one per tab. The first fields place it in
  * the tab strip; `order`, `isDefaultOn` and `requires` decide whether it is
  * on; the rest are optional hooks. `rules`, `badge`, `outline` and `busy` are
- * used now (`ruleSections` and `tools` too); `cardKeys`, `cardTabs`, `settings` and `state` name the
- * extension points a module will use from step B (roadmap-core.md).
+ * used now (`ruleSections`, `tools`, `settings` and `state` too); `cardKeys` and `cardTabs` name the
+ * extension points a module will use from step B3 (roadmap-core.md).
  */
 export type ModuleManifest = {
   /** Stable: kept in the store as the chosen tab, used in key names and in the settings. */
@@ -71,10 +71,10 @@ export type ModuleManifest = {
   cardTabs?: (taskId: string) => CardTab[]
   /** Tools it registers in the manager session (session mode), while it is on; a call of one while it is off is refused (the engine cannot unregister). */
   tools?: ModuleTool[]
-  /** Its settings and their defaults (step B). */
+  /** Its own settings and their defaults: dispatch.json "settings": { "<id>": { ... } } overrides each, read through moduleSettingOf (a value of another type than its default is not taken). */
   settings?: Record<string, unknown>
-  /** The store keys it keeps (step B). */
-  state?: string[]
+  /** The $.store keys it keeps: its own, named once in all the manifests and the shell's SHELL_STORE_KEYS (scripts/check-line.mjs and a test check every key the mod uses). */
+  state?: readonly string[]
 }
 
 /** The older name of ModuleManifest, kept while the modules move to their scopes (step B). */
@@ -118,7 +118,7 @@ export function moduleStatesOf(settings: Readonly<Record<string, boolean>>, modu
 
 /** The modules on now, in tab order (the settings as last read). */
 export function paneModules(): ModuleManifest[] {
-  return moduleStatesOf(here.moduleSettings).on
+  return moduleStatesOf(shell.switches).on
 }
 
 /** Whether a module is on now. */
@@ -133,6 +133,21 @@ export function isFeatureOn(moduleId: string, featureId: string): boolean {
   if (module === undefined || feature === undefined) return false
 
   return feature.requires.every(isModuleOn)
+}
+
+/**
+ * A module's setting: dispatch.json "settings": { "<id>": { "<key>": value } }
+ * where that is of its default's type (an array for an array), else the
+ * default its manifest declares; undefined for a key it does not declare.
+ */
+export function moduleSettingOf(id: string, key: string, modules: readonly ModuleManifest[] = allModules(), settings: Readonly<Record<string, Record<string, unknown>>> = shell.settings): unknown {
+  const declared = modules.find(one => one.id === id)?.settings
+  if (declared === undefined || !(key in declared)) return undefined
+  const fallback = declared[key]
+  const value = settings[id.toLowerCase()]?.[key]
+  const isSameType = value !== undefined && value !== null && typeof value === typeof fallback && Array.isArray(value) === Array.isArray(fallback)
+
+  return isSameType ? value : fallback
 }
 
 /** Whether any tab's work runs now (its snake moves: the pane is drawn again each step). */

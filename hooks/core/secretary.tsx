@@ -365,6 +365,14 @@ export async function readySecretary($: EngineInterface, folder: string): Promis
  */
 let secretaryLine: Promise<unknown> = Promise.resolve()
 
+/** The Secretary's own state (step B2: not in the Manager's `here`). */
+export const secretaryHere = {
+  /** In the secretary session: the request it works on now (from its last "[secretary] request <id>" prompt). */
+  request: undefined as string | undefined,
+  /** In the manager: when the mod last tried to start the secretary for a request waiting to be sent (0: never). */
+  triedAt: 0,
+}
+
 function inLine<T>(work: () => Promise<T>): Promise<T> {
   const next = secretaryLine.then(work, work)
   secretaryLine = next.catch(() => undefined)
@@ -401,7 +409,7 @@ async function sendPending($: EngineInterface, folder: string): Promise<Record<s
   if (next === undefined) return {}
   const busy = inFlightOf(requests, now)
   if (busy !== undefined) return { [next.id]: `Approved; it is sent to the secretary after request ${busy.id}, which it works on now (one at a time).` }
-  here.secretaryTriedAt = now
+  secretaryHere.triedAt = now
   const ready = await readySecretary($, folder)
   if (ready.startsWith('not started')) {
     await logSecretary($, folder, { event: 'not sent', request: next.id, why: ready })
@@ -672,7 +680,7 @@ export async function keepSecretaryCurrent($: EngineInterface, folder: string): 
   const live = await secretaryLive($, folder)
   // An approved request not sent yet (the secretary would not start, or was busy): sent now, or the start tried again every SECRETARY_RETRY_MS.
   const requests = await readRequests($, folder)
-  if (pendingOf(requests, now).length > 0 && inFlightOf(requests, now) === undefined && (live !== undefined || now - here.secretaryTriedAt >= SECRETARY_RETRY_MS)) {
+  if (pendingOf(requests, now).length > 0 && inFlightOf(requests, now) === undefined && (live !== undefined || now - secretaryHere.triedAt >= SECRETARY_RETRY_MS)) {
     await inLine(() => sendPending($, folder)).catch(() => undefined)
 
     return

@@ -1,5 +1,6 @@
 import type { EngineInterface } from 'claude-code'
-import { TAB_CHOICE, here } from './constants'
+import { here } from './constants'
+import { TAB_CHOICE, shell } from '../shell/state'
 import { paneModules, refreshModule } from '../shell/registry'
 
 // ---- the tabs of the manager's pane ----------------------------------------------
@@ -13,18 +14,18 @@ export function tabOf(id: unknown): string {
 
 /** Reads the chosen tab from the store, once a run. */
 export async function readTab($: EngineInterface): Promise<void> {
-  if (here.isTabRead) return
-  here.isTabRead = true
-  here.tab = tabOf(await $.store.get(TAB_CHOICE).catch(() => undefined))
+  if (shell.isTabRead) return
+  shell.isTabRead = true
+  shell.tab = tabOf(await $.store.get(TAB_CHOICE).catch(() => undefined))
 }
 
 /** A tab pressed (or /dispatch tab <id>): it is shown and kept; its module reads what it shows at once. */
 export async function chooseTab($: EngineInterface, id: string): Promise<string> {
   const tab = tabOf(id)
-  here.tab = tab
+  shell.tab = tab
   // A new look at that tab: what it shows of the sessions is read again.
   here.sessionsRead = undefined
-  here.isTabRead = true
+  shell.isTabRead = true
   await $.store.set(TAB_CHOICE, tab).catch(() => undefined)
   // Drawn at once from what the tab read last; it reads again in the background and draws again where that changed. Never a start or a send from here (the tick does those).
   $.ui.invalidate('ui.render')

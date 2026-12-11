@@ -10,11 +10,15 @@
 // design kit's type and the manifest type. A module's rules stay in the
 // module: the Manager's rules text (hooks/core/rules.tsx) names none of the
 // Secretary's section or tools, and the core's tool code (hooks/core/reports.tsx)
-// holds no module's tool spec. (The plugin tests cannot read sources: a test
+// holds no module's tool spec. State per module (step B2): the shell's files
+// take nothing from the Manager's `here`, `here` holds none of the shell's or
+// the Secretary's fields, and every $.store key the hooks use is declared once,
+// in a manifest's `state` (the Manager's MANAGER_STORE_KEYS) or the shell's
+// SHELL_STORE_KEYS. (The plugin tests cannot read sources: a test
 // may import only the mod's own files and "claude-code".)
 // Exit 0: the line holds; 1: it is crossed (each crossing listed).
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -60,6 +64,29 @@ for (const [file, words] of Object.entries(MODULE_TOOLS)) {
   const text = readFileSync(join(hooks, file), 'utf-8')
   for (const word of words.filter(one => text.includes(one))) crossings.push(`${file} holds the tool spec ${word}: it belongs to its module's manifest (tools)`)
 }
+
+// State per module (B2).
+for (const file of ['shell/pane.tsx', 'shell/registry.tsx', 'shell/kit.tsx', 'shell/state.tsx']) {
+  for (const [from, names] of Object.entries(importsOf(file))) if (from === '../core/constants' && names.includes('here')) crossings.push(`${file} takes the Manager's here; the shell keeps its own state (shell/state.tsx)`)
+}
+const constants = readFileSync(join(hooks, 'core/constants.tsx'), 'utf-8')
+const hereBody = /export const here = \{([\s\S]*?)\n\}/.exec(constants)?.[1] ?? ''
+for (const field of ['tab', 'isTabRead', 'moduleSettings', 'secretaryRequest', 'secretaryTriedAt']) if (new RegExp(`^\\s*${field}:`, 'm').test(hereBody)) crossings.push(`core/constants.tsx: here holds ${field}, which is the shell's or the Secretary's`)
+
+/** Every .tsx file under hooks/, relative. */
+function sourcesIn(folder) {
+  return readdirSync(join(hooks, folder), { withFileTypes: true }).flatMap(one => (one.isDirectory() ? sourcesIn(join(folder, one.name)) : one.name.endsWith('.tsx') ? [join(folder, one.name)] : []))
+}
+const sources = sourcesIn('')
+const texts = Object.fromEntries(sources.map(file => [file, readFileSync(join(hooks, file), 'utf-8')]))
+// The store keys used: each constant named in a $.store.get / set call (a parameter, as in delete.tsx's forgetIn, is not a key).
+const used = new Set(sources.flatMap(file => [...texts[file].matchAll(/\$\.store\.(?:get|set|delete)\(([A-Z][A-Z0-9_]*)\b/g)].map(match => match[1])))
+// The keys declared: the shell's list and every manifest's state list.
+const lists = sources.flatMap(file => [...texts[file].matchAll(/(?:SHELL_STORE_KEYS|MANAGER_STORE_KEYS|state)\s*(?::\s*readonly string\[\])?\s*[:=]\s*\[([^\]]*)\]/g)].map(match => ({ file, names: match[1].split(',').map(one => one.trim()).filter(one => /^[A-Z][A-Z0-9_]*$/.test(one)) })))
+const declared = lists.flatMap(one => one.names)
+for (const name of used) if (!declared.includes(name)) crossings.push(`the store key ${name} is used but declared in no manifest's state (nor SHELL_STORE_KEYS)`)
+for (const name of new Set(declared)) if (declared.filter(one => one === name).length > 1) crossings.push(`the store key ${name} is declared more than once (${lists.filter(one => one.names.includes(name)).map(one => one.file).join(', ')})`)
+if (used.size === 0 || declared.length === 0) crossings.push('no store key found: the check cannot read the sources')
 
 if (crossings.length === 0) {
   console.log('The shell and the Manager keep their line.')

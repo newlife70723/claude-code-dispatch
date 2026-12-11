@@ -1,7 +1,7 @@
 import type { EngineInterface, RenderChildren, RenderElement, RenderInput } from 'claude-code'
 import type { Look, Note } from '../core/types'
 import { commitText, handoffText, isDone, isGitReady, lookOf, needsPerson, pushText, rankOf, readBoard, taskPrefix } from '../core/board'
-import { AMBER, GREEN, HANDOFF_GLYPH, MAIL_GLYPH, MUTED, PIN_GLYPH, RETRY_MS, here } from '../core/constants'
+import { AMBER, DELIVERED, DISMISSED, GREEN, HANDOFF_CHOICE, HANDOFF_GLYPH, HELD, MAIL_GLYPH, MODEL_CHOICE, MODE_CHOICE, MUTED, PIN_GLYPH, REF_AGENTS, REF_COUNTER, REF_SENT, REPO_MD_CHOICE, RETRY_MS, here } from '../core/constants'
 import { archiveRefusalOf, archiveTask, deleteRefusalOf, deleteTask } from '../core/delete'
 import { keyRowsOf } from '../core/draw'
 import { readGit } from '../core/git'
@@ -783,7 +783,10 @@ export const MANAGER_ICON: PixelIcon = {
 }
 
 /** The Manager's tab in the tab strip (its view: managerViewOf, drawn by the shell). */
+/** The $.store keys the Manager keeps (its manifest's `state`). */
+const MANAGER_STORE_KEYS: readonly string[] = [MODEL_CHOICE, MODE_CHOICE, HANDOFF_CHOICE, DISMISSED, REF_SENT, REF_COUNTER, REF_AGENTS, DELIVERED, HELD, REPO_MD_CHOICE]
+
 export function managerModule(): PaneModule {
   // Shipped with the shell, on by default; can be switched off (dispatch.json "modules": { "manager": false }).
-  return { id: 'manager', icon: '🧭', title: 'manager', label: 'Manager', pixels: MANAGER_ICON, order: 0, isDefaultOn: true, tools: MANAGER_TOOLS }
+  return { id: 'manager', icon: '🧭', title: 'manager', label: 'Manager', pixels: MANAGER_ICON, order: 0, isDefaultOn: true, tools: MANAGER_TOOLS, state: MANAGER_STORE_KEYS }
 }

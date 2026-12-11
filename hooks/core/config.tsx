@@ -36,7 +36,12 @@ export async function readConfig($: EngineInterface): Promise<Config> {
 async function readKeptConfig($: EngineInterface): Promise<Config> {
   const file = await configFile($)
   const text = file === undefined ? undefined : await readText($, file)
-  if (text === undefined) return {}
+
+  return text === undefined ? {} : configOf(text)
+}
+
+/** dispatch.json's text as the mod reads it (and keeps it when it writes the file); {} where it is not JSON. */
+export function configOf(text: string): Config {
   try {
     const kept = JSON.parse(text) as Record<string, unknown>
     const word = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined)
@@ -46,8 +51,12 @@ async function readKeptConfig($: EngineInterface): Promise<Config> {
     // Which modules are on: { "<id>": true | false }; a module not named takes its default.
     const switches = typeof kept.modules === 'object' && kept.modules !== null && !Array.isArray(kept.modules) ? Object.entries(kept.modules as Record<string, unknown>).filter(([, on]) => typeof on === 'boolean') : []
     const modules = Object.fromEntries(switches.map(([id, on]) => [id.toLowerCase(), on as boolean]))
+    // Each module's own settings: { "<id>": { "<key>": value } }; an entry that is not an object is left out. Kept as they are when the mod writes the file.
+    const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+    const owned = isObject(kept.settings) ? Object.entries(kept.settings).filter(([, one]) => isObject(one)) : []
+    const settings = Object.fromEntries(owned.map(([id, one]) => [id.toLowerCase(), one as Record<string, unknown>]))
 
-    return { ...(folder === undefined ? {} : { folder }), ...(taskRoot === undefined ? {} : { taskRoot }), ...(roots.length > 0 ? { taskRoots: roots } : {}), ...(switches.length > 0 ? { modules } : {}) }
+    return { ...(folder === undefined ? {} : { folder }), ...(taskRoot === undefined ? {} : { taskRoot }), ...(roots.length > 0 ? { taskRoots: roots } : {}), ...(switches.length > 0 ? { modules } : {}), ...(owned.length > 0 ? { settings } : {}) }
   } catch {
     return {}
   }

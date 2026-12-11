@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 import type { Board } from './types'
 import { readText } from './config'
-import { REF_SENT, here } from './constants'
+import { REF_AGENTS, REF_COUNTER, REF_SENT, here } from './constants'
 import { marksOf } from './marks'
 import { join } from './util'
 
@@ -20,9 +20,6 @@ import { join } from './util'
 
 /** An error as one line for the pane. */
 export const errorTextOf = (error: unknown): string => (error instanceof Error ? `${error.name}: ${error.message}` : String(error)).split(/\r?\n/)[0] ?? ''
-
-/** The $.store keys: the last number given, and the last number sent to each task (by its id in lower case). */
-const REF_COUNTER = 'ref-counter'
 
 const REFS_FILE = 'refs.md'
 
@@ -88,9 +85,6 @@ export function keepSent($: EngineInterface, task: string, number: number): Prom
     await $.store.set(REF_SENT, { ...(await sentRefs($)), [task.toLowerCase()]: number })
   })
 }
-
-/** The $.store key: executors' agent ids to their tasks, as the Agent results gave them. */
-const REF_AGENTS = 'ref-agents'
 
 /** The highest number given or seen so far. */
 export async function countOf($: EngineInterface): Promise<number> {

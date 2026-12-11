@@ -1,5 +1,6 @@
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
-import { AMBER, MUTED, WIDTH, here } from '../core/constants'
+import { AMBER, MUTED, WIDTH } from '../core/constants'
+import { shell } from './state'
 import { centredOf } from '../core/draw'
 import { errorTextOf } from '../core/refs'
 import { CALM, FRAME_CELLS, TRACK } from '../core/constants'
@@ -27,7 +28,7 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
     const view = isModuleOn(MANAGER_ID) ? managerViewOf($, e, designKitOf(ui), room) : undefined
     if (view !== undefined && 'gate' in view) return view.gate
     // Modules the settings want on but that need one that is off: one dim line each, where their tab would be.
-    const blocked = moduleStatesOf(here.moduleSettings).blocked
+    const blocked = moduleStatesOf(shell.switches).blocked
     const blockedLines = blocked.map(one => (
       <Text key={`blocked-${one.module.id}`} color={TRACK} wrap="wrap">{`◌ ${one.reason}`}</Text>
     ))
@@ -48,7 +49,7 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
         </Box>
       )
     }
-    const chosen = modules.find(one => one.id === here.tab) ?? modules[0]
+    const chosen = modules.find(one => one.id === shell.tab) ?? modules[0]
     // Icons (pixels in half blocks) with their label where every module's fits (its width and a gap each); a narrower pane gets one glyph per tab.
     const iconWidthOf = (one: (typeof modules)[number]): number | undefined => (one.pixels === undefined ? undefined : pixelCellsOf(one.pixels))
     const tabCells = modules.map(one => {

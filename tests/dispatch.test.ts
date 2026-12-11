@@ -1,7 +1,12 @@
 import { expect, test as engineTest } from 'claude-code/testing'
 import type { TestBody, TestOptions, TestRest } from 'claude-code/testing'
 import type { TaskMarks } from '../types'
-import { allModules, moduleStatesOf } from '../hooks/shell/registry'
+import { allModules, moduleSettingOf, moduleStatesOf } from '../hooks/shell/registry'
+import type { ModuleManifest } from '../hooks/shell/registry'
+import { SHELL_STORE_KEYS, shell } from '../hooks/shell/state'
+import { here } from '../hooks/core/constants'
+import { secretaryHere } from '../hooks/core/secretary'
+import { configOf } from '../hooks/core/config'
 
 /**
  * Each test's time limit. The default 5 s was passed once (#880) by a test
@@ -3240,6 +3245,70 @@ test('held reports lock the card: only ✉ works (its slot kept blank on every r
   expect(rules).toContain('"[dispatch] <id> #<n> <STATUS> — report held (✉)"')
   expect(rules).toContain('say at most one line to the person')
   expect(rules).toContain('reports held for <id>: press ✉ first')
+})
+
+test('state and settings per module (B2): the shell and the Secretary keep their own state, not in the Manager\'s here; every store key the mod reads or writes is declared once (a manifest\'s state, or the shell\'s); dispatch.json "settings" per module, read with type-checked defaults and kept when the mod writes the file', async ($, on) => {
+  // Not in here: the shell's tab and switches, the Secretary's request and last try.
+  for (const name of ['tab', 'isTabRead', 'moduleSettings', 'secretaryRequest', 'secretaryTriedAt']) expect(name in here).toBe(false)
+  expect(Object.keys(shell).sort()).toEqual(['isTabRead', 'settings', 'switches', 'tab'])
+  expect(Object.keys(secretaryHere).sort()).toEqual(['request', 'triedAt'])
+
+  // The store keys: declared once each.
+  const declared = [...SHELL_STORE_KEYS, ...allModules().flatMap(one => one.state ?? [])]
+  expect(new Set(declared).size).toBe(declared.length)
+  expect(allModules().find(one => one.id === 'manager')?.state).toContain('model')
+
+  // A session that starts, chooses a tab, changes the model and the mode, and looks again: every key it touched is declared.
+  const touched = new Set<string>()
+  class Watched extends Map<string, unknown> {
+    override get(key: string): unknown {
+      touched.add(key)
+
+      return super.get(key)
+    }
+    override set(key: string, value: unknown): this {
+      touched.add(key)
+
+      return super.set(key, value)
+    }
+  }
+  const files = handoffFiles()
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', modules: { jira: true }, settings: { Secretary: { trashRoot: 'E:\\_trash', keepDays: 'ten' }, jira: 'not an object' } }))
+  const store = new Watched()
+  engine(on, files, 'C:\\Mgr', [], store)
+  on('agent.list', () => ({ value: [] }))
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not a repo', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('state.set', () => ({ value: { isSet: true as const, version: 1 } }))
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.command.run({ command: 'dispatch', args: 'tab jira', ...RUN })
+  await $.command.run({ command: 'dispatch', args: 'model sonnet', ...RUN })
+  await $.command.run({ command: 'dispatch', args: 'executors subagent', ...RUN })
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  await settled()
+  expect(touched.size).toBeGreaterThan(3)
+  expect([...touched].filter(key => !declared.includes(key))).toEqual([])
+  for (const key of ['pane-tab', 'model', 'executor-mode']) expect(touched.has(key)).toBe(true)
+  expect(store.get('pane-tab')).toBe('jira')
+
+  // The settings: per module (ids in lower case); an entry that is not an object is left out.
+  const read = configOf(files.get('C:\\Home\\.claude\\dispatch.json') ?? '')
+  expect(read.settings).toEqual({ secretary: { trashRoot: 'E:\\_trash', keepDays: 'ten' } })
+  expect(read.modules).toEqual({ jira: true })
+  // Read through the manifest's defaults: its own value where of the default's type, else the default; a key not declared: undefined.
+  const withSettings: ModuleManifest[] = [{ id: 'secretary', icon: 'S', label: 'Secretary', title: 'secretary', order: 1, isDefaultOn: true, settings: { trashRoot: 'E:\\_trash\\secretary', keepDays: 30, kinds: ['jira'] } }]
+  expect(moduleSettingOf('secretary', 'trashRoot', withSettings, read.settings)).toBe('E:\\_trash')
+  expect(moduleSettingOf('secretary', 'keepDays', withSettings, read.settings)).toBe(30)
+  expect(moduleSettingOf('secretary', 'kinds', withSettings, read.settings)).toEqual(['jira'])
+  expect(moduleSettingOf('secretary', 'other', withSettings, read.settings)).toBeUndefined()
+  expect(moduleSettingOf('jira', 'anything', withSettings, read.settings)).toBeUndefined()
+
+  // The mod writes the file (setup): "settings" and "modules" are kept as they were.
+  await $.command.run({ command: 'dispatch', args: 'setup C:\\Mgr', ...RUN })
+  const written = JSON.parse(files.get('C:\\Home\\.claude\\dispatch.json') ?? '{}') as Record<string, unknown>
+  expect(written.settings).toEqual({ secretary: { trashRoot: 'E:\\_trash', keepDays: 'ten' } })
+  expect(written.modules).toEqual({ jira: true })
+  expect(moduleSettingOf('secretary', 'keepDays', withSettings, configOf(JSON.stringify({ settings: { secretary: { keepDays: 7 } } })).settings)).toBe(7)
 })
 
 test('modules: one manifest shape for every tab (order, default, requires, features); the settings switch any module on or off, the Manager too; a module whose requirement is off is off with a reason', async ($, on) => {
