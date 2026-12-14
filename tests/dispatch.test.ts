@@ -6,6 +6,7 @@ import { here } from '../hooks/core/constants'
 import type { CheckStandIn, Files, Repo, TwoRepo } from './helpers'
 import { executorPrompt } from '../hooks/core/rules'
 import { ENV_TEMPLATES, envTemplateProblemOf, planFileProblemOf } from '../hooks/core/plans'
+import { drawableOf, drawableText } from '../hooks/shell/pane'
 import { test, RUN, PANE, TASKS, PROGRESS, lastOpen, edgeColourOf, engine, CONFIG, briefFiles, git, settled, gitKeys, blobOf, pinsOf, planGit, handoffFiles, refEngine, CA_SESSION, sessionEngine, sessionFiles, noticesOf, stateWrites, twoRepoGit } from './helpers'
 
 test('setup <folder> keeps the folder, lays out the task files, and keeps a file already there', async ($, on) => {
@@ -3628,6 +3629,45 @@ test('an open card whose progress.md is huge (a 50,000-character Now, 120 questi
   expect(await isOpen()).toBe(true)
   expect(await run('close')).toBe('Every card is closed.')
   expect(await isOpen()).toBe(false)
+})
+
+test('a control character in a task\'s files (a form feed from "E:\\wt\\fe-keys" written with one backslash, an escape, a bell) never blanks the pane: every text drawn is made drawable (shown as U+FFFD; a CRLF\'s CR dropped), the open card is drawn and its keys still work', async ($, on) => {
+  // The rule alone.
+  expect(drawableText('E:\\wt\fe-keys\r\nnext \u001b[31mred\u0007\tend\r')).toBe('E:\\wt\uFFFDe-keys\nnext \uFFFD[31mred\uFFFD\tend')
+  const kept = { type: 'Text', props: { color: '#fff' }, children: ['plain'] }
+  expect(drawableOf(kept)).toBe(kept)
+  expect(drawableOf({ type: 'Button', props: { label: 'a\fb' }, children: [{ type: 'Text', children: ['c\u0000d'] }] })).toEqual({ type: 'Button', props: { label: 'a\uFFFDb' }, children: [{ type: 'Text', children: ['c\uFFFDd'] }] })
+
+  // As on 2026-12-14: the card of a task whose progress.md holds form feeds, opened.
+  const files = sessionFiles()
+  files.set('C:\\Mgr\\tasks\\CA-graphmail\\progress.md', '# Progress: CA-graphmail\r\n\r\n## Now\r\n- E:\\wt\fe-keys-broker, branch fe-keys/broker (local test only).\r\n- E:\\wt\fe-keys-env \u001b[1mready\u0007\r\n\r\n## Next\r\n- Commit\f it.\r\n\r\n## Questions\r\n- Push\u000b now?\r\n')
+  sessionEngine(on, 'C:\\Mgr', files)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
+  await settled()
+  const texts = async (): Promise<string[]> => {
+    const pane = await $.ui.mount(PANE)
+    const found = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
+    await pane.unmount()
+
+    return found
+  }
+  const control = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/
+  let shown = await texts()
+  expect(shown.filter(one => control.test(one))).toEqual([])
+  expect(shown.some(one => one.includes('E:\\wt\uFFFDe-keys-broker'))).toBe(true)
+  expect(shown).toContain(' ▴ ')
+  // The keys of the cleaned drawing still work: the ASK tab, then its question, cleaned too.
+  {
+    const pane = await $.ui.mount(PANE)
+    await pane.press({ key: 'progress-tab-ask-CA-graphmail' })
+    await settled()
+    await pane.unmount()
+  }
+  shown = await texts()
+  expect(shown.filter(one => control.test(one))).toEqual([])
+  expect(shown.some(one => one.includes('Push\uFFFD now?'))).toBe(true)
 })
 
 test('one read of the session list serves each look: the cards and the secretary tab share it; stopping reads it fresh, and the next look reads it again', async ($, on) => {

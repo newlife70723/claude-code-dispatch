@@ -20,6 +20,47 @@ import { managerViewOf } from '../manager/view'
  * or not the manager session), drawn alone. Drawn by the pane's ui.render
  * hook, inside its try/catch.
  */
+/**
+ * The control characters a drawing may not hold: every C0 one but tab and
+ * newline, DEL and the C1 range. The engine refuses a whole drawing that holds
+ * one in a text, and the pane goes blank with no error a hook can catch (seen
+ * 2026-12-14: a form feed in a task's progress.md, from "E:\wt\fe-keys"
+ * written with an undoubled backslash, blanked the pane when its card opened).
+ */
+const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g
+
+/** A text safe to draw: a carriage return dropped (a CRLF file), every other control character shown as U+FFFD, so it is seen, not hidden. */
+export const drawableText = (text: string): string => text.replace(/\r(?=\n)|\r$/g, '').replace(CONTROL, '\uFFFD')
+
+/**
+ * A drawing with every string in it made drawable (drawableText): string
+ * children and string props (a Button's label) at any depth. A part with
+ * nothing to change is kept as it is (its press handles too).
+ */
+export function drawableOf<T>(node: T, depth = 0): T {
+  if (typeof node === 'string') return drawableText(node) as T
+  if (depth > 64 || node === null || typeof node !== 'object') return node
+  if (Array.isArray(node)) {
+    const mapped = node.map(one => drawableOf(one, depth + 1))
+
+    return (mapped.some((one, at) => one !== node[at]) ? mapped : node) as T
+  }
+  const element = node as { props?: Record<string, unknown>; children?: unknown }
+  let isChanged = false
+  let props = element.props
+  if (props !== undefined && props !== null && typeof props === 'object') {
+    const cleaned = Object.fromEntries(Object.entries(props).map(([key, value]) => [key, typeof value === 'string' ? drawableText(value) : key === 'children' ? drawableOf(value, depth + 1) : value]))
+    if (Object.entries(cleaned).some(([key, value]) => value !== props?.[key])) {
+      props = cleaned
+      isChanged = true
+    }
+  }
+  const children = element.children === undefined ? undefined : drawableOf(element.children, depth + 1)
+  if (children !== element.children) isChanged = true
+
+  return (isChanged ? { ...element, ...(props === undefined ? {} : { props }), ...(children === undefined ? {} : { children }) } : node) as T
+}
+
 export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElement {
     const ui = $.ui.resolve(e)
     const { Box, Text, Button } = ui

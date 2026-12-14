@@ -1,4 +1,4 @@
-import { drawPane } from './shell/pane'
+import { drawPane, drawableOf } from './shell/pane'
 import { SECRETARY, logSecretary, proposeCapability, registerSecretaryTools, secretaryDelete, secretaryHere, secretaryNoteOf } from './core/secretary'
 
 // dispatch: one folder is the "manager" of a person's work. A Claude session
@@ -348,7 +348,8 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     // Whatever fails while drawing, the pane says so (and how to close an open card) instead of going blank.
     try {
-      return drawPane($, e)
+      // Every text in the drawing made drawable: one control character (a form feed in a progress.md) would make the engine refuse the whole drawing, a blank pane.
+      return drawableOf(drawPane($, e))
     } catch (error) {
       const { Box, Text } = $.ui.resolve(e)
 
