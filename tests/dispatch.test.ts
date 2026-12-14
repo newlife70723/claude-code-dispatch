@@ -5,6 +5,7 @@ import type { TaskMarks } from '../types'
 import { here } from '../hooks/core/constants'
 import type { CheckStandIn, Files, Repo, TwoRepo } from './helpers'
 import { executorPrompt } from '../hooks/core/rules'
+import { ENV_TEMPLATES, envTemplateProblemOf, planFileProblemOf } from '../hooks/core/plans'
 import { test, RUN, PANE, TASKS, PROGRESS, lastOpen, edgeColourOf, engine, CONFIG, briefFiles, git, settled, gitKeys, blobOf, pinsOf, planGit, handoffFiles, refEngine, CA_SESSION, sessionEngine, sessionFiles, noticesOf, stateWrites, twoRepoGit } from './helpers'
 
 test('setup <folder> keeps the folder, lays out the task files, and keeps a file already there', async ($, on) => {
@@ -752,6 +753,84 @@ test('checks inside ✓ for a plan of several repos: each repo\'s own checks (by
   expect(asked).toHaveLength(1)
   expect(asked[0]).toContain('Checks: passed: npx tsc --noEmit (0 s); dotnet build (0 s); output in')
   expect(toasts.at(-1)).toMatch(/^hand-off-repos: committed /)
+})
+
+test('.env templates (.env.example, .sample, .template, .dist) may be committed when they hold names only: a value, a commented-out value or a line that is no NAME= is refused, naming the line and the NAME, never the value; every other .env name stays refused, in a planned folder too; a template may be deleted', async ($, on) => {
+  // The content rule alone.
+  const names = ['# The API, from the dashboard', '', 'API_KEY=', 'export DB_URL=', 'EMPTY=""', "QUOTED=''", 'NOTE=   # set by hand', '#   commented, no value: OLD_KEY='].join('\r\n')
+  expect(envTemplateProblemOf('.env.example', `\uFEFF${names}`)).toBeUndefined()
+  expect(envTemplateProblemOf('.env.example', 'A=\nAPI_KEY=sk-live-123\n')).toBe('.env.example: line 2 (API_KEY) has a value; a template may hold names only')
+  expect(envTemplateProblemOf('.env.example', 'PORT=3000')).toBe('.env.example: line 1 (PORT) has a value; a template may hold names only')
+  expect(envTemplateProblemOf('.env.example', 'KEY=<your key>')).toBe('.env.example: line 1 (KEY) has a value; a template may hold names only')
+  expect(envTemplateProblemOf('.env.example', 'A=\n# SECRET=hunter2')).toBe('.env.example: line 2 (SECRET, in a comment) has a value; a template may hold names only')
+  expect(envTemplateProblemOf('.env.example', 'A=\n\nsk-live-123')).toBe('.env.example: line 3 is not NAME= (a template may hold names only)')
+  // The value is never in a refusal.
+  for (const text of ['API_KEY=sk-live-123', '# API_KEY=sk-live-123', 'sk-live-123']) expect(envTemplateProblemOf('.env.example', text) ?? '').not.toContain('sk-live')
+  // Names: the fixed list only, case ignored, in any folder; every other .env name refused by name.
+  expect(ENV_TEMPLATES).toEqual(['.env.example', '.env.sample', '.env.template', '.env.dist'])
+  for (const file of ['.env.example', 'web/.env.Sample', 'api\\.ENV.TEMPLATE', '.env.dist']) expect(planFileProblemOf(file)).toBeUndefined()
+  for (const file of ['.env', '.env.local', 'web/.env.production', '.env.example.local', '.env.development.local']) expect(planFileProblemOf(file)).toBe(`${file}: a local-only file (.env)`)
+
+  // Through ✓.
+  const files = briefFiles()
+  const toasts: string[] = []
+  const asked: string[] = []
+  engine(on, files, 'C:\\Mgr', [], new Map(), [], toasts)
+  const repo = 'C:\\Users\\me\\claude-code-hand-off'
+  const state: Parameters<typeof planGit>[1] = { head: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', branch: 'main', ahead: 0, changes: ['.env.example'], pushed: false }
+  const calls: { argv: string[]; stdin?: string; cwd?: string }[] = []
+  planGit(on, state, calls)
+  on('prompt.fill', () => ({ isFilled: true }))
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+    asked.push(question)
+
+    return { result: { answers: { [question]: 'Not now' } } } as never
+  })
+  const planPath = 'C:\\Mgr\\tasks\\hand-off-repos\\commit-plan.json'
+  const planOf = (planned: string[], pins: Record<string, string | null>) => JSON.stringify({ repo, branch: 'main', head: state.head, files: planned, hashes: pins, message: 'Env', author: 'Pat <pat@example.com>' })
+  const press = async (): Promise<void> => {
+    const pane = await $.ui.mount(PANE)
+    const before = toasts.length + asked.length
+    await pane.press({ key: 'commit-hand-off-repos' })
+    for (let turn = 0; turn < 400 && toasts.length + asked.length === before; turn++) await Promise.resolve()
+    await settled()
+    await pane.unmount()
+  }
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // Names only: asked.
+  files.set(`${repo}\\.env.example`, 'API_KEY=\nexport DB_URL=\n')
+  files.set(planPath, planOf(['.env.example'], pinsOf(['.env.example'])))
+  await press()
+  expect(asked).toHaveLength(1)
+  expect(asked[0]).toContain(' M .env.example')
+
+  // A value: refused, naming line and NAME, not the value; nothing asked.
+  files.set(`${repo}\\.env.example`, 'API_KEY=\nDB_URL=postgres://pat:hunter2@db\n')
+  await press()
+  expect(asked).toHaveLength(1)
+  expect(toasts.at(-1)).toBe('hand-off-repos: not committed: .env.example: line 2 (DB_URL) has a value; a template may hold names only')
+  expect(toasts.at(-1)).not.toContain('hunter2')
+
+  // A folder named in the plan that holds a .env.local: refused by name (the folder's files are checked too).
+  state.changes = ['config/.env.local', 'config/app.json']
+  files.set(planPath, planOf(['config'], pinsOf(['config/.env.local', 'config/app.json'])))
+  await press()
+  expect(toasts.at(-1)).toBe('hand-off-repos: not committed: config/.env.local: a local-only file (.env)')
+  expect(asked).toHaveLength(1)
+
+  // A template deleted: no content to check, asked.
+  state.changes = []
+  state.removed = ['.env.sample']
+  files.set(planPath, planOf(['.env.sample'], { '.env.sample': null }))
+  await press()
+  expect(asked).toHaveLength(2)
+  expect(asked[1]).toContain(' D .env.sample')
+  expect(calls.some(one => one.argv.includes('commit'))).toBe(false)
 })
 
 test('a plan may name any repo on the brief\'s Repo line: the waiting plan lights ✓ though the first repo is clean, and git runs in the named repo; a repo not on the line is refused', async ($, on) => {

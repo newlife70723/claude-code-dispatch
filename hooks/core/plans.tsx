@@ -161,12 +161,59 @@ const isUnder = (listed: string, planned: string): boolean => {
   return spec === '' || spec === '.' || path === spec || path.startsWith(`${spec}/`)
 }
 
-/** Why a planned file may not be committed: not a path inside the repo, or a local-only kind (.env…). */
+/**
+ * The .env templates that may be committed, by name (case ignored, in any
+ * folder): a fixed list, never a pattern, so .env, .env.local,
+ * .env.production and the like stay local-only. Their content is checked:
+ * names only (envTemplateProblemOf).
+ */
+export const ENV_TEMPLATES: readonly string[] = ['.env.example', '.env.sample', '.env.template', '.env.dist']
+
+/** Whether a path is a .env file (.env or .env.<anything>). */
+const isEnvFile = (file: string): boolean => /(^|[\\/])\.env(\.[^\\/]*)?$/i.test(file)
+
+/** Whether a path is one of the .env templates a plan may commit. */
+export const isEnvTemplate = (file: string): boolean => ENV_TEMPLATES.includes((file.split(/[\\/]/).pop() ?? '').toLowerCase())
+
+/** Why a planned file may not be committed: not a path inside the repo, or a local-only kind (.env…; a template of ENV_TEMPLATES is let through here, its content checked later). */
 export function planFileProblemOf(file: string): string | undefined {
   if (isFullPath(file) || /^[A-Za-z]:/.test(file)) return `${file}: a full path (the plan names files relative to the repo)`
   if (file.split(/[\\/]/).some(part => part === '..')) return `${file}: outside the repo`
   if (file.startsWith('-')) return `${file}: not a file name`
-  if (/(^|[\\/])\.env(\.[^\\/]*)?$/i.test(file)) return `${file}: a local-only file (.env)`
+  if (isEnvFile(file) && !isEnvTemplate(file)) return `${file}: a local-only file (.env)`
+
+  return undefined
+}
+
+/** A .env line's NAME (letters, digits, _ . -), with or without "export ", and what follows its "=". */
+const ENV_ASSIGNMENT = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=(.*)$/
+
+/** The value of an assignment's rest: a trailing " # comment" and an empty pair of quotes are no value. */
+function envValueOf(rest: string): string {
+  const bare = rest.trim().startsWith('#') ? '' : rest.replace(/\s+#.*$/, '').trim()
+
+  return bare === '""' || bare === "''" ? '' : bare
+}
+
+/**
+ * Why a .env template may not be committed: a line that carries a value (a
+ * commented-out one too), or a line that is neither blank, a comment nor
+ * NAME=. Names the line and its NAME, never the value. Undefined: names only.
+ */
+export function envTemplateProblemOf(file: string, text: string): string | undefined {
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/)
+  for (const [at, raw] of lines.entries()) {
+    const line = raw.trim()
+    if (line === '') continue
+    if (line.startsWith('#')) {
+      const inner = ENV_ASSIGNMENT.exec(line.replace(/^#+\s*/, ''))
+      if (inner !== null && envValueOf(inner[2] ?? '') !== '') return `${file}: line ${at + 1} (${inner[1]}, in a comment) has a value; a template may hold names only`
+      continue
+    }
+    const assignment = ENV_ASSIGNMENT.exec(line)
+    if (assignment === null) return `${file}: line ${at + 1} is not NAME= (a template may hold names only)`
+    if (envValueOf(assignment[2] ?? '') !== '') return `${file}: line ${at + 1} (${assignment[1]}) has a value; a template may hold names only`
+  }
 
   return undefined
 }
@@ -305,6 +352,22 @@ async function readyCommitOf($: EngineInterface, plan: CommitPlan, notes: string
   if (changedSince === undefined) return { why: `git could not read ${repo}` }
   if (changedSince.unpinned.length > 0) return { why: `not in the plan's "hashes": ${changedSince.unpinned.join(', ')}. Ask the executor for a new plan.` }
   if (changedSince.changed.length > 0) return { why: `changed since the plan: ${changedSince.changed.join(', ')}. Ask the executor for a new plan.` }
+  // Every file the commit takes (a planned folder or pattern too): a .env file only where it is a template, holding names only; a deleted one may go.
+  const envProblems: string[] = []
+  for (const line of status.out.split(/\r?\n/).filter(one => one.trim() !== '')) {
+    const path = statusPathOf(line)
+    if (!isEnvFile(path)) continue
+    if (!isEnvTemplate(path)) {
+      envProblems.push(`${path}: a local-only file (.env)`)
+      continue
+    }
+    if (line[0] === 'D' || line[1] === 'D') continue
+    // The file as pinned: its hash was just checked against the plan's.
+    const text = await readText($, join(repo, ...gitPathOf(path).split('/')))
+    const problem = text === undefined ? `${path}: could not be read` : envTemplateProblemOf(path, text)
+    if (problem !== undefined) envProblems.push(problem)
+  }
+  if (envProblems.length > 0) return { why: envProblems.join('; ') }
 
   return { plan, notes, repo, head, status: status.out, toAdd }
 }

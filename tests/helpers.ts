@@ -210,8 +210,10 @@ export function planGit(on: Parameters<TestBody>[1], state: { head: string; bran
     const [staged, removed] = [state.staged ?? [], state.removed ?? []]
     const asked = args.slice(args.indexOf('--') + 1)
     if (line.startsWith('status --porcelain=v1')) return ok([...state.changes.map(path => ` M ${path}`), ...staged.map(path => `D  ${path}`), ...removed.map(path => ` D ${path}`)].join('\n'))
-    if (args[0] === 'ls-files') return ok([...state.changes, ...removed].filter(path => asked.includes(path)).map(path => `${path}\0`).join(''))
-    if (args[0] === 'ls-tree') return ok([...state.changes, ...staged, ...removed].filter(path => asked.includes(path)).map(path => `${path}\0`).join(''))
+    // A planned path takes the file itself, or the files in a planned folder.
+    const isAsked = (path: string): boolean => asked.some(one => path === one || path.startsWith(`${one}/`))
+    if (args[0] === 'ls-files') return ok([...state.changes, ...removed].filter(isAsked).map(path => `${path}\0`).join(''))
+    if (args[0] === 'ls-tree') return ok([...state.changes, ...staged, ...removed].filter(isAsked).map(path => `${path}\0`).join(''))
     // A file deleted (git rm or on disk) cannot be hashed; one on disk hashes to blobOf(path) unless `blobs` says otherwise.
     if (args[0] === 'hash-object') {
       const path = asked[0] ?? ''
