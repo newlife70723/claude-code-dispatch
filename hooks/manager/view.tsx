@@ -11,7 +11,7 @@ import { edgeColourOf } from '../core/marks'
 import { commitByPlan, pushByPlan } from '../core/plans'
 import { refresh } from '../core/refresh'
 import { errorTextOf } from '../core/refs'
-import { heldCountOf, releaseHeld, sessionStateOf } from '../core/reports'
+import { heldCountOf, isHeldWarnedOf, releaseHeld, sessionStateOf } from '../core/reports'
 import { chooseSnapshot, folderNameOf, openRestoreList, snapshotText } from '../core/snapshots'
 import { cellsOf, fit, fitCells } from '../core/util'
 import { CALM, CHOOSE, CHOOSING, COMMIT_GLYPH, FRAME_CELLS, HANDOFF_KEY, HANDOFF_NO, HANDOFF_YES, NEW_TASK, NEW_TASK_TEXT, NOTE_COMMAND, PREFIX, PUSH_GLYPH, RESTORE_KEY, TRACK, USE_THIS } from '../core/constants'
@@ -274,12 +274,16 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                 )
               }
 
-              /** The report inbox key: gives the held reports to the manager (whole, oldest first); then the card is unlocked. */
+              /**
+               * The report inbox key: gives the held reports to the manager (whole, oldest first); then the card is unlocked.
+               * A held report with a WARNING line: red, with "!" in the slot's leading cell ("!✉ n"), so it does not hide behind ✉.
+               */
+              const isWarned = isHeldWarnedOf(one.id)
               const mailKey = () =>
                 isLocked ? (
-                  <Button key={`mail-${one.id}`} plain label={`Give the manager the ${held} held report(s) of ${one.id}`} onPress={() => void releaseHeld($, one.id).catch(() => undefined)}>
-                    <Text color={AMBER} weight="bold">
-                      {` ${MAIL_GLYPH} ${Math.min(held, 9)} `}
+                  <Button key={`mail-${one.id}`} plain label={`Give the manager the ${held} held report(s) of ${one.id}${isWarned ? ' (a warning among them)' : ''}`} onPress={() => void releaseHeld($, one.id).catch(() => undefined)}>
+                    <Text color={isWarned ? RED : AMBER} weight="bold">
+                      {`${isWarned ? '!' : ' '}${MAIL_GLYPH} ${Math.min(held, 9)} `}
                     </Text>
                   </Button>
                 ) : mailCells > 0 ? (

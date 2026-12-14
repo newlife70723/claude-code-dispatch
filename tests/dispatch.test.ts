@@ -2746,6 +2746,58 @@ test('the count of given reports is kept in the store and in the task folder; th
   expect(both()).toEqual([2, 2])
 })
 
+test('a warning does not hide behind ✉: a held report with WARNING lines makes ✉ red with "!" and puts the warnings in the one line the manager gets; one without stays amber; the rules say how to write one and what the manager does with it', async ($, on) => {
+  const files = sessionFiles()
+  const reportsPath = 'C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl'
+  const row = (answer: string): string => `${JSON.stringify({ at: '2026-12-14T01:00:00Z', session: CA_SESSION, answer })}\n`
+  const { prompts } = sessionEngine(on, 'C:\\Mgr', files, { listed: [{ id: '1a2b3c4d', name: 'dispatch-CA-graphmail', sessionId: CA_SESSION, pid: 9, status: 'idle' }] })
+  const look = async (): Promise<void> => {
+    await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+    await settled()
+  }
+  const mail = async (): Promise<{ text: string; color: unknown }[]> => {
+    const pane = await $.ui.mount(PANE)
+    const found = (await pane.findAll({ type: 'Text', text: /✉ \d $/ })).map(one => ({ text: one.text, color: one.props.color }))
+    await pane.unmount()
+
+    return found
+  }
+  const notices = (): string[] => prompts.filter(one => one.text.includes('— report held (✉)')).map(one => one.text)
+  await look()
+
+  // No warning: amber, the line as before.
+  files.set(reportsPath, row('STATUS: DONE #30\nSummary: built.'))
+  await look()
+  expect(notices()).toEqual(['[dispatch] CA-graphmail #30 DONE — report held (✉)'])
+  expect(await mail()).toEqual([{ text: ' ✉ 1 ', color: '#e0af4f' }])
+
+  // A report with two warnings (the case that started it: IUW-2012 #1366): red "!✉", both warnings in the line.
+  files.set(reportsPath, `${files.get(reportsPath) ?? ''}${row('STATUS: NEEDS_INPUT #31\nWARNING: confirm the live bin is at master before copying the DLLs\n  WARNING: the deploy step was denied\nSummary: built.')}`)
+  await look()
+  expect(notices().at(-1)).toBe('[dispatch] CA-graphmail #31 NEEDS_INPUT — report held (✉) — WARNING: confirm the live bin is at master before copying the DLLs | the deploy step was denied')
+  expect(await mail()).toEqual([{ text: '!✉ 2 ', color: '#e5534b' }])
+
+  // ✉ pressed: the reports are given, nothing held, no red.
+  {
+    const pane = await $.ui.mount(PANE)
+    await pane.press({ key: 'mail-CA-graphmail' })
+    await settled()
+    await pane.unmount()
+  }
+  expect(await mail()).toEqual([])
+
+  // A very long warning is cut in the line.
+  files.set(reportsPath, `${files.get(reportsPath) ?? ''}${row(`STATUS: DONE #32\nWARNING: ${'x'.repeat(400)}`)}`)
+  await look()
+  expect(notices().at(-1)?.endsWith(`WARNING: ${'x'.repeat(299)}…`)).toBe(true)
+
+  // The rules: the executor writes WARNING lines under STATUS by its own judgement; the manager tells the person at once.
+  const executor = files.get('C:\\Mgr\\.dispatch\\executor.md') ?? ''
+  expect(executor).toContain('WARNING: <one line>: right under the STATUS line, one line per warning, only where you judge one is needed')
+  const manager = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
+  expect(manager).toContain('A line that ends "— WARNING: <text>" (the card\'s ✉ is then red, "!✉"): tell the person that warning at once, word for word, before anything else')
+})
+
 test('held reports lock the card: only ✉ works (its slot kept blank on every row, so the row never shifts; ✓ ↑ 🤝 and the open card\'s keys dim, send_executor and start_executor refuse); the newest 3 are held; a HANDED_OFF report comes whole while nothing is held, held behind others; the secretary is never held', async ($, on) => {
   const files = sessionFiles()
   const reportsPath = 'C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl'

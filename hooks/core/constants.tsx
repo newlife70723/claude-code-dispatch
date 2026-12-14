@@ -97,6 +97,8 @@ export const here = {
   unsent: {} as Record<string, number>,
   /** Per task (id in lower case): the reports.jsonl line numbers held for the card's ✉ key, as the last pass read them. */
   held: {} as Record<string, number[]>,
+  /** The tasks whose held reports hold a WARNING line (their ✉ is red, with a "!"), by id in lower case, as the last pass read them. */
+  heldWarned: {} as Record<string, boolean>,
   /** The tasks whose ✉ was pressed: the next pass gives their held reports to the manager. */
   releasing: new Set<string>(),
   /** A pass was asked for while one ran: one more runs after it. */

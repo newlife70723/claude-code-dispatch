@@ -197,11 +197,28 @@ export const heldCountOf = (id: string): number => here.held[id.toLowerCase()]?.
 /** Why a task's executor may not be messaged, or its card keys pressed: reports are held for it. */
 export const heldRefusalOf = (id: string): string | undefined => (heldCountOf(id) > 0 ? `reports held for ${id}: press ${MAIL_GLYPH} first` : undefined)
 
-/** The one line the manager gets for a held report. */
+/** How long the warning part of a held line may be. */
+const WARNING_CHARS = 300
+
+/**
+ * A report's warnings: its "WARNING: <one line>" lines (the executor writes
+ * them under STATUS, by its own judgement: what the person might act on
+ * wrongly, or miss, seeing only the status).
+ */
+export function warningsOf(answer: string): string[] {
+  return [...answer.matchAll(/^\s*WARNING:\s*(.+?)\s*$/gm)].map(one => one[1] ?? '').filter(one => one !== '')
+}
+
+/** Whether a task's held reports hold a warning (its ✉ is red with a "!"). */
+export const isHeldWarnedOf = (id: string): boolean => here.heldWarned[id.toLowerCase()] === true
+
+/** The one line the manager gets for a held report; with its warnings after it, so the manager can tell the person before ✉ is pressed. */
 export const heldNoticeOf = (id: string, answer: string, number: number | undefined): string => {
   const status = /^\s*STATUS:\s*([A-Z_]+)/m.exec(answer)?.[1] ?? 'no STATUS line'
+  const warnings = warningsOf(answer).join(' | ')
+  const warning = warnings === '' ? '' : ` — WARNING: ${warnings.length > WARNING_CHARS ? `${warnings.slice(0, WARNING_CHARS - 1)}…` : warnings}`
 
-  return `[dispatch] ${id}${number === undefined ? '' : ` #${number}`} ${status} — report held (${MAIL_GLYPH})`
+  return `[dispatch] ${id}${number === undefined ? '' : ` #${number}`} ${status} — report held (${MAIL_GLYPH})${warning}`
 }
 
 /** The task card's ✉ pressed: its held reports go to the manager, oldest first, in the pass this starts. */
@@ -242,6 +259,7 @@ export async function deliverReports($: EngineInterface): Promise<void> {
     const heldStored = typeof heldValue === 'object' && heldValue !== null ? { ...(heldValue as Record<string, number[]>) } : {}
     const unsent: Record<string, number> = {}
     const heldNow: Record<string, number[]> = {}
+    const warnedNow: Record<string, boolean> = {}
     // The engine's clock (Date.now where it cannot answer), for the wait after a failed hand-over.
     const told = await $.clock.now().catch(() => undefined)
     const now = typeof told === 'number' && Number.isFinite(told) ? told : Date.now()
@@ -319,11 +337,13 @@ export async function deliverReports($: EngineInterface): Promise<void> {
         isAllGiven = false
       }
       if (held.length > 0) heldNow[key] = held
+      if (held.some(line => warningsOf(reports[line]?.answer ?? '').length > 0)) warnedNow[key] = true
     }
     if (isAllGiven) here.deliveryProblem = undefined
-    if (JSON.stringify(unsent) !== JSON.stringify(here.unsent) || JSON.stringify(heldNow) !== JSON.stringify(here.held)) {
+    if (JSON.stringify(unsent) !== JSON.stringify(here.unsent) || JSON.stringify(heldNow) !== JSON.stringify(here.held) || JSON.stringify(warnedNow) !== JSON.stringify(here.heldWarned)) {
       here.unsent = unsent
       here.held = heldNow
+      here.heldWarned = warnedNow
       $.ui.invalidate('ui.render')
     }
   } finally {
