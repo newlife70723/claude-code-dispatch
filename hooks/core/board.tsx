@@ -48,6 +48,7 @@ const BRIEF_MD = [
   '- Branch: <name>',
   "- Executor: <the executor's agent id, filled in by the manager>",
   '- Allowed: <e.g. commit locally: yes / push: no>',
+  '- Checks: <the commands ✓ runs in the repo before it commits, e.g. npx -p typescript tsc --noEmit -p tsconfig.json; several: " ; "; a numbered repo: "2: dotnet build"; none: none>',
   '',
   '## Goal',
   '<what must be true when the task is done>',

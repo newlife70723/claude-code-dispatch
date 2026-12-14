@@ -175,11 +175,28 @@ export const gitKeys = (buttons: readonly { key?: string | null }[]): string[] =
 /** The blob sha the test git gives a file on disk: its path's char codes as 40 hex digits (case ignored, as on Windows). */
 export const blobOf = (path: string): string => [...path.toLowerCase()].map(char => char.charCodeAt(0).toString(16)).join('').padEnd(40, '0').slice(0, 40)
 
+
+/** How a test answers the checks ✓ runs through the shell: by command line (and repo), an exit code and output; `edit` runs first (a check that changes a file); none: exit 0. */
+export type CheckStandIn = { answer?: (command: string, cwd: string, timeoutMs: number | undefined) => { code: number; out?: string; err?: string } | 'timeout'; edit?: (command: string, cwd: string) => void }
+
+/** A check run: kept in `calls` as [shell, command] with its cwd; answered by the stand-in. */
+export function checkRunOf(standIn: CheckStandIn | undefined, argv: readonly string[], cwd: string, calls: { argv: string[]; cwd?: string }[], timeoutMs?: number): { value: { exitCode: number; stdout: string; stderr: string; isStdoutTruncated: boolean; isStderrTruncated: boolean } } {
+  const command = argv[argv.length - 1] ?? ''
+  calls.push({ argv: [...argv], cwd })
+  standIn?.edit?.(command, cwd)
+  const answer = standIn?.answer?.(command, cwd, timeoutMs) ?? { code: 0, out: 'ok' }
+  if (answer === 'timeout') throw new Error('the command is still running at its timeout')
+
+  return { value: { exitCode: answer.code, stdout: answer.out ?? '', stderr: answer.err ?? '', isStdoutTruncated: false, isStderrTruncated: false } }
+}
+
 /** A plan's "hashes": each path on disk as the test git hashes it, each deleted one null. */
 export const pinsOf = (paths: string[], deleted: string[] = []): Record<string, string | null> => Object.fromEntries([...paths.map(path => [path, blobOf(path)] as const), ...deleted.map(path => [path, null] as const)])
 
-export function planGit(on: Parameters<TestBody>[1], state: { head: string; branch: string; ahead: number; changes: string[]; pushed: boolean; staged?: string[]; removed?: string[]; blobs?: Record<string, string>; upstream?: string | null; failPush?: boolean }, calls: { argv: string[]; stdin?: string; cwd?: string }[], clean?: string): void {
+export function planGit(on: Parameters<TestBody>[1], state: { head: string; branch: string; ahead: number; changes: string[]; pushed: boolean; staged?: string[]; removed?: string[]; blobs?: Record<string, string>; upstream?: string | null; failPush?: boolean; check?: CheckStandIn }, calls: { argv: string[]; stdin?: string; cwd?: string }[], clean?: string): void {
   on('process.run', (_, e) => {
+    // A check run by ✓ through the shell: answered by the test's stand-in.
+    if (e.argv[0] !== 'git') return checkRunOf(state.check, e.argv, e.init?.cwd ?? '', calls, e.init?.timeoutMs)
     calls.push({ argv: [...e.argv], ...(e.init?.stdin === undefined ? {} : { stdin: e.init.stdin }), ...(e.init?.cwd === undefined ? {} : { cwd: e.init.cwd }) })
     // A repo with nothing to commit or push (the first of a brief's line, in the second-repo test).
     if (clean !== undefined && e.init?.cwd === clean) return { value: { exitCode: 0, stdout: '# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -427,11 +444,12 @@ export function twoRepoGit(
   on: Parameters<TestBody>[1],
   repos: Record<string, TwoRepo>,
   calls: { argv: string[]; cwd?: string }[],
-  fail: { step?: 'commit' | 'push' | 'dry-run'; repo?: string; moveHeadOf?: string } = {},
+  fail: { step?: 'commit' | 'push' | 'dry-run'; repo?: string; moveHeadOf?: string; check?: CheckStandIn } = {},
 ): void {
   let made = 0
   on('process.run', (_, e) => {
     const cwd = e.init?.cwd ?? ''
+    if (e.argv[0] !== 'git') return checkRunOf(fail.check, e.argv, cwd, calls, e.init?.timeoutMs)
     calls.push({ argv: [...e.argv], cwd })
     const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     const no = (stderr: string) => ({ value: { exitCode: 1, stdout: '', stderr, isStdoutTruncated: false, isStderrTruncated: false } })

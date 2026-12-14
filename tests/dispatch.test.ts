@@ -3,7 +3,8 @@
 import { expect } from 'claude-code/testing'
 import type { TaskMarks } from '../types'
 import { here } from '../hooks/core/constants'
-import type { Files, Repo, TwoRepo } from './helpers'
+import type { CheckStandIn, Files, Repo, TwoRepo } from './helpers'
+import { executorPrompt } from '../hooks/core/rules'
 import { test, RUN, PANE, TASKS, PROGRESS, lastOpen, edgeColourOf, engine, CONFIG, briefFiles, git, settled, gitKeys, blobOf, pinsOf, planGit, handoffFiles, refEngine, CA_SESSION, sessionEngine, sessionFiles, noticesOf, stateWrites, twoRepoGit } from './helpers'
 
 test('setup <folder> keeps the folder, lays out the task files, and keeps a file already there', async ($, on) => {
@@ -579,6 +580,178 @@ test('✓ and ↑ with the executor\'s plan: the plan is shown in a question; on
     expect((await shown.findAll({ type: 'Text', text: /✓ pushed$/ })).length).toBe(1)
     await shown.unmount()
   }
+})
+
+test('checks inside ✓: the brief\'s "- Checks:" commands and the plan\'s own run in the repo through the shell before the question (shown in it, all output in a log); one failing, or a command not found, or a check that changes a planned file: nothing asked, nothing committed, the reason and the first lines in the prompt; none set: the question says so', async ($, on) => {
+  const files = briefFiles()
+  const briefPath = 'C:\\Mgr\\tasks\\hand-off-repos\\brief.md'
+  files.set(briefPath, '# hand-off-repos\n\n- Repo / worktree: C:\\Users\\me\\claude-code-hand-off (the hand-off mod)\n- Branch: main\n- Checks: npx -p typescript tsc --noEmit -p tsconfig.json ; 2: dotnet build (timeout 600)\n')
+  const toasts: string[] = []
+  const fills: string[] = []
+  const asked: string[] = []
+  engine(on, files, 'C:\\Mgr', [], new Map(), [], toasts)
+  const timeouts: Record<string, number | undefined> = {}
+  const results: Record<string, { code: number; out?: string; err?: string }> = {}
+  const state: Parameters<typeof planGit>[1] = {
+    head: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555',
+    branch: 'main',
+    ahead: 0,
+    changes: ['hooks/register.tsx', 'README.md'],
+    pushed: false,
+    check: {
+      answer: (command, _cwd, timeoutMs) => {
+        timeouts[command] = timeoutMs
+
+        return results[command] ?? { code: 0, out: 'ok' }
+      },
+    },
+  }
+  const calls: { argv: string[]; stdin?: string; cwd?: string }[] = []
+  planGit(on, state, calls)
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+
+    return { isFilled: true }
+  })
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+    asked.push(question)
+
+    return { result: { answers: { [question]: 'Not now' } } } as never
+  })
+  const plan = {
+    repo: 'C:\\Users\\me\\claude-code-hand-off',
+    branch: 'main',
+    head: state.head,
+    files: ['hooks/register.tsx', 'README.md'],
+    hashes: pinsOf(['hooks/register.tsx', 'README.md']),
+    message: 'Checks',
+    author: { name: 'newlife70723', email: 'newlife70723@users.noreply.github.com' },
+    checks: ['npm test', 'npx -p typescript tsc --noEmit -p tsconfig.json'],
+    checksTimeoutS: 120,
+  }
+  const planPath = 'C:\\Mgr\\tasks\\hand-off-repos\\commit-plan.json'
+  const press = async (): Promise<void> => {
+    const pane = await $.ui.mount(PANE)
+    const before = toasts.length + asked.length
+    await pane.press({ key: 'commit-hand-off-repos' })
+    for (let turn = 0; turn < 400 && toasts.length + asked.length === before; turn++) await Promise.resolve()
+    await settled()
+    await pane.unmount()
+  }
+  const checkRuns = () => calls.filter(one => one.argv[0] !== 'git').map(one => `${one.cwd} | ${one.argv.join(' ')}`)
+  const gitRuns = (): string[] => calls.filter(one => one.argv[0] === 'git').map(one => one.argv.filter((part, at, all) => part !== '-c' && all[at - 1] !== '-c')[1] ?? '')
+  const logs = () => [...files.keys()].filter(path => /^C:\\Mgr\\tasks\\hand-off-repos\\checks\\\d{4}-\d{2}-\d{2}-\d{4}\.log$/.test(path))
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // All pass: the brief's repo-1 check, then the plan's own (the one it repeats runs once), through sh in the repo; repo 2's is not this repo's.
+  files.set(planPath, JSON.stringify(plan))
+  await press()
+  expect(checkRuns()).toEqual(['C:\\Users\\me\\claude-code-hand-off | sh -c npx -p typescript tsc --noEmit -p tsconfig.json', 'C:\\Users\\me\\claude-code-hand-off | sh -c npm test'])
+  // The plan's checksTimeoutS for each that names none of its own.
+  expect(timeouts['npm test']).toBe(120_000)
+  expect(asked).toHaveLength(1)
+  expect(asked[0]).toContain('Checks: passed: npx -p typescript tsc --noEmit -p tsconfig.json (0 s); npm test (0 s); output in C:\\Mgr\\tasks\\hand-off-repos\\checks\\')
+  expect(logs()).toHaveLength(1)
+  expect(files.get(logs()[0] ?? '')).toContain('## npm test\nrepo: C:\\Users\\me\\claude-code-hand-off\nresult: passed')
+  expect(toasts).toContain('dispatch: running 2 check(s) for hand-off-repos…')
+
+  // One fails: nothing asked, nothing committed; the reason and the first lines in the prompt, all of it in the log.
+  calls.length = 0
+  results['npm test'] = { code: 1, out: 'FAIL tests/a.test.ts\n  expected 1, got 2\n' }
+  await press()
+  expect(asked).toHaveLength(1)
+  expect(gitRuns()).not.toContain('commit')
+  expect(gitRuns()).not.toContain('add')
+  expect(toasts.at(-1)).toMatch(/^hand-off-repos: not committed: check failed: npm test \(exit 1\); output in C:\\Mgr\\tasks\\hand-off-repos\\checks\\.+\.log$/)
+  expect(fills.at(-1)).toMatch(/^\[hand-off-repos\] not committed: check failed: npm test \(exit 1\); output in .+ \(by ✓\)\nFAIL tests\/a\.test\.ts\n {2}expected 1, got 2$/)
+  // The first failing check stops the rest.
+  expect(checkRuns()).toEqual(['C:\\Users\\me\\claude-code-hand-off | sh -c npx -p typescript tsc --noEmit -p tsconfig.json', 'C:\\Users\\me\\claude-code-hand-off | sh -c npm test'])
+
+  // A command not found: said, with how to fix it.
+  results['npm test'] = { code: 127, err: 'sh: npm: command not found' }
+  await press()
+  expect(toasts.at(-1)).toContain('check failed: npm test (exit 127) (the command was not found: is it installed, and on PATH for Claude?)')
+  delete results['npm test']
+
+  // A check that changes a planned file (a formatter): refused, naming it.
+  state.check = { ...state.check, edit: command => (command === 'npm test' ? (state.blobs = { 'README.md': 'f'.repeat(40) }) && undefined : undefined) }
+  await press()
+  expect(toasts.at(-1)).toContain('not committed: a check changed README.md in C:\\Users\\me\\claude-code-hand-off')
+  expect(asked).toHaveLength(1)
+  delete state.blobs
+  state.check = { answer: state.check.answer }
+
+  // On Windows (ComSpec set) through cmd: covered by shellOf; here none set. No checks anywhere: the question says so.
+  files.set(briefPath, '# hand-off-repos\n\n- Repo / worktree: C:\\Users\\me\\claude-code-hand-off\n- Branch: main\n')
+  files.set(planPath, JSON.stringify({ ...plan, checks: undefined, checksTimeoutS: undefined }))
+  calls.length = 0
+  await press()
+  expect(checkRuns()).toEqual([])
+  expect(asked.at(-1)).toContain('Checks: none set (the brief has no "- Checks:" line and the plan no "checks")')
+
+  // A bad "checks" or timeout: the plan is refused, naming the key.
+  files.set(planPath, JSON.stringify({ ...plan, checks: 'npm test', checksTimeoutS: 900 }))
+  await press()
+  expect(toasts.at(-1)).toContain('"checks" is not a list of command lines')
+  expect(toasts.at(-1)).toContain('"checksTimeoutS" is not a whole number of seconds from 1 to 600')
+
+  // The rules: the manager asks for the checks and writes the line; the executor may add its own to the plan; the template has the line.
+  expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('write them on the brief\'s "- Checks:" line')
+  expect(executorPrompt('C:\\Mgr')).toContain('optionally "checks": ["<command>", ...] with the checks you ran that the brief\'s "- Checks:" line lacks')
+})
+
+test('checks inside ✓ for a plan of several repos: each repo\'s own checks (by its number on the brief\'s Repo line), in repo order, before the one question; one failing in any repo: nothing asked, nothing committed anywhere; on Windows they run through cmd', async ($, on) => {
+  const [front, back] = ['E:\\wt\\IUW-2012-client-ip', 'E:\\wt\\IUW-2012-backend']
+  const files = briefFiles()
+  files.set('C:\\Mgr\\tasks\\hand-off-repos\\brief.md', `# hand-off-repos\n\n- Repo / worktree:\n  1. ${front}\n  2. ${back}\n- Branch: main\n- Checks: 1: npx tsc --noEmit ; 2: dotnet build\n`)
+  const toasts: string[] = []
+  const asked: string[] = []
+  engine(on, files, 'C:\\Mgr', [], new Map(), [], toasts, [], [], { ComSpec: 'C:\\Windows\\system32\\cmd.exe' })
+  const repos: Record<string, TwoRepo> = {
+    [front]: { head: 'aaaa'.repeat(10), branch: 'main', changes: ['src/ip.ts'], ahead: 0 },
+    [back]: { head: 'bbbb'.repeat(10), branch: 'main', changes: ['api/ip.cs'], ahead: 0 },
+  }
+  const calls: { argv: string[]; cwd?: string }[] = []
+  const failure: { check?: CheckStandIn } = { check: { answer: command => (command === 'dotnet build' ? { code: 1, out: 'error CS1002: ; expected' } : { code: 0 }) } }
+  twoRepoGit(on, repos, calls, failure)
+  on('prompt.fill', () => ({ isFilled: true }))
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+    asked.push(question)
+
+    return { result: { answers: { [question]: 'Commit' } } } as never
+  })
+  files.set('C:\\Mgr\\tasks\\hand-off-repos\\commit-plan.json', JSON.stringify([front, back].map((repo, at) => ({ repo, branch: 'main', head: repos[repo]?.head, files: [at === 0 ? 'src/ip.ts' : 'api/ip.cs'], hashes: pinsOf([at === 0 ? 'src/ip.ts' : 'api/ip.cs']), message: 'IP', author: 'Pat <pat@example.com>' }))))
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const press = async (): Promise<void> => {
+    await $.command.run({ command: 'dispatch', args: '', ...RUN })
+    await settled()
+    const pane = await $.ui.mount(PANE)
+    const before = toasts.length
+    await pane.press({ key: 'commit-hand-off-repos' })
+    for (let turn = 0; turn < 400 && toasts.length === before; turn++) await Promise.resolve()
+    await settled()
+    await pane.unmount()
+  }
+  await press()
+  expect(calls.filter(one => one.argv[0] !== 'git').map(one => `${one.cwd} | ${one.argv.join(' ')}`)).toEqual([`${front} | C:\\Windows\\system32\\cmd.exe /d /s /c npx tsc --noEmit`, `${back} | C:\\Windows\\system32\\cmd.exe /d /s /c dotnet build`])
+  expect(asked).toEqual([])
+  expect(calls.some(one => one.argv.includes('commit'))).toBe(false)
+  expect(toasts.at(-1)).toContain(`hand-off-repos: not committed: check failed in ${back}: dotnet build (exit 1); output in`)
+
+  // Fixed: both pass, one question names them, both committed.
+  failure.check = undefined
+  await press()
+  expect(asked).toHaveLength(1)
+  expect(asked[0]).toContain('Checks: passed: npx tsc --noEmit (0 s); dotnet build (0 s); output in')
+  expect(toasts.at(-1)).toMatch(/^hand-off-repos: committed /)
 })
 
 test('a plan may name any repo on the brief\'s Repo line: the waiting plan lights ✓ though the first repo is clean, and git runs in the named repo; a repo not on the line is refused', async ($, on) => {

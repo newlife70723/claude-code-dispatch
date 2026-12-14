@@ -79,7 +79,7 @@ export type Snapshot = {
 }
 
 /** hashes: each changed file's content as planned (git hash-object), null for a file deleted. */
-export type CommitPlan = { repo: string; branch: string; head: string; files: string[]; hashes: Record<string, string | null>; message: string; author: { name: string; email: string } }
+export type CommitPlan = { repo: string; branch: string; head: string; files: string[]; hashes: Record<string, string | null>; message: string; author: { name: string; email: string }; checks?: string[]; checksTimeoutS?: number }
 
 export type PushPlan = { repo: string; branch: string; remote: string }
 

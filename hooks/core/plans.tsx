@@ -5,6 +5,8 @@ import { COMMIT_PLAN_FILE, PUSH_PLAN_FILE, here } from './constants'
 import { taskFolderOf } from './sessions'
 import { gitLine, isFullPath } from './snapshots'
 import { join, keyOf } from './util'
+import type { CheckRun } from './checks'
+import { CHECK_TIMEOUT_MAX_S, checkLogOf, checkLogPathOf, checksFor, failureOf, headOf, runCheck } from './checks'
 
 const textOf = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined)
 
@@ -41,7 +43,7 @@ export function personOf(value: unknown): { name: string; email: string } | unde
   return name === undefined || email === undefined || !email.includes('@') ? undefined : { name, email }
 }
 
-const COMMIT_PLAN_KEYS = new Set(['repo', 'branch', 'head', 'files', 'hashes', 'message', 'author', 'committer'])
+const COMMIT_PLAN_KEYS = new Set(['repo', 'branch', 'head', 'files', 'hashes', 'message', 'author', 'committer', 'checks', 'checksTimeoutS'])
 
 /** How a plan pins its files, said where "hashes" is missing or wrong. */
 const HASHES_HOW = '{"<path>": "<its git hash-object sha>" or null for a deleted file}, one entry for each changed file'
@@ -100,10 +102,25 @@ export function readCommitPlan(text: string | undefined): PlanRead<CommitPlan> {
     if (committer === undefined) problems.push('"committer" is neither {"name": "...", "email": "..."} nor "Name <email>"')
     else if (author !== undefined && (committer.name !== author.name || committer.email.toLowerCase() !== author.email.toLowerCase())) problems.push('"committer" differs from "author" (the mod commits with the author as committer too)')
   }
+  // The plan's own checks (added to the brief's "- Checks:"), and how long each may run.
+  const checks = Array.isArray(plan.checks) ? plan.checks.map(textOf) : undefined
+  if (plan.checks !== undefined && (checks === undefined || checks.some(one => one === undefined))) problems.push('"checks" is not a list of command lines')
+  const timeoutS = plan.checksTimeoutS
+  if (timeoutS !== undefined && (typeof timeoutS !== 'number' || !Number.isInteger(timeoutS) || timeoutS < 1 || timeoutS > CHECK_TIMEOUT_MAX_S)) problems.push(`"checksTimeoutS" is not a whole number of seconds from 1 to ${CHECK_TIMEOUT_MAX_S}`)
   if (problems.length > 0 || author === undefined || head === undefined || files === undefined || hashes === undefined) return { problems }
 
   return {
-    plan: { repo: textOf(plan.repo) as string, branch: textOf(plan.branch) as string, head: head.toLowerCase(), files: files as string[], hashes, message: textOf(plan.message) as string, author },
+    plan: {
+      repo: textOf(plan.repo) as string,
+      branch: textOf(plan.branch) as string,
+      head: head.toLowerCase(),
+      files: files as string[],
+      hashes,
+      message: textOf(plan.message) as string,
+      author,
+      ...(checks === undefined || checks.length === 0 ? {} : { checks: checks as string[] }),
+      ...(typeof timeoutS === 'number' ? { checksTimeoutS: timeoutS } : {}),
+    },
     notes: unusedKeysNote(plan, COMMIT_PLAN_KEYS, 'the mod commits only; a push needs its own plan and ↑'),
   }
 }
@@ -292,6 +309,56 @@ async function readyCommitOf($: EngineInterface, plan: CommitPlan, notes: string
   return { plan, notes, repo, head, status: status.out, toAdd }
 }
 
+/**
+ * Runs the checks of every repo of a press, in repo order, before the
+ * question (see core/checks.tsx); all output goes to one log in the task
+ * folder. Then the planned files are hashed again: a check that changed one
+ * (a formatter) refuses the commit. Answers the question's line, or why not.
+ */
+async function runChecks($: EngineInterface, id: string, readies: readonly CommitReady[], repos: readonly string[]): Promise<{ line: string } | { why: string; fill: string }> {
+  const brief = await readText($, join(taskFolderOf(id), 'brief.md'))
+  const planned = readies.map(one => ({ one, checks: checksFor(one.repo, repos, brief, one.plan.checks, one.plan.checksTimeoutS) }))
+  const count = planned.reduce((sum, each) => sum + each.checks.length, 0)
+  if (count === 0) return { line: 'Checks: none set (the brief has no "- Checks:" line and the plan no "checks")' }
+  $.ui.toast(`dispatch: running ${count} check(s) for ${id}…`)
+  const at = new Date()
+  const logPath = checkLogPathOf(taskFolderOf(id), at)
+  const runs: CheckRun[] = []
+  let failed: CheckRun | undefined
+  for (const { one, checks } of planned) {
+    for (const check of checks) {
+      const run = await runCheck($, one.repo, check)
+      runs.push(run)
+      if (failureOf(run) !== undefined) {
+        failed = run
+        break
+      }
+    }
+    if (failed !== undefined) break
+  }
+  const isLogged = await $.fs.write(logPath, `${checkLogOf(runs, at)}\n`).then(() => true, () => false)
+  const where = isLogged ? `output in ${logPath}` : 'the log could not be written'
+  if (failed !== undefined) {
+    const why = `check failed${readies.length > 1 ? ` in ${failed.repo}` : ''}: ${failureOf(failed)}; ${where}`
+    const head = headOf(failed)
+
+    return { why, fill: `[${id}] not committed: ${why} (by ✓)${head === '' ? '' : `\n${head}`}` }
+  }
+  for (const one of readies) {
+    const status = await git($, one.repo, ['status', '--porcelain=v1', '--untracked-files=all', '--', ...one.plan.files])
+    const after = status === undefined ? undefined : await filesChangedSince($, one.repo, one.plan.hashes, status.out)
+    if (after === undefined) return { why: `git could not read ${one.repo} after the checks`, fill: `[${id}] not committed: git could not read ${one.repo} after the checks (by ✓)` }
+    const touched = [...after.changed, ...after.unpinned]
+    if (touched.length > 0) {
+      const why = `a check changed ${touched.join(', ')} in ${one.repo}; ${where}. Ask the executor for a new plan.`
+
+      return { why, fill: `[${id}] not committed: ${why} (by ✓)` }
+    }
+  }
+
+  return { line: `Checks: passed: ${runs.map(run => `${run.check.command} (${run.seconds} s)`).join('; ')}; ${where}` }
+}
+
 /** The question's part for one commit. */
 function commitPartOf(one: CommitReady): string[] {
   return [
@@ -363,6 +430,13 @@ export async function commitByPlan($: EngineInterface, id: string, repos: readon
     }
     readies.push(ready)
   }
+  // The checks (the brief's and the plan's), every repo's, before anything is asked; one failing: nothing asked, nothing committed.
+  const checked = await runChecks($, id, readies, repos)
+  if ('why' in checked) {
+    await $.prompt.fill({ text: checked.fill }).catch(() => undefined)
+
+    return `${id}: not committed: ${checked.why}`
+  }
   const notes = [...new Set(readies.flatMap(one => one.notes))]
   const first = readies[0] as CommitReady
   const question = read.isList
@@ -370,11 +444,12 @@ export async function commitByPlan($: EngineInterface, id: string, repos: readon
         `Commit in ${readies.length} repos, as one unit (all or none)?`,
         ...readies.flatMap((one, at) => ['', `Repo ${at + 1}: ${one.repo} (${one.plan.branch})`, ...commitPartOf(one)]),
         '',
+        checked.line,
         ...notes,
         'Committed in this order; where one fails, the commits already made by this press are undone (git reset --soft, files kept).',
         'Nothing is pushed.',
       ].join('\n')
-    : [`Commit in ${first.repo} (${first.plan.branch})?`, '', ...commitPartOf(first), ...notes, 'Nothing is pushed.'].join('\n')
+    : [`Commit in ${first.repo} (${first.plan.branch})?`, '', ...commitPartOf(first), checked.line, ...notes, 'Nothing is pushed.'].join('\n')
   if (!(await personSaysYes($, question, 'Commit', 'Commit'))) return `${id}: not committed (your answer)`
   const made: { one: CommitReady; sha: string }[] = []
   for (const one of readies) {
