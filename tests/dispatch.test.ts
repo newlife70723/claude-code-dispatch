@@ -2798,6 +2798,63 @@ test('a warning does not hide behind ✉: a held report with WARNING lines makes
   expect(manager).toContain('A line that ends "— WARNING: <text>" (the card\'s ✉ is then red, "!✉"): tell the person that warning at once, word for word, before anything else')
 })
 
+test('reports: a short head names its full detail in a file (Details: <path>); the mod says where that file is missing, in the held line and in the report given; the rules ask for the head and the file, and tell the manager to relay the head only and answer from the file', async ($, on) => {
+  const files = sessionFiles()
+  const reportsPath = 'C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl'
+  const row = (answer: string): string => `${JSON.stringify({ at: '2026-12-14T02:00:00Z', session: CA_SESSION, answer })}\n`
+  const { prompts } = sessionEngine(on, 'C:\\Mgr', files, { listed: [{ id: '1a2b3c4d', name: 'dispatch-CA-graphmail', sessionId: CA_SESSION, pid: 9, status: 'idle' }] })
+  const look = async (): Promise<void> => {
+    await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+    await settled()
+  }
+  const notices = (): string[] => prompts.filter(one => one.text.includes('— report held (✉)')).map(one => one.text)
+  await look()
+
+  // The file is there (full path): the line as before.
+  files.set('C:\\Mgr\\tasks\\CA-graphmail\\reports\\2026-12-14-0900-r40.md', '# Report #40\n\nAll of it.')
+  files.set(reportsPath, row('STATUS: DONE #40\nDo: nothing\nResult: built.\nDetails: C:\\Mgr\\tasks\\CA-graphmail\\reports\\2026-12-14-0900-r40.md'))
+  await look()
+  expect(notices()).toEqual(['[dispatch] CA-graphmail #40 DONE — report held (✉)'])
+
+  // Named but not there (here a relative path, the task folder's): said in the line.
+  files.set(reportsPath, `${files.get(reportsPath) ?? ''}${row('STATUS: NEEDS_INPUT #41\nDo: answer 1\nResult: half.\nQuestions:\n1. Yes?\nDetails: `reports\\2026-12-14-0910-r41.md`')}`)
+  await look()
+  expect(notices().at(-1)).toBe('[dispatch] CA-graphmail #41 NEEDS_INPUT — report held (✉) — details file missing: reports\\2026-12-14-0910-r41.md')
+  // No Details line (a report under older rules): nothing said.
+  files.set(reportsPath, `${files.get(reportsPath) ?? ''}${row('STATUS: DONE #42\nSummary: old style.')}`)
+  await look()
+  expect(notices().at(-1)).toBe('[dispatch] CA-graphmail #42 DONE — report held (✉)')
+  // A relative path is the task folder's: there, nothing said.
+  files.set('C:\\Mgr\\tasks\\CA-graphmail\\reports\\2026-12-14-0920-r43.md', 'All.')
+  files.set(reportsPath, `${files.get(reportsPath) ?? ''}${row('STATUS: DONE #43\nDo: nothing\nResult: ok.\nDetails: reports\\2026-12-14-0920-r43.md')}`)
+  await look()
+  expect(notices().at(-1)).toBe('[dispatch] CA-graphmail #43 DONE — report held (✉)')
+
+  // ✉ pressed: #41's file is still missing, so the report given says it too.
+  {
+    const pane = await $.ui.mount(PANE)
+    await pane.press({ key: 'mail-CA-graphmail' })
+    await settled()
+    await pane.unmount()
+  }
+  const given = prompts.filter(one => one.text.startsWith('[dispatch] Report from CA-graphmail')).map(one => one.text.split('\n')[0])
+  expect(given).toEqual([
+    '[dispatch] Report from CA-graphmail (its executor session) (details file missing: reports\\2026-12-14-0910-r41.md):',
+    '[dispatch] Report from CA-graphmail (its executor session):',
+    '[dispatch] Report from CA-graphmail (its executor session):',
+  ])
+
+  // The rules: the executor writes the file first, then the head in a fixed order; the manager relays the head only.
+  const executor = files.get('C:\\Mgr\\.dispatch\\executor.md') ?? ''
+  expect(executor).toContain('First write the full detail to a file in your task folder: reports\\<yyyy-MM-dd>-<HHmm>-r<n>.md')
+  const order = ['STATUS: DONE | NEEDS_INPUT | BLOCKED', 'WARNING: <one line>', 'Do: what the person must decide or do now', 'Result: 1-3 lines', 'Questions: only for NEEDS_INPUT or BLOCKED', 'Details: <the full path of that file>'].map(part => executor.indexOf(part))
+  expect(order.every(at => at >= 0)).toBe(true)
+  expect([...order].sort((a, b) => a - b)).toEqual(order)
+  expect(executor).not.toContain('Summary: 2-5 lines')
+  const manager = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
+  expect(manager).toContain('Relay the head only, never more. When the person asks for more, read that file and answer from it; never rebuild the detail from memory or from the head.')
+})
+
 test('held reports lock the card: only ✉ works (its slot kept blank on every row, so the row never shifts; ✓ ↑ 🤝 and the open card\'s keys dim, send_executor and start_executor refuse); the newest 3 are held; a HANDED_OFF report comes whole while nothing is held, held behind others; the secretary is never held', async ($, on) => {
   const files = sessionFiles()
   const reportsPath = 'C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl'

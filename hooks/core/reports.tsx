@@ -8,7 +8,7 @@ import { openTrustWindow } from './delete'
 import { firstLineOf } from './plans'
 import { countOf, inRefTurn, keepSent, refLineOf, reportNumberOf, seeRef, sendNote, sentRefs, writeRefLine } from './refs'
 import { givenCountOf, givenFileCountOf, keepConversation, listSessions, liveOf, recentSessions, sendExecutor, sessionNameOf, startExecutor, stopExecutor, taskFolderOf } from './sessions'
-import { packSnapshot } from './snapshots'
+import { isFullPath, packSnapshot } from './snapshots'
 import { join, keyOf } from './util'
 import type { ModuleManifest } from '../shell/registry'
 import { allModules, isModuleOn, paneModules } from '../shell/registry'
@@ -157,12 +157,12 @@ export function reportsOf(text: string): { at: string; answer: string }[] {
 }
 
 /** What the manager reads for one report. */
-export const reportTextOf = (id: string, answer: string, lastSent?: number): string => {
+export const reportTextOf = (id: string, answer: string, lastSent?: number, problem?: string): string => {
   // A report answering an older message than the last one sent to the task says so, so it is not read as the answer to the newest.
   const number = reportNumberOf(answer)
   const older = number !== undefined && lastSent !== undefined && number < lastSent ? ` for #${number} (older: #${lastSent} was sent to it since; its answer comes in a report of its own)` : ''
 
-  return `[dispatch] Report from ${id} (its executor session)${older}:\n\n${answer.trim() === '' ? '(an empty final message)' : answer.trim()}`
+  return `[dispatch] Report from ${id} (its executor session)${older}${problem === undefined ? '' : ` (${problem})`}:\n\n${answer.trim() === '' ? '(an empty final message)' : answer.trim()}`
 }
 
 /**
@@ -212,13 +212,34 @@ export function warningsOf(answer: string): string[] {
 /** Whether a task's held reports hold a warning (its ✉ is red with a "!"). */
 export const isHeldWarnedOf = (id: string): boolean => here.heldWarned[id.toLowerCase()] === true
 
-/** The one line the manager gets for a held report; with its warnings after it, so the manager can tell the person before ✉ is pressed. */
-export const heldNoticeOf = (id: string, answer: string, number: number | undefined): string => {
+/** The file a report names for its full detail ("Details: <path>"), as written (backticks or quotes round it dropped). */
+export function detailsPathOf(answer: string): string | undefined {
+  const named = /^\s*Details:\s*(.+?)\s*$/m.exec(answer)?.[1]?.replace(/^[`"']+|[`"']+$/g, '').trim()
+
+  return named === undefined || named === '' ? undefined : named
+}
+
+/**
+ * Where a report names a Details file that is not there: "details file
+ * missing: <path>" (a relative path is the task folder's); else undefined (no
+ * Details line, as in a HANDED_OFF report or one under older rules, is fine).
+ */
+export async function detailsProblemOf($: EngineInterface, id: string, answer: string): Promise<string | undefined> {
+  if (id === SECRETARY) return undefined
+  const named = detailsPathOf(answer)
+  if (named === undefined) return undefined
+  const path = isFullPath(named) ? named : join(taskFolderOf(id), named)
+
+  return (await readText($, path)) === undefined ? `details file missing: ${named}` : undefined
+}
+
+/** The one line the manager gets for a held report; with its warnings after it, so the manager can tell the person before ✉ is pressed; and a Details file that is missing. */
+export const heldNoticeOf = (id: string, answer: string, number: number | undefined, problem?: string): string => {
   const status = /^\s*STATUS:\s*([A-Z_]+)/m.exec(answer)?.[1] ?? 'no STATUS line'
   const warnings = warningsOf(answer).join(' | ')
   const warning = warnings === '' ? '' : ` — WARNING: ${warnings.length > WARNING_CHARS ? `${warnings.slice(0, WARNING_CHARS - 1)}…` : warnings}`
 
-  return `[dispatch] ${id}${number === undefined ? '' : ` #${number}`} ${status} — report held (${MAIL_GLYPH})${warning}`
+  return `[dispatch] ${id}${number === undefined ? '' : ` #${number}`} ${status} — report held (${MAIL_GLYPH})${warning}${problem === undefined ? '' : ` — ${problem}`}`
 }
 
 /** The task card's ✉ pressed: its held reports go to the manager, oldest first, in the pass this starts. */
@@ -301,7 +322,8 @@ export async function deliverReports($: EngineInterface): Promise<void> {
       if (isReleasing && task.id !== SECRETARY) {
         while (held.length > 0) {
           const line = held[0] ?? 0
-          const problem = await handOver($, reportTextOf(task.id, reports[line]?.answer ?? '', (await sentRefs($))[key]))
+          const answer = reports[line]?.answer ?? ''
+          const problem = await handOver($, reportTextOf(task.id, answer, (await sentRefs($))[key], await detailsProblemOf($, task.id, answer)))
           if (problem !== undefined) {
             here.deliveryProblem = problem
             here.retryAt = now + RETRY_MS
@@ -317,7 +339,8 @@ export async function deliverReports($: EngineInterface): Promise<void> {
         const number = reportNumberOf(report.answer) ?? (await sentRefs($))[key]
         // Held: a task's report; a HANDED_OFF one only behind others held (the order stays); the secretary's never.
         const isHeld = task.id !== SECRETARY && (status !== 'HANDED_OFF' || held.length > 0)
-        const problem = await handOver($, isHeld ? heldNoticeOf(task.id, report.answer, number) : reportTextOf(task.id, report.answer, (await sentRefs($))[key]))
+        const missing = await detailsProblemOf($, task.id, report.answer)
+        const problem = await handOver($, isHeld ? heldNoticeOf(task.id, report.answer, number, missing) : reportTextOf(task.id, report.answer, (await sentRefs($))[key], missing))
         if (problem !== undefined) {
           // Not given: not counted. Nothing more this pass (the order stays); the next pass after RETRY_MS tries this report again.
           here.deliveryProblem = problem
