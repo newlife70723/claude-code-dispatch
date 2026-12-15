@@ -7,7 +7,7 @@ import type { CheckStandIn, Files, Repo, TwoRepo } from './helpers'
 import { executorPrompt } from '../hooks/core/rules'
 import { ENV_TEMPLATES, envTemplateProblemOf, planFileProblemOf } from '../hooks/core/plans'
 import { drawableOf, drawableText } from '../hooks/shell/pane'
-import { lookOf, rowWithStatusOf, STALE_MS } from '../hooks/core/board'
+import { lookOf, nextOf, rowOfNext, rowWithStatusOf, STALE_MS, withMailOf, withoutMailOf } from '../hooks/core/board'
 import { staleOf } from '../hooks/core/reports'
 import type { Task } from '../hooks/core/types'
 import { test, RUN, PANE, TASKS, PROGRESS, lastOpen, edgeColourOf, engine, CONFIG, briefFiles, git, settled, gitKeys, blobOf, pinsOf, planGit, handoffFiles, refEngine, CA_SESSION, sessionEngine, sessionFiles, noticesOf, stateWrites, twoRepoGit } from './helpers'
@@ -2831,13 +2831,14 @@ test('the manager is given one line for each new report of an executor session o
   const pane = await $.ui.mount(PANE)
   expect((await pane.findAll({ type: 'Text', text: /ctx 41%/ })).length).toBeGreaterThan(0)
   expect((await pane.findAll({ type: 'Text', text: /^session / })).map(one => one.text)).toEqual([])
-  // ✉ 2 in amber on the row; pressed, the two reports whole, oldest first, and nothing held any more.
+  // ✉ 2 in amber on the row; pressed, the two reports whole, oldest first, and nothing held any more (neither has a NEXT line: the mod says so after each).
   expect((await pane.findAll({ type: 'Text', text: ' ✉ 2 ' })).map(one => one.props.color)).toEqual(['#e0af4f'])
   await pane.press({ key: 'mail-CA-graphmail' })
   await settled()
+  const noNext = "\n\n[dispatch] No NEXT line in this report: the mod left the row's status; write it and its Waiting on yourself."
   expect(reports().map(one => one.text)).toEqual([
-    '[dispatch] Report from CA-graphmail (its executor session):\n\nSTATUS: NEEDS_INPUT #5\nQuestions: 1. Friday?',
-    '[dispatch] Report from CA-graphmail (its executor session):\n\nSTATUS: DONE #7\nSummary: done.',
+    `[dispatch] Report from CA-graphmail (its executor session):\n\nSTATUS: NEEDS_INPUT #5\nQuestions: 1. Friday?${noNext}`,
+    `[dispatch] Report from CA-graphmail (its executor session):\n\nSTATUS: DONE #7\nSummary: done.${noNext}`,
   ])
   await pane.unmount()
   const after = await $.ui.mount(PANE)
@@ -4043,7 +4044,7 @@ test('the mod writes running and needs you itself: a delivered start_executor or
 
   // The rules: the mod writes running and needs you; the manager blocked, done and Waiting on.
   const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
-  expect(rules).toContain('the mod writes running (a message delivered to the executor by start_executor or send_executor) and needs you (a report held behind ✉) itself')
+  expect(rules).toContain('the mod writes running (a message delivered to the executor by start_executor or send_executor; the ✉ part of Waiting on goes) and needs you (a report held behind ✉) itself')
   expect(rules).toContain('"stopped?" (no session) or "idle?"')
   expect(rules).toContain('The mod sets the row back to running once your message is delivered')
   expect(rules).toContain('Update its Waiting on; the mod sets running once the message is delivered.')
@@ -4054,10 +4055,10 @@ test('the mod writes running and needs you itself: a delivered start_executor or
   expect(await call('start_executor', { task: 'CA-graphmail', message: '[#5] go' })).toContain('gave it the message')
   expect(rowOf('CA-graphmail')).toBe(`| CA-graphmail | running | E:\\wt\\CA-be | Pat | ${today} |`)
 
-  // A held report: needs you, waiting on "✉ DONE #5", by the mod.
+  // A held report (no NEXT line): needs you, "✉ DONE #5" in front of the Waiting on the row had, by the mod.
   files.set(reportsPath, report('STATUS: DONE #5\nResult: built.'))
   await look()
-  expect(rowOf('CA-graphmail')).toBe(`| CA-graphmail | needs you | E:\\wt\\CA-be | ✉ DONE #5 | ${today} |`)
+  expect(rowOf('CA-graphmail')).toBe(`| CA-graphmail | needs you | E:\\wt\\CA-be | ✉ DONE #5 · Pat | ${today} |`)
   // ✉ pressed (the report given), then a delivered send_executor: running again.
   {
     const pane = await $.ui.mount(PANE)
@@ -4066,14 +4067,14 @@ test('the mod writes running and needs you itself: a delivered start_executor or
     await pane.unmount()
   }
   expect(await call('send_executor', { task: 'CA-graphmail', message: '[#6] more' })).toContain('Delivered to dispatch-CA-graphmail.')
-  expect(rowOf('CA-graphmail')).toBe(`| CA-graphmail | running | E:\\wt\\CA-be | ✉ DONE #5 | ${today} |`)
+  expect(rowOf('CA-graphmail')).toBe(`| CA-graphmail | running | E:\\wt\\CA-be | Pat | ${today} |`)
   // A report with a WARNING line: "⚠ ✉ NEEDS_INPUT #6".
   files.set(reportsPath, `${files.get(reportsPath) ?? ''}${report('STATUS: NEEDS_INPUT #6\nWARNING: do not deploy yet\nResult: built.')}`)
   await look()
-  expect(rowOf('CA-graphmail')).toBe(`| CA-graphmail | needs you | E:\\wt\\CA-be | ⚠ ✉ NEEDS_INPUT #6 | ${today} |`)
+  expect(rowOf('CA-graphmail')).toBe(`| CA-graphmail | needs you | E:\\wt\\CA-be | ⚠ ✉ NEEDS_INPUT #6 · Pat | ${today} |`)
   // A message not delivered changes nothing (here: refused while the report is held).
   expect(await call('send_executor', { task: 'CA-graphmail', message: '[#7] again' })).toContain('reports held')
-  expect(rowOf('CA-graphmail')).toBe(`| CA-graphmail | needs you | E:\\wt\\CA-be | ⚠ ✉ NEEDS_INPUT #6 | ${today} |`)
+  expect(rowOf('CA-graphmail')).toBe(`| CA-graphmail | needs you | E:\\wt\\CA-be | ⚠ ✉ NEEDS_INPUT #6 · Pat | ${today} |`)
 
   // The card's look for a stale running row (staleOf's answer, kept in here.stale by the 5 s look): red "stopped?" / "idle?"; a row with another word keeps its own.
   const task = (status: string): Task => ({ id: 'T', status, where: '', waiting: '', updated: '' })
@@ -4087,4 +4088,115 @@ test('the mod writes running and needs you itself: a delivered start_executor or
   expect(lookOf(task('running'))).toEqual({ kind: 'running', word: 'running', color: '#4ec98a' })
   // The other rows are as they were.
   expect(rowOf('hand-off-repos')).toBe('| hand-off-repos | done | C:\\Users\\me\\claude-code-hand-off | - | 2026-12-03 |')
+})
+
+test('a report\'s NEXT line (pure): nextOf reads "<who>: <what>" or none; rowOfNext gives the person (the word, or a name in personNames) and the manager needs you, the executor running, anyone else blocked, none done; the ✉ part goes in front of Waiting on, replaced not stacked, and comes off alone', () => {
+  // nextOf: one line, anywhere in the head; who up to 40 characters before the first colon.
+  expect(nextOf('STATUS: DONE #4\nNEXT: Rex: fix the 13 names\nDo: x')).toEqual({ who: 'Rex', what: 'fix the 13 names' })
+  expect(nextOf('STATUS: DONE #4\nNEXT:   person :  delete the 10 names: then rebuild  \n')).toEqual({ who: 'person', what: 'delete the 10 names: then rebuild' })
+  expect(nextOf('STATUS: DONE #4\nNEXT: none\n')).toBe('none')
+  expect(nextOf('STATUS: DONE #4\nNEXT: None.\n')).toBe('none')
+  expect(nextOf('STATUS: DONE #4\nDo: nothing\n')).toBeUndefined()
+  expect(nextOf('STATUS: DONE #4\nNEXT: wait for it\n')).toBeUndefined()
+  expect(nextOf('STATUS: DONE #4\nNEXT: Rex:\n')).toBeUndefined()
+  // rowOfNext: who decides the status word; Waiting on "<who>: <what>", the person by the first name in personNames.
+  const names = ['Pat', 'P. Smith']
+  expect(rowOfNext({ who: 'person', what: 'choose' }, names)).toEqual({ status: 'needs you', waiting: 'Pat: choose' })
+  expect(rowOfNext({ who: 'PERSON', what: 'choose' }, [])).toEqual({ status: 'needs you', waiting: 'PERSON: choose' })
+  expect(rowOfNext({ who: 'p. smith', what: 'choose' }, names)).toEqual({ status: 'needs you', waiting: 'Pat: choose' })
+  expect(rowOfNext({ who: 'Manager', what: 'ask Rex' }, names)).toEqual({ status: 'needs you', waiting: 'Manager: ask Rex' })
+  expect(rowOfNext({ who: 'executor', what: 'rebuild' }, names)).toEqual({ status: 'running', waiting: 'executor: rebuild' })
+  expect(rowOfNext({ who: 'Rex', what: 'fix the 13 names' }, names)).toEqual({ status: 'blocked', waiting: 'Rex: fix the 13 names' })
+  expect(rowOfNext({ who: 'Pat', what: 'choose' }, [])).toEqual({ status: 'blocked', waiting: 'Pat: choose' })
+  expect(rowOfNext('none', names)).toEqual({ status: 'done', waiting: '-' })
+  // The ✉ part: in front, after " · "; alone where Waiting on says nothing; an older one replaced, never stacked; withoutMailOf takes only it away.
+  expect(withMailOf('✉ DONE #5', 'Rex: fix the names')).toBe('✉ DONE #5 · Rex: fix the names')
+  expect(withMailOf('✉ DONE #5', '-')).toBe('✉ DONE #5')
+  expect(withMailOf('✉ DONE #5', '')).toBe('✉ DONE #5')
+  expect(withMailOf('⚠ ✉ BLOCKED #6', '✉ DONE #5 · Rex: fix the names')).toBe('⚠ ✉ BLOCKED #6 · Rex: fix the names')
+  expect(withMailOf('✉ report', '✉ DONE #5')).toBe('✉ report')
+  expect(withoutMailOf('⚠ ✉ NEEDS_INPUT #6 · Pat: choose')).toBe('Pat: choose')
+  expect(withoutMailOf('✉ report')).toBe('')
+  expect(withoutMailOf('Pat: answer ✉ DONE #5 · later')).toBe('Pat: answer ✉ DONE #5 · later')
+  expect(withoutMailOf('✉mail Rex')).toBe('✉mail Rex')
+  // rowWithStatusOf takes Waiting on as a function of the old one, and a status left out keeps the row's.
+  const text = '| Id | Status | Where | Waiting on | Updated |\n|---|---|---|---|---|\n| T | needs you | E:\\wt\\t | ✉ DONE #5 · Rex: a b | 2026-12-01 |\n'
+  expect(rowWithStatusOf(text, 'T', undefined, withoutMailOf, new Date(2026, 11, 15))).toBe(text.replace('| ✉ DONE #5 · Rex: a b | 2026-12-01 |', '| Rex: a b | 2026-12-15 |'))
+})
+
+test('the mod writes the row from a report\'s NEXT line when the person presses ✉: the person (personNames from dispatch.json) or the manager needs you, a name blocked, the executor running, none done; held, the ✉ part goes in front of the NEXT text; no NEXT line: only the ✉ part goes and the manager is told; the rules ask for the line', async ($, on) => {
+  const files = sessionFiles()
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', settings: { manager: { personNames: ['Pat'] } } }))
+  const reportsPath = 'C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl'
+  const report = (answer: string): void => {
+    files.set(reportsPath, `${files.get(reportsPath) ?? ''}${JSON.stringify({ at: '2026-12-15T01:00:00Z', session: CA_SESSION, answer })}\n`)
+  }
+  const { prompts } = sessionEngine(on, 'C:\\Mgr', files)
+  const look = async (): Promise<void> => {
+    await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+    await settled()
+  }
+  const press = async (): Promise<void> => {
+    const pane = await $.ui.mount(PANE)
+    await pane.press({ key: 'mail-CA-graphmail' })
+    await settled()
+    await pane.unmount()
+  }
+  const call = async (tool: string, input: Record<string, unknown>): Promise<string> => String((await $.tool.call({ tool: `mcp__dispatch__${tool}`, ...input } as never)).result ?? '')
+  const now = new Date()
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  const rowOf = (): string => (files.get('C:\\Mgr\\tasks.md') ?? '').split('\n').find(line => line.startsWith('| CA-graphmail |')) ?? ''
+  const row = (status: string, waiting: string): string => `| CA-graphmail | ${status} | E:\\wt\\CA-be | ${waiting} | ${today} |`
+  const given = (): string => [...prompts].reverse().find(one => one.text.startsWith('[dispatch] Report from CA-graphmail'))?.text ?? ''
+  await look()
+  expect(await call('start_executor', { task: 'CA-graphmail', message: '[#5] go' })).toContain('gave it the message')
+
+  // NEXT names the person by a name in personNames: held, the ✉ part in front of "Pat: …"; pressed, needs you with "Pat: …".
+  report('STATUS: NEEDS_INPUT #5\nNEXT: pat: choose the names\nDo: choose')
+  await look()
+  expect(rowOf()).toBe(row('needs you', '✉ NEEDS_INPUT #5 · Pat: choose the names'))
+  await press()
+  expect(rowOf()).toBe(row('needs you', 'Pat: choose the names'))
+  expect(given()).not.toContain('No NEXT line')
+  // A delivered message: running, Waiting on kept.
+  expect(await call('send_executor', { task: 'CA-graphmail', message: '[#6] these' })).toContain('Delivered')
+  expect(rowOf()).toBe(row('running', 'Pat: choose the names'))
+
+  // Someone else by name: blocked. Two held at once: the newest one's NEXT counts, its ✉ part replaced the older one's.
+  report('STATUS: NEEDS_INPUT #6\nNEXT: person: look\nDo: look')
+  report('STATUS: BLOCKED #6\nWARNING: do not deploy\nNEXT: Rex: fix the 13 names\nDo: nothing')
+  await look()
+  expect(rowOf()).toBe(row('needs you', '⚠ ✉ BLOCKED #6 · Rex: fix the 13 names'))
+  await press()
+  expect(rowOf()).toBe(row('blocked', 'Rex: fix the 13 names'))
+
+  // The manager: needs you. The executor: running. None: done.
+  for (const [next, status, waiting] of [['manager: ask Rex', 'needs you', 'manager: ask Rex'], ['executor: rebuild', 'running', 'executor: rebuild'], ['none', 'done', '-']] as const) {
+    report(`STATUS: DONE #7\nNEXT: ${next}\nDo: nothing`)
+    await look()
+    await press()
+    expect(rowOf()).toBe(row(status, waiting))
+  }
+
+  // No NEXT line (an executor on older rules): held as before, the ✉ part in front of what the row said; pressed, only the ✉ part goes, the status stays, and the manager is told to write the row.
+  await call('send_executor', { task: 'CA-graphmail', message: '[#8] more' })
+  expect(rowOf()).toBe(row('running', '-'))
+  report('STATUS: DONE #8\nDo: nothing')
+  await look()
+  expect(rowOf()).toBe(row('needs you', '✉ DONE #8'))
+  await press()
+  expect(rowOf()).toBe(row('needs you', ''))
+  expect(given()).toContain("[dispatch] No NEXT line in this report: the mod left the row's status; write it and its Waiting on yourself.")
+  // A ✉ part left in Waiting on (a manager that copied it, or a row write that failed) goes once a message is delivered; the rest stays.
+  files.set('C:\\Mgr\\tasks.md', (files.get('C:\\Mgr\\tasks.md') ?? '').replace(row('needs you', ''), row('needs you', '✉ DONE #8 · Rex: names')))
+  await look()
+  expect(await call('send_executor', { task: 'CA-graphmail', message: '[#9] go on' })).toContain('Delivered')
+  expect(rowOf()).toBe(row('running', 'Rex: names'))
+
+  // The rules: the executor writes the line; the manager knows the mod writes the row from it.
+  expect(executorPrompt('C:\\Mgr')).toContain('NEXT: <who>: <what>: one line, after the WARNING lines')
+  expect(executorPrompt('C:\\Mgr')).toContain('"NEXT: none" where nothing is left')
+  const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
+  expect(rules).toContain('the mod writes the row the newest report\'s NEXT line asks for')
+  expect(rules).toContain('never copy that ✉ part when you write Waiting on')
 })

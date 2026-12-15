@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 import { writePreset } from './permissions'
 import type { ExecutorMode, Listed } from './types'
-import { dirOf, isInManager, setTaskStatus } from './board'
+import { dirOf, isInManager, setTaskStatus, withoutMailOf } from './board'
 import { envFolder, readText } from './config'
 import { EXECUTOR_RULES_FILE, EXECUTOR_SETTINGS_FILE, MADE_BY_DISPATCH, REPO_MD_CHOICE, SESSION_LINE, SHARED_RULES, TOOL_PREFIX, here } from './constants'
 import { trustDirOf } from './delete'
@@ -407,11 +407,11 @@ export async function startExecutor($: EngineInterface, id: string, message: str
     : `Started ${name} (session ${sessionId}, in ${cwd}), but the message was not delivered: ${sent.reason}`
 }
 
-/** A message delivered to a task's executor: its row says running (the mod writes it), and the stale check waits from now. */
+/** A message delivered to a task's executor: its row says running (the mod writes it; the ✉ part of Waiting on goes), and the stale check waits from now. */
 async function markRunning($: EngineInterface, id: string): Promise<void> {
   here.sentAt[id] = Date.now()
   delete here.stale[id]
-  await setTaskStatus($, id, 'running').catch(() => undefined)
+  await setTaskStatus($, id, 'running', withoutMailOf).catch(() => undefined)
 }
 
 /** send_executor: the message to the task's executor session, woken from its saved session first where it is not running. */

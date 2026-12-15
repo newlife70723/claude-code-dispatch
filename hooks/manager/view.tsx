@@ -825,7 +825,10 @@ const MANAGER_CARD_TABS: readonly CardTab[] = [
   { id: 'handoff', title: 'HAND-OFF', order: 10, name: id => `Show the hand-off settings of ${id}`, isShown: card => isHandoffOn() && handoffPlaceOf(card.id).folder !== undefined },
 ]
 
+/** The Manager's settings (dispatch.json "settings": { "manager": { ... } }): personNames, the names that count as the person on a report's NEXT line (besides the word "person"). */
+const MANAGER_SETTINGS: Record<string, unknown> = { personNames: [] }
+
 export function managerModule(): PaneModule {
   // Shipped with the shell, on by default; can be switched off (dispatch.json "modules": { "manager": false }).
-  return { id: 'manager', icon: '🧭', title: 'manager', label: 'Manager', pixels: MANAGER_ICON, order: 0, isDefaultOn: true, tools: MANAGER_TOOLS, state: MANAGER_STORE_KEYS, cardKeys: MANAGER_CARD_KEYS, cardTabs: MANAGER_CARD_TABS }
+  return { id: 'manager', icon: '🧭', title: 'manager', label: 'Manager', pixels: MANAGER_ICON, order: 0, isDefaultOn: true, tools: MANAGER_TOOLS, state: MANAGER_STORE_KEYS, settings: MANAGER_SETTINGS, cardKeys: MANAGER_CARD_KEYS, cardTabs: MANAGER_CARD_TABS }
 }

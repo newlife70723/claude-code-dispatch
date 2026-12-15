@@ -5,7 +5,7 @@ import { AMBER, COMMIT_PLAN_FILE, CTX_FILE, EXECUTOR_MODELS, GREEN, MUTED, PUSH_
 import { lastCtxOf } from './context'
 import { readCommitPlans, readPushPlans } from './plans'
 import { keepExecutorFiles, managerRules, moduleRules } from './rules'
-import { MANAGER_ID, isModuleOn } from '../shell/registry'
+import { MANAGER_ID, isModuleOn, moduleSettingOf } from '../shell/registry'
 import { claude, reposOf, sessionOf } from './sessions'
 import { join, keyOf } from './util'
 
@@ -200,13 +200,66 @@ export function lookOf(task: Task): Look {
 /** The day as tasks.md writes it (yyyy-MM-dd, local). */
 const dayOf = (at: Date): string => `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}`
 
+/** A Waiting on that says nothing: empty, or a dash as the manager writes for none. */
+const isEmptyWaiting = (text: string): boolean => /^[-—–\s]*$/.test(text)
+
+/** The ✉ part the mod puts in front of a Waiting on while a report is held: "✉ <STATUS> #<n>" ("⚠ ✉ …" with a warning), then " · " and the rest. */
+const MAIL_PREFIX = /^(?:⚠ )?✉ \S+(?: #\d+)?(?: · |\s*$)/u
+
+/** A Waiting on without the mod's ✉ part: what the manager or a NEXT line wrote. */
+export const withoutMailOf = (waiting: string): string => waiting.replace(MAIL_PREFIX, '').trim()
+
+/** A Waiting on with `mail` ("✉ DONE #5") in front of what it says (an older ✉ part replaced, never stacked); `mail` alone where it says nothing. */
+export function withMailOf(mail: string, waiting: string): string {
+  const rest = withoutMailOf(waiting)
+
+  return isEmptyWaiting(rest) ? mail : `${mail} · ${rest}`
+}
+
+/** A report's NEXT line: who acts next and what, or none (the task is done); undefined where there is none or it is not of that form. */
+export type Next = { who: string; what: string } | 'none'
+
+export function nextOf(answer: string): Next | undefined {
+  const line = /^\s*NEXT:[ \t]*(.*?)\s*$/m.exec(answer)?.[1]
+  if (line === undefined) return undefined
+  if (/^none\.?$/i.test(line)) return 'none'
+  const parts = /^([^\s:][^:]{0,39}?)\s*:\s*(\S.*)$/.exec(line)
+  if (parts === null) return undefined
+
+  return { who: parts[1] ?? '', what: parts[2] ?? '' }
+}
+
 /**
- * tasks.md with the row of `id` (case ignored) set to `status` (and its
- * Waiting on, where given) and updated today; every other line as written
- * (a BOM, CRLF endings and the other rows kept). Undefined where there is no
- * such row or nothing changes.
+ * The row a NEXT line asks for: the person (the word "person", or a name in
+ * the Manager's setting personNames, case ignored) or the manager: needs you;
+ * the executor: running; anyone else: blocked; none: done. Waiting on is
+ * "<who>: <what>" (the person by the first of personNames where set).
  */
-export function rowWithStatusOf(text: string, id: string, status: string, waiting: string | undefined, at: Date): string | undefined {
+export function rowOfNext(next: Next, personNames: readonly string[]): { status: string; waiting: string } {
+  if (next === 'none') return { status: 'done', waiting: '-' }
+  const who = next.who.toLowerCase()
+  const isPerson = who === 'person' || personNames.some(name => name.toLowerCase() === who)
+  const name = isPerson ? (personNames[0] ?? next.who) : next.who
+  const status = isPerson || who === 'manager' ? 'needs you' : who === 'executor' ? 'running' : 'blocked'
+
+  return { status, waiting: `${name}: ${next.what}` }
+}
+
+/** The Manager's setting personNames: names that count as the person on a NEXT line (dispatch.json "settings": { "manager": { "personNames": ["Pat"] } }). */
+export const personNamesOf = (): string[] => {
+  const names = moduleSettingOf(MANAGER_ID, 'personNames')
+
+  return Array.isArray(names) ? names.filter((name): name is string => typeof name === 'string' && name.trim() !== '').map(name => name.trim()) : []
+}
+
+/**
+ * tasks.md with the row of `id` (case ignored) set to `status` (kept where
+ * undefined) and its Waiting on (where given: the text, or a function of the
+ * old one), updated today; every other line as written (a BOM, CRLF endings
+ * and the other rows kept). Undefined where there is no such row or nothing
+ * changes.
+ */
+export function rowWithStatusOf(text: string, id: string, status: string | undefined, waiting: string | ((old: string) => string) | undefined, at: Date): string | undefined {
   const lines = text.split('\n')
   for (const [n, raw] of lines.entries()) {
     const cr = raw.endsWith('\r') ? '\r' : ''
@@ -216,8 +269,8 @@ export function rowWithStatusOf(text: string, id: string, status: string, waitin
     if ((cells[0] ?? '').toLowerCase() !== id.toLowerCase()) continue
     while (cells.length < 5) cells.push('')
     const next = [...cells]
-    next[1] = status
-    if (waiting !== undefined) next[3] = waiting.replace(/\|/g, '/')
+    if (status !== undefined) next[1] = status
+    if (waiting !== undefined) next[3] = (typeof waiting === 'string' ? waiting : waiting(cells[3] ?? '')).replace(/\|/g, '/')
     if (next[1] === cells[1] && next[3] === cells[3]) return undefined
     next[4] = dayOf(at)
     lines[n] = `| ${next.join(' | ')} |${cr}`
@@ -229,13 +282,15 @@ export function rowWithStatusOf(text: string, id: string, status: string, waitin
 }
 
 /**
- * The mod writes a task's status word itself, so it does not hang on the
- * manager remembering: running when its executor is given a message,
- * needs you when a report is held for it (with the ✉ waiting-on text). The
- * board follows at once; the manager still writes Waiting on, blocked and
- * done by judgment.
+ * The mod writes a task's row itself, so it does not hang on the manager
+ * remembering: running when its executor is given a message (the ✉ part of
+ * Waiting on taken away), needs you when a report is held for it (the ✉ part
+ * put in front of Waiting on), and, when the person presses ✉, the row its
+ * NEXT line asks for (rowOfNext). The board follows at once; the manager
+ * still writes what the person tells it directly, done's Outcome, and rows
+ * after a report without a NEXT line.
  */
-export async function setTaskStatus($: EngineInterface, id: string, status: string, waiting?: string): Promise<void> {
+export async function setTaskStatus($: EngineInterface, id: string, status: string | undefined, waiting?: string | ((old: string) => string)): Promise<void> {
   if (here.folder === undefined) return
   const path = join(here.folder, 'tasks.md')
   const text = await readText($, path)
@@ -243,7 +298,8 @@ export async function setTaskStatus($: EngineInterface, id: string, status: stri
   const next = rowWithStatusOf(text, id, status, waiting, new Date())
   if (next === undefined) return
   await $.fs.write(path, next)
-  here.board = { ...here.board, tasks: here.board.tasks.map(task => (task.id.toLowerCase() === id.toLowerCase() ? { ...task, status, ...(waiting === undefined ? {} : { waiting }) } : task)) }
+  const waitingOf = (old: string): string => (waiting === undefined ? old : typeof waiting === 'string' ? waiting : waiting(old)).replace(/\|/g, '/')
+  here.board = { ...here.board, tasks: here.board.tasks.map(task => (task.id.toLowerCase() === id.toLowerCase() ? { ...task, status: status ?? task.status, waiting: waitingOf(task.waiting) } : task)) }
   $.ui.invalidate('ui.render')
 }
 

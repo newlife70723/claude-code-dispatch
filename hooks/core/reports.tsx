@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 import { SECRETARY, proposeCapability, requestSecretary, secretaryDirOf, secretaryReported } from './secretary'
 import type { Listed, Task } from './types'
-import { dirOf, isRunningRow, setTaskStatus, STALE_MS } from './board'
+import { dirOf, isRunningRow, nextOf, personNamesOf, rowOfNext, setTaskStatus, STALE_MS, withMailOf, withoutMailOf } from './board'
 import { readText } from './config'
 import { CTX_FILE, DELIVERED, GIVEN_FILE, HELD, HELD_CAP, MAIL_GLYPH, RETRY_MS, SENT_REF_NUMBER, here } from './constants'
 import { openTrustWindow } from './delete'
@@ -161,8 +161,11 @@ export const reportTextOf = (id: string, answer: string, lastSent?: number, prob
   // A report answering an older message than the last one sent to the task says so, so it is not read as the answer to the newest.
   const number = reportNumberOf(answer)
   const older = number !== undefined && lastSent !== undefined && number < lastSent ? ` for #${number} (older: #${lastSent} was sent to it since; its answer comes in a report of its own)` : ''
+  // A task's report without a NEXT line (an executor on older rules): the mod could not write the row, so the manager does.
+  const isNextMissing = id !== SECRETARY && /^\s*STATUS:\s*(?:DONE|NEEDS_INPUT|BLOCKED)\b/m.test(answer) && nextOf(answer) === undefined
+  const noNext = isNextMissing ? "\n\n[dispatch] No NEXT line in this report: the mod left the row's status; write it and its Waiting on yourself." : ''
 
-  return `[dispatch] Report from ${id} (its executor session)${older}${problem === undefined ? '' : ` (${problem})`}:\n\n${answer.trim() === '' ? '(an empty final message)' : answer.trim()}`
+  return `[dispatch] Report from ${id} (its executor session)${older}${problem === undefined ? '' : ` (${problem})`}:\n\n${answer.trim() === '' ? '(an empty final message)' : answer.trim()}${noNext}`
 }
 
 /**
@@ -240,6 +243,24 @@ export const heldNoticeOf = (id: string, answer: string, number: number | undefi
   const warning = warnings === '' ? '' : ` — WARNING: ${warnings.length > WARNING_CHARS ? `${warnings.slice(0, WARNING_CHARS - 1)}…` : warnings}`
 
   return `[dispatch] ${id}${number === undefined ? '' : ` #${number}`} ${status} — report held (${MAIL_GLYPH})${warning}${problem === undefined ? '' : ` — ${problem}`}`
+}
+
+/** Waiting on while a report is held: its ✉ part in front of the NEXT line's "<who>: <what>", or of what the row says where the report has no NEXT line. */
+function heldWaitingOf(answer: string, status: string | undefined, number: number | undefined): (old: string) => string {
+  const mail = `${warningsOf(answer).length > 0 ? '⚠ ' : ''}${MAIL_GLYPH} ${status ?? 'report'}${number === undefined ? '' : ` #${number}`}`
+  const next = nextOf(answer)
+  const waiting = next === undefined ? undefined : rowOfNext(next, personNamesOf()).waiting
+
+  return old => withMailOf(mail, waiting ?? old)
+}
+
+/** The row once a task's held reports are all given: what the newest one's NEXT line asks for; without one, the status kept and only the ✉ part of Waiting on taken away. */
+function rowAfterRelease(answer: string): [string | undefined, string | ((old: string) => string)] {
+  const next = nextOf(answer)
+  if (next === undefined) return [undefined, withoutMailOf]
+  const row = rowOfNext(next, personNamesOf())
+
+  return [row.status, row.waiting]
 }
 
 /** The task card's ✉ pressed: its held reports go to the manager, oldest first, in the pass this starts. */
@@ -320,6 +341,7 @@ export async function deliverReports($: EngineInterface): Promise<void> {
       if (stored !== count || kept !== count || JSON.stringify(heldFile ?? []) !== JSON.stringify(held)) await keep()
       // ✉ pressed: the held reports, whole, oldest first; each one given leaves the list.
       if (isReleasing && task.id !== SECRETARY) {
+        let given: string | undefined
         while (held.length > 0) {
           const line = held[0] ?? 0
           const answer = reports[line]?.answer ?? ''
@@ -330,8 +352,14 @@ export async function deliverReports($: EngineInterface): Promise<void> {
             isStopped = true
             break
           }
+          given = answer
           held = held.slice(1)
           await keep()
+        }
+        // All given: the row its newest report's NEXT line asks for; without one, only the ✉ part of Waiting on goes (the manager writes the row).
+        if (given !== undefined && held.length === 0) {
+          const [status, waiting] = rowAfterRelease(given)
+          await setTaskStatus($, task.id, status, waiting).catch(() => undefined)
         }
       }
       for (const [at, report] of isStopped ? [] : [...reports.entries()].slice(count)) {
@@ -351,8 +379,8 @@ export async function deliverReports($: EngineInterface): Promise<void> {
         count += 1
         // The newest HELD_CAP are kept; an older one leaves the list (its line stays in reports.jsonl).
         if (isHeld) held = [...held, at].slice(-HELD_CAP)
-        // A held report: the mod sets the row to needs you, waiting on "✉ <STATUS> #<n>" ("⚠ ✉ …" with a warning), as the manager did by hand.
-        if (isHeld) await setTaskStatus($, task.id, 'needs you', `${warningsOf(report.answer).length > 0 ? '⚠ ' : ''}${MAIL_GLYPH} ${status ?? 'report'}${number === undefined ? '' : ` #${number}`}`).catch(() => undefined)
+        // A held report: the mod sets the row to needs you, "✉ <STATUS> #<n>" ("⚠ ✉ …" with a warning) in front of Waiting on: the NEXT line's text, else what the row said.
+        if (isHeld) await setTaskStatus($, task.id, 'needs you', heldWaitingOf(report.answer, status, number)).catch(() => undefined)
         // A hand-off restarts the session (it clears and goes on from the note): no stale alarm while it does.
         if (status === 'HANDED_OFF') here.sentAt[task.id] = Date.now()
         await keep()
