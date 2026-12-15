@@ -7,6 +7,9 @@ import type { CheckStandIn, Files, Repo, TwoRepo } from './helpers'
 import { executorPrompt } from '../hooks/core/rules'
 import { ENV_TEMPLATES, envTemplateProblemOf, planFileProblemOf } from '../hooks/core/plans'
 import { drawableOf, drawableText } from '../hooks/shell/pane'
+import { lookOf, rowWithStatusOf, STALE_MS } from '../hooks/core/board'
+import { staleOf } from '../hooks/core/reports'
+import type { Task } from '../hooks/core/types'
 import { test, RUN, PANE, TASKS, PROGRESS, lastOpen, edgeColourOf, engine, CONFIG, briefFiles, git, settled, gitKeys, blobOf, pinsOf, planGit, handoffFiles, refEngine, CA_SESSION, sessionEngine, sessionFiles, noticesOf, stateWrites, twoRepoGit } from './helpers'
 
 test('setup <folder> keeps the folder, lays out the task files, and keeps a file already there', async ($, on) => {
@@ -3221,7 +3224,7 @@ test('held reports lock the card: only ✉ works (its slot kept blank on every r
   // The manager's rules say how a held report reaches it.
   const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
   expect(rules).toContain('"[dispatch] <id> #<n> <STATUS> — report held (✉)"')
-  expect(rules).toContain('say at most one line to the person')
+  expect(rules).toContain('Say at most one line to the person')
   expect(rules).toContain('reports held for <id>: press ✉ first')
 })
 
@@ -3984,4 +3987,104 @@ test('a push plan as a list: each pushed repo gets its own upstream (none before
   expect(calls.filter(one => one.argv[1] === 'branch').map(one => [one.cwd, ...one.argv.slice(1)].join(' '))).toEqual([`${back} branch --set-upstream-to=origin/IUW-2012 IUW-2012`])
   expect(repos[back]?.upstream).toBe('origin/IUW-2012')
   expect(toasts.at(-1)).toBe(`hand-off-repos: pushed IUW-2012 of ${front} to origin, IUW-2012 of ${back} to origin (upstream now origin/IUW-2012, was none)`)
+})
+
+test('the stale check and the status word the mod writes (pure): staleOf waits STALE_MS from the later of first seen quiet and the last message; working or a question in its own session is not stale; no session is "stopped", an idle one "idle"; rowWithStatusOf sets one row, keeps a BOM, CRLF and the other rows', () => {
+  const row = (id: string, status: string): Task => ({ id, status, where: '', waiting: '', updated: '' })
+  const tasks = [row('A', 'running'), row('B', 'running'), row('C', 'running'), row('D', 'running'), row('E', 'needs you'), row('F', 'done'), row('G', 'blocked'), row('H', '')]
+  const live = { B: { status: 'idle' }, C: { status: 'busy' }, D: { status: 'idle', state: 'blocked' }, E: { status: 'idle' } }
+  here.quietSince = {}
+  here.sentAt = {}
+  const t0 = 1_000_000
+  // First look: the quiet ones (no session, idle; a row with no word is running) are seen, nothing stale yet; needs you, done, blocked are never looked at.
+  expect(staleOf(tasks, live, t0)).toEqual({})
+  expect(Object.keys(here.quietSince).sort()).toEqual(['A', 'B', 'H'])
+  expect(staleOf(tasks, live, t0 + STALE_MS - 1)).toEqual({})
+  // The quiet time is kept across looks: STALE_MS after it was first seen.
+  expect(staleOf(tasks, live, t0 + STALE_MS)).toEqual({ A: 'stopped', B: 'idle', H: 'stopped' })
+  // A message just given (or a hand-off): STALE_MS of grace from then.
+  here.sentAt.A = t0 + STALE_MS
+  expect(staleOf(tasks, live, t0 + STALE_MS + 1000)).toEqual({ B: 'idle', H: 'stopped' })
+  expect(staleOf(tasks, live, t0 + 2 * STALE_MS)).toEqual({ A: 'stopped', B: 'idle', H: 'stopped' })
+  // B works again: no longer stale, and its quiet time starts over when it stops working.
+  expect(staleOf(tasks, { ...live, B: { status: 'busy' } }, t0 + 2 * STALE_MS + 1)).toEqual({ A: 'stopped', H: 'stopped' })
+  expect(here.quietSince.B).toBeUndefined()
+  expect(staleOf(tasks, live, t0 + 2 * STALE_MS + 2)).toEqual({ A: 'stopped', H: 'stopped' })
+  expect(here.quietSince.B).toBe(t0 + 2 * STALE_MS + 2)
+  here.quietSince = {}
+  here.sentAt = {}
+
+  // rowWithStatusOf: the row named (case ignored) gets the word and today's date; Waiting on only where given, a "|" in it made "/".
+  const at = new Date(2026, 11, 15, 10, 0)
+  const text = '\uFEFF# Tasks\r\n\r\n| Id | Status | Where | Waiting on | Updated |\r\n|---|---|---|---|---|\r\n| IUW-1 | needs you | E:\\wt\\a | Pat | 2026-12-01 |\r\n| CA-x | running | E:\\wt\\b | - | 2026-12-02 |\r\n'
+  expect(rowWithStatusOf(text, 'iuw-1', 'running', undefined, at)).toBe(text.replace('| IUW-1 | needs you | E:\\wt\\a | Pat | 2026-12-01 |', '| IUW-1 | running | E:\\wt\\a | Pat | 2026-12-15 |'))
+  expect(rowWithStatusOf(text, 'CA-x', 'needs you', '✉ DONE | #5', at)).toBe(text.replace('| CA-x | running | E:\\wt\\b | - | 2026-12-02 |', '| CA-x | needs you | E:\\wt\\b | ✉ DONE / #5 | 2026-12-15 |'))
+  // Nothing to change, or no such row: undefined (the file is not written).
+  expect(rowWithStatusOf(text, 'CA-x', 'running', undefined, at)).toBeUndefined()
+  expect(rowWithStatusOf(text, 'IUW-2', 'running', undefined, at)).toBeUndefined()
+  // LF files stay LF; a short row is filled out to five cells.
+  expect(rowWithStatusOf('| Id | Status |\n| T | done |\n', 'T', 'running', undefined, at)).toBe('| Id | Status |\n| T | running |  |  | 2026-12-15 |\n')
+})
+
+test('the mod writes running and needs you itself: a delivered start_executor or send_executor sets the row to running, a held report sets needs you with "✉ <STATUS> #<n>" ("⚠ ✉ …" with a warning); a message not delivered changes nothing; a stale running row (staleOf) is drawn red, "stopped?" or "idle?"; the rules say who writes what', async ($, on) => {
+  const files = sessionFiles()
+  const reportsPath = 'C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl'
+  const report = (answer: string): string => `${JSON.stringify({ at: '2026-12-15T01:00:00Z', session: CA_SESSION, answer })}\n`
+  sessionEngine(on, 'C:\\Mgr', files)
+  const look = async (): Promise<void> => {
+    await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+    await settled()
+  }
+  const call = async (tool: string, input: Record<string, unknown>): Promise<string> => String((await $.tool.call({ tool: `mcp__dispatch__${tool}`, ...input } as never)).result ?? '')
+  const now = new Date()
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+  const rowOf = (id: string): string => (files.get('C:\\Mgr\\tasks.md') ?? '').split('\n').find(line => line.startsWith(`| ${id} |`)) ?? ''
+  await look()
+
+  // The rules: the mod writes running and needs you; the manager blocked, done and Waiting on.
+  const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
+  expect(rules).toContain('the mod writes running (a message delivered to the executor by start_executor or send_executor) and needs you (a report held behind ✉) itself')
+  expect(rules).toContain('"stopped?" (no session) or "idle?"')
+  expect(rules).toContain('The mod sets the row back to running once your message is delivered')
+  expect(rules).toContain('Update its Waiting on; the mod sets running once the message is delivered.')
+  expect(rules).not.toContain('Update the row (status, waiting on, updated)')
+
+  // CA-graphmail says needs you; a delivered start makes it running, dated today, its Waiting on kept.
+  expect(rowOf('CA-graphmail')).toBe('| CA-graphmail | needs you | E:\\wt\\CA-be | Pat | 2026-12-04 |')
+  expect(await call('start_executor', { task: 'CA-graphmail', message: '[#5] go' })).toContain('gave it the message')
+  expect(rowOf('CA-graphmail')).toBe(`| CA-graphmail | running | E:\\wt\\CA-be | Pat | ${today} |`)
+
+  // A held report: needs you, waiting on "✉ DONE #5", by the mod.
+  files.set(reportsPath, report('STATUS: DONE #5\nResult: built.'))
+  await look()
+  expect(rowOf('CA-graphmail')).toBe(`| CA-graphmail | needs you | E:\\wt\\CA-be | ✉ DONE #5 | ${today} |`)
+  // ✉ pressed (the report given), then a delivered send_executor: running again.
+  {
+    const pane = await $.ui.mount(PANE)
+    await pane.press({ key: 'mail-CA-graphmail' })
+    await settled()
+    await pane.unmount()
+  }
+  expect(await call('send_executor', { task: 'CA-graphmail', message: '[#6] more' })).toContain('Delivered to dispatch-CA-graphmail.')
+  expect(rowOf('CA-graphmail')).toBe(`| CA-graphmail | running | E:\\wt\\CA-be | ✉ DONE #5 | ${today} |`)
+  // A report with a WARNING line: "⚠ ✉ NEEDS_INPUT #6".
+  files.set(reportsPath, `${files.get(reportsPath) ?? ''}${report('STATUS: NEEDS_INPUT #6\nWARNING: do not deploy yet\nResult: built.')}`)
+  await look()
+  expect(rowOf('CA-graphmail')).toBe(`| CA-graphmail | needs you | E:\\wt\\CA-be | ⚠ ✉ NEEDS_INPUT #6 | ${today} |`)
+  // A message not delivered changes nothing (here: refused while the report is held).
+  expect(await call('send_executor', { task: 'CA-graphmail', message: '[#7] again' })).toContain('reports held')
+  expect(rowOf('CA-graphmail')).toBe(`| CA-graphmail | needs you | E:\\wt\\CA-be | ⚠ ✉ NEEDS_INPUT #6 | ${today} |`)
+
+  // The card's look for a stale running row (staleOf's answer, kept in here.stale by the 5 s look): red "stopped?" / "idle?"; a row with another word keeps its own.
+  const task = (status: string): Task => ({ id: 'T', status, where: '', waiting: '', updated: '' })
+  here.stale = { T: 'stopped' }
+  expect(lookOf(task('running'))).toEqual({ kind: 'blocked', word: 'stopped?', color: '#e5534b' })
+  here.stale = { T: 'idle' }
+  expect(lookOf(task('running'))).toEqual({ kind: 'blocked', word: 'idle?', color: '#e5534b' })
+  expect(lookOf(task('needs you')).word).toBe('needs you')
+  expect(lookOf(task('done')).word).toBe('done')
+  here.stale = {}
+  expect(lookOf(task('running'))).toEqual({ kind: 'running', word: 'running', color: '#4ec98a' })
+  // The other rows are as they were.
+  expect(rowOf('hand-off-repos')).toBe('| hand-off-repos | done | C:\\Users\\me\\claude-code-hand-off | - | 2026-12-03 |')
 })

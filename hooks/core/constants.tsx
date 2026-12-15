@@ -77,6 +77,12 @@ export const here = {
   mode: 'session' as ExecutorMode,
   /** The live executor sessions by task id, as `claude agents --json` last listed them (manager, session mode). */
   sessionsLive: {} as Record<string, Listed>,
+  /** Tasks whose row says running while their executor session is not working (stopped, or live and idle) for longer than STALE_MS: drawn red, "stopped?" / "idle?". */
+  stale: {} as Record<string, 'stopped' | 'idle'>,
+  /** Since when (ms) a running task's session was first seen not working, until it works again. */
+  quietSince: {} as Record<string, number>,
+  /** When the mod last gave a task's executor a message (send/start) or a hand-off restarted it: the stale check waits STALE_MS from then. */
+  sentAt: {} as Record<string, number>,
   /** This session as an executor: its task, for the session id it was found under; task '' where it is none. */
   self: undefined as { sessionId: string; task: string } | undefined,
   /** The fill an executor session last wrote to its ctx.json. */

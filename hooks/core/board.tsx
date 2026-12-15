@@ -175,13 +175,76 @@ export const isDone = (task: Task): boolean => /^done/i.test(task.status)
  */
 export const isGitReady = (task: Task): boolean => isDone(task) || needsPerson(task)
 
-/** How a task's row is drawn: its mark, its word and its color. */
+/** How long a running row's session may be not working before the card says so (a report is given, and the row changed, within one 5 s look). */
+export const STALE_MS = 90_000
+
+/** Whether a row says running (no other status word: needs you, blocked, done). */
+export const isRunningRow = (task: Task): boolean => !needsPerson(task) && !/block|fail/i.test(task.status) && !isDone(task)
+
+/**
+ * How a task's row is drawn: its mark, its word and its color. A row that
+ * says running while its executor session has not been working for STALE_MS
+ * (the stale check, session mode) is red: "stopped?" (no session) or
+ * "idle?" (live, not on a turn), so a running word nobody works under is seen.
+ */
 export function lookOf(task: Task): Look {
   if (needsPerson(task)) return { kind: 'needs', word: 'needs you', color: AMBER }
   if (/block|fail/i.test(task.status)) return { kind: 'blocked', word: 'blocked', color: RED }
   if (isDone(task)) return { kind: 'done', word: 'done', color: MUTED }
+  const stale = here.stale[task.id]
+  if (stale !== undefined) return { kind: 'blocked', word: stale === 'stopped' ? 'stopped?' : 'idle?', color: RED }
 
   return { kind: 'running', word: task.status === '' ? 'running' : task.status, color: GREEN }
+}
+
+/** The day as tasks.md writes it (yyyy-MM-dd, local). */
+const dayOf = (at: Date): string => `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, '0')}-${String(at.getDate()).padStart(2, '0')}`
+
+/**
+ * tasks.md with the row of `id` (case ignored) set to `status` (and its
+ * Waiting on, where given) and updated today; every other line as written
+ * (a BOM, CRLF endings and the other rows kept). Undefined where there is no
+ * such row or nothing changes.
+ */
+export function rowWithStatusOf(text: string, id: string, status: string, waiting: string | undefined, at: Date): string | undefined {
+  const lines = text.split('\n')
+  for (const [n, raw] of lines.entries()) {
+    const cr = raw.endsWith('\r') ? '\r' : ''
+    const line = cr === '' ? raw : raw.slice(0, -1)
+    if (!line.trim().startsWith('|')) continue
+    const cells = line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim())
+    if ((cells[0] ?? '').toLowerCase() !== id.toLowerCase()) continue
+    while (cells.length < 5) cells.push('')
+    const next = [...cells]
+    next[1] = status
+    if (waiting !== undefined) next[3] = waiting.replace(/\|/g, '/')
+    if (next[1] === cells[1] && next[3] === cells[3]) return undefined
+    next[4] = dayOf(at)
+    lines[n] = `| ${next.join(' | ')} |${cr}`
+
+    return lines.join('\n')
+  }
+
+  return undefined
+}
+
+/**
+ * The mod writes a task's status word itself, so it does not hang on the
+ * manager remembering: running when its executor is given a message,
+ * needs you when a report is held for it (with the ✉ waiting-on text). The
+ * board follows at once; the manager still writes Waiting on, blocked and
+ * done by judgment.
+ */
+export async function setTaskStatus($: EngineInterface, id: string, status: string, waiting?: string): Promise<void> {
+  if (here.folder === undefined) return
+  const path = join(here.folder, 'tasks.md')
+  const text = await readText($, path)
+  if (text === undefined) return
+  const next = rowWithStatusOf(text, id, status, waiting, new Date())
+  if (next === undefined) return
+  await $.fs.write(path, next)
+  here.board = { ...here.board, tasks: here.board.tasks.map(task => (task.id.toLowerCase() === id.toLowerCase() ? { ...task, status, ...(waiting === undefined ? {} : { waiting }) } : task)) }
+  $.ui.invalidate('ui.render')
 }
 
 /** The list's order: what needs the person first, what is done last. */

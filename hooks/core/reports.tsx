@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 import { SECRETARY, proposeCapability, requestSecretary, secretaryDirOf, secretaryReported } from './secretary'
-import type { Listed } from './types'
-import { dirOf } from './board'
+import type { Listed, Task } from './types'
+import { dirOf, isRunningRow, setTaskStatus, STALE_MS } from './board'
 import { readText } from './config'
 import { CTX_FILE, DELIVERED, GIVEN_FILE, HELD, HELD_CAP, MAIL_GLYPH, RETRY_MS, SENT_REF_NUMBER, here } from './constants'
 import { openTrustWindow } from './delete'
@@ -351,6 +351,10 @@ export async function deliverReports($: EngineInterface): Promise<void> {
         count += 1
         // The newest HELD_CAP are kept; an older one leaves the list (its line stays in reports.jsonl).
         if (isHeld) held = [...held, at].slice(-HELD_CAP)
+        // A held report: the mod sets the row to needs you, waiting on "✉ <STATUS> #<n>" ("⚠ ✉ …" with a warning), as the manager did by hand.
+        if (isHeld) await setTaskStatus($, task.id, 'needs you', `${warningsOf(report.answer).length > 0 ? '⚠ ' : ''}${MAIL_GLYPH} ${status ?? 'report'}${number === undefined ? '' : ` #${number}`}`).catch(() => undefined)
+        // A hand-off restarts the session (it clears and goes on from the note): no stale alarm while it does.
+        if (status === 'HANDED_OFF') here.sentAt[task.id] = Date.now()
         await keep()
         if (task.id === SECRETARY) await secretaryReported($, here.folder, report.answer).catch(() => undefined)
         if (status !== undefined && number !== undefined) await inRefTurn(() => writeRefLine($, refLineOf(number, new Date(), `from ${task.id}`, `report ${status}`))).catch(() => undefined)
@@ -378,7 +382,7 @@ export async function deliverReports($: EngineInterface): Promise<void> {
   }
 }
 
-/** In the manager, session mode: which tasks have a running executor session, for the cards. */
+/** In the manager, session mode: which tasks have a running executor session, for the cards; and which running rows nobody works under (staleOf). */
 export async function checkSessions($: EngineInterface): Promise<void> {
   const listed = await recentSessions($)
   if (listed === undefined) return
@@ -388,4 +392,34 @@ export async function checkSessions($: EngineInterface): Promise<void> {
     if (one !== undefined) live[task.id] = one
   }
   here.sessionsLive = live
+  const stale = staleOf(here.board.tasks, live, Date.now())
+  if (JSON.stringify(stale) !== JSON.stringify(here.stale)) {
+    here.stale = stale
+    $.ui.invalidate('ui.render')
+  }
+}
+
+/**
+ * The running rows whose executor session has not been working for STALE_MS:
+ * not listed ('stopped'), or listed and idle ('idle'). Working, or waiting on
+ * a question in its own session: not stale. The quiet time counts from when
+ * it was first seen not working, and never from before the mod last gave it a
+ * message (here.sentAt), so a message just sent, a session being woken or a
+ * hand-off clearing its conversation is no alarm; a report written ends the
+ * row's running (needs you) within a 5 s look, long before STALE_MS.
+ */
+export function staleOf(tasks: readonly Task[], live: Readonly<Record<string, Listed>>, now: number): Record<string, 'stopped' | 'idle'> {
+  const stale: Record<string, 'stopped' | 'idle'> = {}
+  const quiet: Record<string, number> = {}
+  for (const task of tasks) {
+    if (!isRunningRow(task)) continue
+    const one = live[task.id]
+    if (one !== undefined && (one.status === 'busy' || one.state === 'blocked')) continue
+    const since = here.quietSince[task.id] ?? now
+    quiet[task.id] = since
+    if (now - Math.max(since, here.sentAt[task.id] ?? 0) >= STALE_MS) stale[task.id] = one === undefined ? 'stopped' : 'idle'
+  }
+  here.quietSince = quiet
+
+  return stale
 }

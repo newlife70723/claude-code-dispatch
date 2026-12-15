@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 import { writePreset } from './permissions'
 import type { ExecutorMode, Listed } from './types'
-import { dirOf, isInManager } from './board'
+import { dirOf, isInManager, setTaskStatus } from './board'
 import { envFolder, readText } from './config'
 import { EXECUTOR_RULES_FILE, EXECUTOR_SETTINGS_FILE, MADE_BY_DISPATCH, REPO_MD_CHOICE, SESSION_LINE, SHARED_RULES, TOOL_PREFIX, here } from './constants'
 import { trustDirOf } from './delete'
@@ -400,10 +400,18 @@ export async function startExecutor($: EngineInterface, id: string, message: str
   await keepConversation($, id, sessionId, sessionId)
   await $.fs.write(join(dirOf(id), START_FILE), `${JSON.stringify({ ...(await startOptionsOf($)), at: new Date().toISOString() }, null, 2)}\n`).catch(() => undefined)
   const sent = await $.session.send({ to: name, text: firstMessageOf(message, taskFolderOf(id)) }).catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
+  if (sent.isDelivered) await markRunning($, id)
 
   return sent.isDelivered
     ? `Started ${name} (session ${sessionId}, in ${cwd}${addDirs.length > 0 ? `, with ${addDirs.join(', ')}` : ''}; ${permissions}) and gave it the message. Its report is held on the card (✉; you get one line) and comes here as "[dispatch] Report from ${id}" when the person presses ✉. The brief's Session line keeps the session.`
     : `Started ${name} (session ${sessionId}, in ${cwd}), but the message was not delivered: ${sent.reason}`
+}
+
+/** A message delivered to a task's executor: its row says running (the mod writes it), and the stale check waits from now. */
+async function markRunning($: EngineInterface, id: string): Promise<void> {
+  here.sentAt[id] = Date.now()
+  delete here.stale[id]
+  await setTaskStatus($, id, 'running').catch(() => undefined)
 }
 
 /** send_executor: the message to the task's executor session, woken from its saved session first where it is not running. */
@@ -427,6 +435,7 @@ export async function sendExecutor($: EngineInterface, id: string, message: stri
       woke += `. It still runs with the options it was started with: ${differs}. A wake cannot change them; to use the new ones, have it hand off, stop it, and start a new executor from the note`
   }
   const sent = await $.session.send({ to: name, text: message }).catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
+  if (sent.isDelivered) await markRunning($, id)
 
   return sent.isDelivered ? `Delivered to ${name}${woke}. Its report is held on the card (✉; you get one line) and comes here as "[dispatch] Report from ${id}" when the person presses ✉.` : `Not delivered to ${name}: ${sent.reason}`
 }
