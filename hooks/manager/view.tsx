@@ -47,7 +47,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
       const count = (kind: Look['kind']): number => tasks.filter(one => lookOf(one).kind === kind).length
       const tiles = [
         { n: count('needs'), word: 'need you', color: AMBER },
-        { n: count('running') + count('blocked'), word: 'working', color: GREEN },
+        { n: count('running') + count('blocked') + count('waiting'), word: 'working', color: GREEN },
         { n: count('done'), word: 'done', color: MUTED },
       ]
       const tileCells = Math.floor((width - 2) / 3)

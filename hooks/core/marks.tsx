@@ -12,7 +12,7 @@ const EDGE_COLOURS = ['#7aa2f7', '#bb9af7', '#2ac3de', '#f7768e', '#73daca', '#e
 /** Where the marks are kept for a mod that draws the transcript (app-look): only this mod writes them. */
 const MARKS = { plugin: 'dispatch', key: 'marks' } as const
 
-const STATUS_WORD = { needs: 'needs you', blocked: 'blocked', running: 'running', done: 'done' } as const
+const STATUS_WORD = { needs: 'needs you', blocked: 'blocked', running: 'running', waiting: 'blocked', done: 'done' } as const
 
 /** A task's edge colour: from its id alone, so it never changes. */
 export function edgeColourOf(id: string): string {

@@ -7,7 +7,7 @@ export type TaskMark = {
   id: string
   /** The edge's colour: the same for the task every time. */
   colour: string
-  /** The status light's colour: amber needs you, green running, red blocked, grey done. */
+  /** The status light's colour: amber needs you, green running, grey-blue blocked (waits for someone else), red failed / stopped? / idle?, grey done. */
   light: string
   /** The status word: `needs you`, `running`, `blocked` or `done`. */
   status: string

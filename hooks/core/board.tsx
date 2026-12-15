@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 import type { Board, ExecutorModel, Look, Progress, Task } from './types'
 import { readText } from './config'
-import { AMBER, COMMIT_PLAN_FILE, CTX_FILE, EXECUTOR_MODELS, GREEN, MUTED, PUSH_PLAN_FILE, RULES_FILE, SHARED_RULES, here } from './constants'
+import { AMBER, COMMIT_PLAN_FILE, CTX_FILE, EXECUTOR_MODELS, GREEN, MUTED, PUSH_PLAN_FILE, RULES_FILE, SHARED_RULES, WAITING, here } from './constants'
 import { lastCtxOf } from './context'
 import { readCommitPlans, readPushPlans } from './plans'
 import { keepExecutorFiles, managerRules, moduleRules } from './rules'
@@ -182,14 +182,17 @@ export const STALE_MS = 90_000
 export const isRunningRow = (task: Task): boolean => !needsPerson(task) && !/block|fail/i.test(task.status) && !isDone(task)
 
 /**
- * How a task's row is drawn: its mark, its word and its color. A row that
- * says running while its executor session has not been working for STALE_MS
- * (the stale check, session mode) is red: "stopped?" (no session) or
- * "idle?" (live, not on a turn), so a running word nobody works under is seen.
+ * How a task's row is drawn: its mark, its word and its color. Red is kept
+ * for what may be wrong: a status that says it failed, and a row that says
+ * running while its executor session has not been working for STALE_MS (the
+ * stale check, session mode): "stopped?" (no session) or "idle?" (live, not
+ * on a turn). A blocked row only waits for someone else: grey-blue
+ * "waiting" (tasks.md keeps the word blocked).
  */
 export function lookOf(task: Task): Look {
   if (needsPerson(task)) return { kind: 'needs', word: 'needs you', color: AMBER }
-  if (/block|fail/i.test(task.status)) return { kind: 'blocked', word: 'blocked', color: RED }
+  if (/fail/i.test(task.status)) return { kind: 'blocked', word: 'failed', color: RED }
+  if (/block/i.test(task.status)) return { kind: 'waiting', word: 'waiting', color: WAITING }
   if (isDone(task)) return { kind: 'done', word: 'done', color: MUTED }
   const stale = here.stale[task.id]
   if (stale !== undefined) return { kind: 'blocked', word: stale === 'stopped' ? 'stopped?' : 'idle?', color: RED }
@@ -303,8 +306,8 @@ export async function setTaskStatus($: EngineInterface, id: string, status: stri
   $.ui.invalidate('ui.render')
 }
 
-/** The list's order: what needs the person first, what is done last. */
-const RANK = { needs: 0, blocked: 1, running: 2, done: 3 } as const
+/** The list's order: what needs the person first, then what may be wrong (red), what runs, what waits for someone else, what is done last. */
+const RANK = { needs: 0, blocked: 1, running: 2, waiting: 3, done: 4 } as const
 
 export const rankOf = (task: Task): number => RANK[lookOf(task).kind]
 

@@ -7,7 +7,7 @@ import type { CheckStandIn, Files, Repo, TwoRepo } from './helpers'
 import { executorPrompt } from '../hooks/core/rules'
 import { ENV_TEMPLATES, envTemplateProblemOf, planFileProblemOf } from '../hooks/core/plans'
 import { drawableOf, drawableText } from '../hooks/shell/pane'
-import { lookOf, nextOf, rowOfNext, rowWithStatusOf, STALE_MS, withMailOf, withoutMailOf } from '../hooks/core/board'
+import { lookOf, nextOf, rankOf, rowOfNext, rowWithStatusOf, STALE_MS, withMailOf, withoutMailOf } from '../hooks/core/board'
 import { staleOf } from '../hooks/core/reports'
 import type { Task } from '../hooks/core/types'
 import { test, RUN, PANE, TASKS, PROGRESS, lastOpen, edgeColourOf, engine, CONFIG, briefFiles, git, settled, gitKeys, blobOf, pinsOf, planGit, handoffFiles, refEngine, CA_SESSION, sessionEngine, sessionFiles, noticesOf, stateWrites, twoRepoGit } from './helpers'
@@ -1913,7 +1913,9 @@ test('the manager gives each task a fixed edge colour and its status light in $.
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
   await settled()
   const after = writes.at(-1)?.tasks['ca-graphmail']
-  expect(after?.light).toBe('#e5534b')
+  // blocked only waits for someone else: grey-blue, its word still "blocked" for app-look.
+  expect(after?.light).toBe('#6f8db5')
+  expect(after?.status).toBe('blocked')
   expect(after?.colour).toBe(before)
   // Nothing changed: nothing written again.
   const count = writes.length
@@ -4122,6 +4124,38 @@ test('a report\'s NEXT line (pure): nextOf reads "<who>: <what>" or none; rowOfN
   // rowWithStatusOf takes Waiting on as a function of the old one, and a status left out keeps the row's.
   const text = '| Id | Status | Where | Waiting on | Updated |\n|---|---|---|---|---|\n| T | needs you | E:\\wt\\t | ✉ DONE #5 · Rex: a b | 2026-12-01 |\n'
   expect(rowWithStatusOf(text, 'T', undefined, withoutMailOf, new Date(2026, 11, 15))).toBe(text.replace('| ✉ DONE #5 · Rex: a b | 2026-12-01 |', '| Rex: a b | 2026-12-15 |'))
+})
+
+test('colours: red only for what may be wrong (failed, stopped?, idle?); blocked only waits for someone else and is drawn grey-blue "waiting", after running and before done; tasks.md keeps the word blocked; the rules say both words', async ($, on) => {
+  const task = (id: string, status: string): Task => ({ id, status, where: '', waiting: '', updated: '' })
+  here.stale = {}
+  expect(lookOf(task('T', 'blocked'))).toEqual({ kind: 'waiting', word: 'waiting', color: '#6f8db5' })
+  expect(lookOf(task('T', 'Blocked (Rex)'))).toEqual({ kind: 'waiting', word: 'waiting', color: '#6f8db5' })
+  expect(lookOf(task('T', 'failed'))).toEqual({ kind: 'blocked', word: 'failed', color: '#e5534b' })
+  expect(lookOf(task('T', 'blocked, build failed'))).toEqual({ kind: 'blocked', word: 'failed', color: '#e5534b' })
+  // A stale running row stays red; needs you amber, done grey as before.
+  here.stale = { T: 'idle' }
+  expect(lookOf(task('T', 'running')).color).toBe('#e5534b')
+  here.stale = {}
+  expect(lookOf(task('T', 'needs you')).color).toBe('#e0af4f')
+  expect(lookOf(task('T', 'done')).color).toBe('#8b93a5')
+  // Order: needs you, red, running, waiting, done.
+  const order = [task('d', 'done'), task('w', 'blocked'), task('r', 'running'), task('f', 'failed'), task('n', 'needs you')].sort((a, b) => rankOf(a) - rankOf(b)).map(one => one.id)
+  expect(order).toEqual(['n', 'f', 'r', 'w', 'd'])
+
+  // On the card: its frame and light grey-blue, its name says "waiting"; tasks.md still says blocked.
+  const files = sessionFiles()
+  files.set('C:\\Mgr\\tasks.md', (files.get('C:\\Mgr\\tasks.md') ?? '').replace('| CA-graphmail | needs you |', '| CA-graphmail | blocked |'))
+  sessionEngine(on, 'C:\\Mgr', files)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const pane = await $.ui.mount(PANE)
+  expect((await pane.find({ key: 'card-CA-graphmail' }))?.props.borderColor).toBe('#6f8db5')
+  expect((await pane.find({ key: 'name-CA-graphmail' }))?.props.label).toBe('Write to CA-graphmail (waiting)')
+  expect((await pane.findAll({ type: 'Text', text: '● ' })).map(one => one.props.color)).toContain('#6f8db5')
+  await pane.unmount()
+  expect(files.get('C:\\Mgr\\tasks.md')).toContain('| CA-graphmail | blocked |')
+  expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('blocked (it waits for someone else; the card draws it grey-blue, "waiting"), failed (something went wrong that someone must look at; red)')
 })
 
 test('the mod writes the row from a report\'s NEXT line when the person presses ✉: the person (personNames from dispatch.json) or the manager needs you, a name blocked, the executor running, none done; held, the ✉ part goes in front of the NEXT text; no NEXT line: only the ✉ part goes and the manager is told; the rules ask for the line', async ($, on) => {

@@ -14,6 +14,9 @@ export const AMBER = '#e0af4f'
 
 export const MUTED = '#8b93a5'
 
+/** A task that only waits for someone else (blocked): a calm grey-blue, so it is not taken for a fault (red) or for done (grey). */
+export const WAITING = '#6f8db5'
+
 /**
  * The hand-off key on a task card, first of its keys (🤝 ✓ ↑), where the hand-off mod is
  * installed and the person said yes to it: the task's executor writes a

@@ -39,7 +39,8 @@ export type Board = {
  */
 export type Config = { folder?: string; taskRoot?: string; taskRoots?: string[]; modules?: Record<string, boolean>; settings?: Record<string, Record<string, unknown>> }
 
-export type Look = { kind: 'needs' | 'blocked' | 'running' | 'done'; word: string; color: string }
+/** kind: needs (amber), blocked (red: failed, stopped?, idle?), running (green), waiting (grey-blue: blocked, waits for someone else), done (grey). */
+export type Look = { kind: 'needs' | 'blocked' | 'running' | 'waiting' | 'done'; word: string; color: string }
 
 /** What a repo has for the git keys: files not committed, and commits not on the remote. */
 export type GitState = { changes: boolean; ahead: boolean }
