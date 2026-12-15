@@ -10,6 +10,9 @@ import type { TaskMarks } from '../types'
  * that takes about 0.6 s, while the machine was busy and the file loaded
  * cold; the whole file takes about 30 s, so 20 s still catches a hang.
  */
+/** The fields an agent of $.agent.list() carries since Claude Code 2.1.347 that the tests do not look at. */
+export const AGENT_DEFAULTS = { kind: 'local_agent' as const, taskStatus: 'running' as const, label: '', startTime: 0, cwd: '', tokenCount: 0, tokenSamples: [] as number[], hasRow: false }
+
 export const TIME_LIMIT_MS = 20_000
 
 /** test, with TIME_LIMIT_MS unless the test gives its own. */
@@ -280,7 +283,7 @@ export function refEngine(on: Parameters<TestBody>[1], root: string, store: Map<
   const prompts: { text: string; context: readonly string[] }[] = []
   const calls: Record<string, unknown>[] = []
   engine(on, files, root, [], store)
-  on('agent.list', () => ({ value: [{ id: 'b1', name: 'IUW-2011-secrets', type: 'dispatch:executor', status: 'running' as const, description: 'IUW' }] }))
+  on('agent.list', () => ({ value: [{ id: 'b1', name: 'IUW-2011-secrets', type: 'dispatch:executor', ...AGENT_DEFAULTS, status: 'running' as const, description: 'IUW' }] }))
   on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not a repo', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('state.set', () => ({ value: { isSet: true as const, version: 1 } }))
   on('prompt.submit', (_, e) => {

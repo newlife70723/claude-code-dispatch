@@ -1,4 +1,4 @@
-import type { Board, ExecutorMode, ExecutorModel, GitState, Listed, Note } from './types'
+import type { Board, ExecutorMode, ExecutorModel, GitState, Growth, Listed, Note } from './types'
 
 export const PANE = 'dispatch'
 
@@ -80,8 +80,10 @@ export const here = {
   mode: 'session' as ExecutorMode,
   /** The live executor sessions by task id, as `claude agents --json` last listed them (manager, session mode). */
   sessionsLive: {} as Record<string, Listed>,
-  /** Tasks whose row says running while their executor session is not working (stopped, or live and idle) for longer than STALE_MS: drawn red, "stopped?" / "idle?". */
-  stale: {} as Record<string, 'stopped' | 'idle'>,
+  /** Tasks whose row says running while their executor session is not working (stopped, or live and idle) for longer than STALE_MS, or works while its conversation has not grown (STUCK_MS, STUCK_TOOL_MS): drawn red, "stopped?" / "idle?" / "stuck?". */
+  stale: {} as Record<string, 'stopped' | 'idle' | 'stuck'>,
+  /** A busy executor session's conversation file as last seen: its size and time, since when (ms) it has not changed, and, once looked at, whether its last turn entry is a tool call with no result yet. */
+  growth: {} as Record<string, Growth>,
   /** Since when (ms) a running task's session was first seen not working, until it works again. */
   quietSince: {} as Record<string, number>,
   /** When the mod last gave a task's executor a message (send/start) or a hand-off restarted it: the stale check waits STALE_MS from then. */

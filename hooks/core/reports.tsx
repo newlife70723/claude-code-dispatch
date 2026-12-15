@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
-import { SECRETARY, proposeCapability, requestSecretary, secretaryDirOf, secretaryReported } from './secretary'
-import type { Listed, Task } from './types'
+import { SECRETARY, conversationPathOf, homeOf, proposeCapability, requestSecretary, secretaryDirOf, secretaryReported } from './secretary'
+import type { Growth, Listed, Task } from './types'
 import { dirOf, isRunningRow, nextOf, personNamesOf, rowOfNext, setTaskStatus, STALE_MS, withMailOf, withoutMailOf } from './board'
 import { readText } from './config'
 import { CTX_FILE, DELIVERED, GIVEN_FILE, HELD, HELD_CAP, MAIL_GLYPH, RETRY_MS, SENT_REF_NUMBER, here } from './constants'
@@ -420,11 +420,94 @@ export async function checkSessions($: EngineInterface): Promise<void> {
     if (one !== undefined) live[task.id] = one
   }
   here.sessionsLive = live
-  const stale = staleOf(here.board.tasks, live, Date.now())
+  const stuck = await stuckCheck($, here.board.tasks, live).catch(() => ({}))
+  const stale = { ...staleOf(here.board.tasks, live, Date.now()), ...stuck }
   if (JSON.stringify(stale) !== JSON.stringify(here.stale)) {
     here.stale = stale
     $.ui.invalidate('ui.render')
   }
+}
+
+/** How long a working executor session's conversation may stay unchanged before its card says "stuck?"; and while its last entry is a tool call with no result yet (a build, a test run, a subagent). */
+export const STUCK_MS = 10 * 60_000
+
+export const STUCK_TOOL_MS = 30 * 60_000
+
+/**
+ * Whether a conversation's last turn entry (its last "assistant" or "user"
+ * line, a subagent's sidechain left out) is a tool call that has no result
+ * yet: then the session waits on the tool, not on the model. A line that is
+ * no JSON (a line being written) is skipped.
+ */
+export function isInToolCallOf(text: string): boolean {
+  const lines = text.split('\n')
+  for (let at = lines.length - 1; at >= 0; at -= 1) {
+    const line = (lines[at] ?? '').trim()
+    if (line === '') continue
+    let entry: { type?: unknown; isSidechain?: unknown; message?: { content?: unknown } }
+    try {
+      entry = JSON.parse(line) as typeof entry
+    } catch {
+      continue
+    }
+    if ((entry.type !== 'assistant' && entry.type !== 'user') || entry.isSidechain === true) continue
+    const content = entry.message?.content
+
+    return entry.type === 'assistant' && Array.isArray(content) && content.some(part => (part as { type?: unknown } | null)?.type === 'tool_use')
+  }
+
+  return false
+}
+
+/** A conversation file's growth record after one more look: the same one while its size and time are unchanged, else a new one from now. */
+export const grownOf = (old: Growth | undefined, size: number, mtimeMs: number, now: number): Growth =>
+  old !== undefined && old.size === size && old.mtimeMs === mtimeMs ? old : { size, mtimeMs, since: now }
+
+/**
+ * What the stuck check makes of a working session's growth record: fine; due
+ * a look at its last entry (quiet for STUCK_MS, not looked at yet); or stuck
+ * (quiet STUCK_MS, or STUCK_TOOL_MS while a tool call has not returned). The
+ * quiet time never counts from before the mod last gave it a message.
+ */
+export function stuckStateOf(growth: Growth, sentAt: number, now: number): 'fine' | 'look' | 'stuck' {
+  const quiet = now - Math.max(growth.since, sentAt)
+  if (quiet < STUCK_MS) return 'fine'
+  if (growth.inTool === undefined) return 'look'
+
+  return quiet >= (growth.inTool ? STUCK_TOOL_MS : STUCK_MS) ? 'stuck' : 'fine'
+}
+
+/**
+ * The running rows whose executor session says it works (busy, no question
+ * open) while its conversation file has not changed for STUCK_MS (STUCK_TOOL_MS
+ * while a tool call has not returned): 'stuck'. Each 5 s look stats the file
+ * (size and time only); the file is read once, when the quiet time first
+ * reaches STUCK_MS, to see whether a tool call runs. Time from $.clock.
+ */
+export async function stuckCheck($: EngineInterface, tasks: readonly Task[], live: Readonly<Record<string, Listed>>): Promise<Record<string, 'stuck'>> {
+  const stuck: Record<string, 'stuck'> = {}
+  const growth: Record<string, Growth> = {}
+  const home = await homeOf($)
+  const now = await $.clock.now()
+  for (const task of tasks) {
+    const one = live[task.id]
+    if (home === undefined || !isRunningRow(task) || one === undefined || one.status !== 'busy' || one.state === 'blocked' || one.cwd === undefined || one.sessionId === undefined) continue
+    const path = conversationPathOf(home, one.cwd, one.sessionId)
+    const stat = await $.fs.stat(path).catch(() => undefined)
+    if (stat === undefined) continue
+    let seen = grownOf(here.growth[task.id], stat.size, stat.mtimeMs, now)
+    let state = stuckStateOf(seen, here.sentAt[task.id] ?? 0, now)
+    if (state === 'look') {
+      const text = await readText($, path)
+      seen = { ...seen, inTool: text === undefined ? true : isInToolCallOf(text) }
+      state = stuckStateOf(seen, here.sentAt[task.id] ?? 0, now)
+    }
+    growth[task.id] = seen
+    if (state === 'stuck') stuck[task.id] = 'stuck'
+  }
+  here.growth = growth
+
+  return stuck
 }
 
 /**

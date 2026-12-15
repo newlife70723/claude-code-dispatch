@@ -59,6 +59,9 @@ export type GitState = { changes: boolean; ahead: boolean }
 export type ExecutorMode = 'session' | 'subagent'
 
 /** One session as `claude agents --json` lists it; `pid` only while it runs. */
+/** A busy executor session's conversation file as the stuck check last saw it. */
+export type Growth = { size: number; mtimeMs: number; since: number; inTool?: boolean }
+
 export type Listed = { id?: string; name?: string; sessionId?: string; status?: string; state?: string; pid?: number; cwd?: string }
 
 export type Note = { date: string; task?: string; text: string; isPinned: boolean; line: string }

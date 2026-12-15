@@ -8,9 +8,9 @@ import { executorPrompt } from '../hooks/core/rules'
 import { ENV_TEMPLATES, envTemplateProblemOf, planFileProblemOf } from '../hooks/core/plans'
 import { drawableOf, drawableText } from '../hooks/shell/pane'
 import { lookOf, nextOf, rankOf, rowOfNext, rowWithStatusOf, STALE_MS, withMailOf, withoutMailOf } from '../hooks/core/board'
-import { staleOf } from '../hooks/core/reports'
+import { grownOf, isInToolCallOf, staleOf, STUCK_MS, STUCK_TOOL_MS, stuckStateOf } from '../hooks/core/reports'
 import type { Task } from '../hooks/core/types'
-import { test, RUN, PANE, TASKS, PROGRESS, lastOpen, edgeColourOf, engine, CONFIG, briefFiles, git, settled, gitKeys, blobOf, pinsOf, planGit, handoffFiles, refEngine, CA_SESSION, sessionEngine, sessionFiles, noticesOf, stateWrites, twoRepoGit } from './helpers'
+import { test, AGENT_DEFAULTS, RUN, PANE, TASKS, PROGRESS, lastOpen, edgeColourOf, engine, CONFIG, briefFiles, git, settled, gitKeys, blobOf, pinsOf, planGit, handoffFiles, refEngine, CA_SESSION, sessionEngine, sessionFiles, noticesOf, stateWrites, twoRepoGit } from './helpers'
 
 test('setup <folder> keeps the folder, lays out the task files, and keeps a file already there', async ($, on) => {
   const files: Files = new Map([['C:\\Mgr\\tasks.md', 'mine']])
@@ -1082,9 +1082,9 @@ test("a live executor's context fill shows on its task's card; a finished one, o
     ['C:\\Mgr\\tasks.md', TASKS],
   ])
   const agents = [
-    { id: 'a1', name: 'CA-graphmail', type: 'dispatch:executor', status: 'running' as const, description: 'CA-graphmail' },
-    { id: 'a2', name: 'IUW-2011-secrets', type: 'dispatch:executor', status: 'completed' as const, description: 'IUW' },
-    { id: 'a3', name: 'hand-off-repos', type: 'dispatch:executor', status: 'running' as const, description: 'hand-off' },
+    { id: 'a1', name: 'CA-graphmail', type: 'dispatch:executor', ...AGENT_DEFAULTS, status: 'running' as const, description: 'CA-graphmail' },
+    { id: 'a2', name: 'IUW-2011-secrets', type: 'dispatch:executor', ...AGENT_DEFAULTS, status: 'completed' as const, description: 'IUW' },
+    { id: 'a3', name: 'hand-off-repos', type: 'dispatch:executor', ...AGENT_DEFAULTS, status: 'running' as const, description: 'hand-off' },
   ]
   engine(on, files, 'C:\\Mgr')
   on('agent.list', () => ({ value: agents }))
@@ -1116,7 +1116,7 @@ test('an executor that reports keeps its last fill in ctx.json; the card shows i
     ['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })],
     ['C:\\Mgr\\tasks.md', TASKS],
   ])
-  const agents = [{ id: 'a1', name: 'CA-graphmail', type: 'dispatch:executor', status: 'running' as 'running' | 'idle' | 'completed', description: 'CA-graphmail' }]
+  const agents = [{ id: 'a1', name: 'CA-graphmail', type: 'dispatch:executor', ...AGENT_DEFAULTS, status: 'running' as 'running' | 'idle' | 'completed', description: 'CA-graphmail' }]
   let tokens = 90_000
   engine(on, files, 'C:\\Mgr')
   on('agent.list', () => ({ value: agents }))
@@ -1235,9 +1235,9 @@ test("an executor's fill is measured against its own model's window, not the ses
     ['C:\\Mgr\\tasks.md', TASKS],
   ])
   const agents = [
-    { id: 'a1', name: 'CA-graphmail', type: 'dispatch:executor', status: 'running' as const, description: 'CA-graphmail' },
-    { id: 'a2', name: 'IUW-2011-secrets', type: 'dispatch:executor', status: 'running' as const, description: 'IUW' },
-    { id: 'a3', name: 'hand-off-repos', type: 'dispatch:executor', status: 'running' as const, description: 'hand-off' },
+    { id: 'a1', name: 'CA-graphmail', type: 'dispatch:executor', ...AGENT_DEFAULTS, status: 'running' as const, description: 'CA-graphmail' },
+    { id: 'a2', name: 'IUW-2011-secrets', type: 'dispatch:executor', ...AGENT_DEFAULTS, status: 'running' as const, description: 'IUW' },
+    { id: 'a3', name: 'hand-off-repos', type: 'dispatch:executor', ...AGENT_DEFAULTS, status: 'running' as const, description: 'hand-off' },
   ]
   // The session (the main loop) runs on a 200,000 model.
   const modelOf: Record<string, string> = { main: 'claude-sonnet-4-5', a1: 'claude-opus-5-5', a2: 'claude-sonnet-4-5', a3: 'some-new-model' }
@@ -1286,7 +1286,7 @@ test('hand-off found: the pane asks once; YES puts 🤝 before ✓ and ↑, pres
   const files = handoffFiles()
   engine(on, files, 'C:\\Mgr', [], store)
   on('command.list', () => ({ value: [{ name: 'handoff', description: 'Compact by hand-off', source: 'plugin' as const }] }))
-  const agents = [{ id: 'b1', name: 'IUW-2011-secrets', type: 'dispatch:executor', status: 'pending' as const, description: 'IUW' }]
+  const agents = [{ id: 'b1', name: 'IUW-2011-secrets', type: 'dispatch:executor', ...AGENT_DEFAULTS, status: 'pending' as const, description: 'IUW' }]
   on('agent.list', () => ({ value: agents }))
   on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not a repo', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('prompt.fill', (_, e) => {
@@ -1690,10 +1690,10 @@ test("auto hand-off: an executor whose context reaches its repo's auto fill read
   on('command.list', () => ({ value: [{ name: 'handoff', description: 'Compact by hand-off', source: 'plugin' as const }] }))
   on('agent.list', () => ({
     value: [
-      { id: 'a1', name: 'CA-graphmail', type: 'dispatch:executor', status: 'running' as const, description: 'CA' },
+      { id: 'a1', name: 'CA-graphmail', type: 'dispatch:executor', ...AGENT_DEFAULTS, status: 'running' as const, description: 'CA' },
       // An executor of a task with no repo, and an agent of another kind named as the task: neither is ever told.
-      { id: 'a2', name: 'hand-off-repos', type: 'dispatch:executor', status: 'running' as const, description: 'no repo' },
-      { id: 'a3', name: 'CA-graphmail', type: 'general-purpose', status: 'running' as const, description: 'other' },
+      { id: 'a2', name: 'hand-off-repos', type: 'dispatch:executor', ...AGENT_DEFAULTS, status: 'running' as const, description: 'no repo' },
+      { id: 'a3', name: 'CA-graphmail', type: 'general-purpose', ...AGENT_DEFAULTS, status: 'running' as const, description: 'other' },
     ],
   }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200_000 }, rateLimits: [] } }))
@@ -1765,9 +1765,9 @@ test('an executor started with no name is found by its agent id (the Agent resul
   on('command.list', () => ({ value: [{ name: 'handoff', description: 'Compact by hand-off', source: 'plugin' as const }] }))
   // No names: u1 was started by an Agent call this session saw; adba238dda4236fd6 is the one on CA-graphmail's brief.
   const agents = [
-    { id: 'u1', type: 'dispatch:executor', status: 'running' as 'running' | 'idle', description: 'IUW' },
-    { id: 'adba238dda4236fd6', type: 'dispatch:executor', status: 'running' as 'running' | 'idle', description: 'CA' },
-    { id: 'u9', type: 'dispatch:executor', status: 'running' as 'running' | 'idle', description: 'unknown' },
+    { id: 'u1', type: 'dispatch:executor', ...AGENT_DEFAULTS, status: 'running' as 'running' | 'idle', description: 'IUW' },
+    { id: 'adba238dda4236fd6', type: 'dispatch:executor', ...AGENT_DEFAULTS, status: 'running' as 'running' | 'idle', description: 'CA' },
+    { id: 'u9', type: 'dispatch:executor', ...AGENT_DEFAULTS, status: 'running' as 'running' | 'idle', description: 'unknown' },
   ]
   on('agent.list', () => ({ value: agents }))
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200_000 }, rateLimits: [] } }))
@@ -1889,7 +1889,7 @@ test('the manager gives each task a fixed edge colour and its status light in $.
   const files = handoffFiles()
   files.set('C:\\Mgr\\tasks\\CA-graphmail\\brief.md', '# CA-graphmail\n\n- Repo / worktree: E:\\wt\\CA-be\n- Executor: a3new (earlier: a2old, a1first). After a restart, resume it.\n')
   engine(on, files, 'C:\\Mgr')
-  on('agent.list', () => ({ value: [{ id: 'b1', name: 'IUW-2011-secrets', type: 'dispatch:executor', status: 'running' as const, description: 'IUW' }] }))
+  on('agent.list', () => ({ value: [{ id: 'b1', name: 'IUW-2011-secrets', type: 'dispatch:executor', ...AGENT_DEFAULTS, status: 'running' as const, description: 'IUW' }] }))
   on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: 'not a repo', isStdoutTruncated: false, isStderrTruncated: false } }))
   const writes = stateWrites(on)
 
@@ -4124,6 +4124,84 @@ test('a report\'s NEXT line (pure): nextOf reads "<who>: <what>" or none; rowOfN
   // rowWithStatusOf takes Waiting on as a function of the old one, and a status left out keeps the row's.
   const text = '| Id | Status | Where | Waiting on | Updated |\n|---|---|---|---|---|\n| T | needs you | E:\\wt\\t | ✉ DONE #5 · Rex: a b | 2026-12-01 |\n'
   expect(rowWithStatusOf(text, 'T', undefined, withoutMailOf, new Date(2026, 11, 15))).toBe(text.replace('| ✉ DONE #5 · Rex: a b | 2026-12-01 |', '| Rex: a b | 2026-12-15 |'))
+})
+
+test('stuck? (pure): a conversation whose last turn entry is a tool call with no result is inside a tool call (a sidechain, other entry kinds and a half-written line skipped); growth starts again whenever size or time change; quiet 10 min: look once, then stuck, or 30 min inside a tool call; never counted from before the last message', () => {
+  const line = (entry: Record<string, unknown>): string => JSON.stringify(entry)
+  const toolUse = line({ type: 'assistant', message: { content: [{ type: 'text', text: 'running the tests' }, { type: 'tool_use', id: 't1', name: 'Bash' }] } })
+  const toolResult = line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1' }] } })
+  const text = line({ type: 'assistant', message: { content: [{ type: 'text', text: 'thinking aloud' }] } })
+  const others = [line({ type: 'attachment' }), line({ type: 'api-request', id: 'r' }), line({ type: 'user', isSidechain: true, message: { content: [{ type: 'tool_result' }] } }), '{"type":"user","mess']
+  expect(isInToolCallOf([toolResult, toolUse, ...others, ''].join('\n'))).toBe(true)
+  expect(isInToolCallOf([toolUse, toolResult, ...others].join('\n'))).toBe(false)
+  expect(isInToolCallOf([toolUse, text].join('\r\n'))).toBe(false)
+  expect(isInToolCallOf('')).toBe(false)
+  // grownOf: the same record while nothing changed; a new one from now on any change.
+  const first = grownOf(undefined, 100, 5, 1000)
+  expect(first).toEqual({ size: 100, mtimeMs: 5, since: 1000 })
+  const looked = { ...first, inTool: false }
+  expect(grownOf(looked, 100, 5, 9000)).toBe(looked)
+  expect(grownOf(looked, 120, 5, 9000)).toEqual({ size: 120, mtimeMs: 5, since: 9000 })
+  expect(grownOf(looked, 100, 6, 9000)).toEqual({ size: 100, mtimeMs: 6, since: 9000 })
+  // stuckStateOf: STUCK_MS 10 min, STUCK_TOOL_MS 30 min.
+  expect([STUCK_MS, STUCK_TOOL_MS]).toEqual([600_000, 1_800_000])
+  const at = (minutes: number): number => 1000 + minutes * 60_000
+  expect(stuckStateOf(first, 0, at(9.9))).toBe('fine')
+  expect(stuckStateOf(first, 0, at(10))).toBe('look')
+  expect(stuckStateOf({ ...first, inTool: false }, 0, at(10))).toBe('stuck')
+  expect(stuckStateOf({ ...first, inTool: true }, 0, at(29.9))).toBe('fine')
+  expect(stuckStateOf({ ...first, inTool: true }, 0, at(30))).toBe('stuck')
+  // A message sent later: counted from it.
+  expect(stuckStateOf({ ...first, inTool: false }, at(5), at(14.9))).toBe('fine')
+  expect(stuckStateOf({ ...first, inTool: false }, at(5), at(15))).toBe('stuck')
+})
+
+test('stuck?: a running row whose executor session says busy while its conversation file has not grown for 10 minutes is drawn red "stuck?"; 30 minutes while a tool call has not returned; any growth, a question open in its session, or an idle session clears it; the file is read only once per quiet spell', async ($, on) => {
+  const files = sessionFiles()
+  const conversation = 'C:\\Home\\.claude\\projects\\C--Mgr-tasks-IUW-2011-secrets\\s-2011.jsonl'
+  const line = (entry: Record<string, unknown>): string => `${JSON.stringify(entry)}\n`
+  const toolUse = line({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash' }] } })
+  const toolResult = line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1' }] } })
+  files.set(conversation, toolUse + toolResult)
+  const session = { id: '2011aaaa', name: 'dispatch-IUW-2011-secrets', sessionId: 's-2011', pid: 7, status: 'busy', state: 'idle', cwd: 'C:\\Mgr\\tasks\\IUW-2011-secrets' }
+  const { listed } = sessionEngine(on, 'C:\\Mgr', files, { listed: [session] })
+  let now = 50_000_000
+  on('clock.now', () => ({ value: now }))
+  const look = async (minutes: number): Promise<string> => {
+    now += minutes * 60_000
+    await $.command.run({ command: 'dispatch', args: '', ...RUN })
+    await settled()
+    const pane = await $.ui.mount(PANE)
+    const label = String((await pane.find({ key: 'name-IUW-2011-secrets' }))?.props.label ?? '')
+    await pane.unmount()
+    return label
+  }
+  // Quiet under 10 minutes: running.
+  expect(await look(0)).toBe('Write to IUW-2011-secrets (running)')
+  expect(await look(9)).toBe('Write to IUW-2011-secrets (running)')
+  // 10 minutes, its last entry a tool result (the model's turn): read once, stuck?, red.
+  expect(await look(1)).toBe('Write to IUW-2011-secrets (stuck?)')
+  // Read once per quiet spell: the same size and time with a tool call last now is not read again (it would say running).
+  files.set(conversation, toolResult + toolUse)
+  expect(await look(1)).toBe('Write to IUW-2011-secrets (stuck?)')
+  // It grows: running again at once.
+  files.set(conversation, (files.get(conversation) ?? '') + toolUse)
+  expect(await look(0)).toBe('Write to IUW-2011-secrets (running)')
+  // Now inside a tool call: no alarm at 10 or 29 minutes, stuck? at 30.
+  expect(await look(10)).toBe('Write to IUW-2011-secrets (running)')
+  expect(await look(19)).toBe('Write to IUW-2011-secrets (running)')
+  expect(await look(1)).toBe('Write to IUW-2011-secrets (stuck?)')
+  // A question open in its own session: waiting on the person, not stuck.
+  session.state = 'blocked'
+  expect(await look(1)).toBe('Write to IUW-2011-secrets (running)')
+  // Busy again on a file that has not grown: the quiet spell starts again from now.
+  session.state = 'idle'
+  expect(await look(0)).toBe('Write to IUW-2011-secrets (running)')
+  // Gone from the list: the stale check's own word, never stuck?.
+  listed.splice(0, listed.length)
+  expect(await look(60)).not.toContain('stuck?')
+  // The rules name it.
+  expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('"stuck?" (the session says it works, but its conversation has not grown for 10 minutes, 30 while a tool call runs)')
 })
 
 test('colours: red only for what may be wrong (failed, stopped?, idle?); blocked only waits for someone else and is drawn grey-blue "waiting", after running and before done; tasks.md keeps the word blocked; the rules say both words', async ($, on) => {

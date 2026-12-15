@@ -278,7 +278,7 @@ export async function secretaryLive($: EngineInterface, folder: string): Promise
 export const backgroundedIdOf = (out: string): string | undefined => /backgrounded\s*·\s*([0-9a-f]{6,})/i.exec(out)?.[1]?.toLowerCase()
 
 /** The home folder (USERPROFILE, else HOME), where Claude keeps conversations and background jobs. */
-async function homeOf($: EngineInterface): Promise<string | undefined> {
+export async function homeOf($: EngineInterface): Promise<string | undefined> {
   return (await $.env.get('USERPROFILE').catch(() => undefined)) ?? (await $.env.get('HOME').catch(() => undefined))
 }
 

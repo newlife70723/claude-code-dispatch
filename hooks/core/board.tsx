@@ -186,7 +186,8 @@ export const isRunningRow = (task: Task): boolean => !needsPerson(task) && !/blo
  * for what may be wrong: a status that says it failed, and a row that says
  * running while its executor session has not been working for STALE_MS (the
  * stale check, session mode): "stopped?" (no session) or "idle?" (live, not
- * on a turn). A blocked row only waits for someone else: grey-blue
+ * on a turn); or says it works while its conversation has not grown for
+ * STUCK_MS (STUCK_TOOL_MS inside a tool call): "stuck?". A blocked row only waits for someone else: grey-blue
  * "waiting" (tasks.md keeps the word blocked).
  */
 export function lookOf(task: Task): Look {
@@ -195,7 +196,7 @@ export function lookOf(task: Task): Look {
   if (/block/i.test(task.status)) return { kind: 'waiting', word: 'waiting', color: WAITING }
   if (isDone(task)) return { kind: 'done', word: 'done', color: MUTED }
   const stale = here.stale[task.id]
-  if (stale !== undefined) return { kind: 'blocked', word: stale === 'stopped' ? 'stopped?' : 'idle?', color: RED }
+  if (stale !== undefined) return { kind: 'blocked', word: `${stale}?`, color: RED }
 
   return { kind: 'running', word: task.status === '' ? 'running' : task.status, color: GREEN }
 }
