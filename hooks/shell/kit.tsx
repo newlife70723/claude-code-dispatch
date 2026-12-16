@@ -4,7 +4,7 @@ import { centredOf, shortPathOf } from '../core/draw'
 import { fit } from '../core/util'
 import { CALM, INK, TRACK } from '../core/constants'
 
-/** Every framed key's inside, in cells (README, Design: rows and width): ' + NEW TASK ' and ' ▸ HAND-OFF ', the longest labels, with a cell each side. */
+/** Every framed key's inside, in cells (README, Design: rows and width): ' + NEW TASK ', the longest label, with a cell each side. */
 export const KEY_INNER = 12
 
 /** The components the engine gives a render: Box, Text, Button. */
@@ -29,7 +29,7 @@ export function designKitOf(ui: Ui) {
      */
     const keyButton = (key: string, name: string, label: string, tint: string, press: () => void) => keyOf([{ key, name, text: label, press }], tint)
     /** The cells inside the keys of one row (README, Design): the row's widest label and one cell each side, so it never touches the frame. */
-    /** A framed key's inside: one width for every framed key in the pane (KEY_INNER: the longest of + NEW TASK, ≡ RESTORE, SNAPSHOT, ARCHIVE, DELETE, ▸ HAND-OFF and a cell each side), wider only for a longer label. */
+    /** A framed key's inside: one width for every framed key in the pane (KEY_INNER: the longest of + NEW TASK and ≡ RESTORE and a cell each side), wider only for a longer label. */
     const keyCellsOf = (texts: string[]): number => Math.max(KEY_INNER, ...texts.map(text => text.trim().length + 2))
     /** A key's label in `cells` (README, Design): with a prefix (≡ opens, + creates, ▸ runs) left, one cell in; a plain label centred. */
     const labelIn = (text: string, cells: number): string => {
@@ -127,6 +127,32 @@ export function designKitOf(ui: Ui) {
       )
     }
     /**
+     * An action row (README, Design: action rows), drawn as a card row: the action's name as a chip in
+     * its tint at the left, a strip on its own ground with the folder it acts on (cut from the left, its
+     * end kept), the action's glyph at the right end in the column of a card's keys. No frame. The whole
+     * row is one key: a press anywhere on it runs the action. With no press (refused now) the row is dim
+     * and no key. `cells`: the row's width; `ground`: the strip's ground.
+     */
+    const actionRowOf = (row: { key: string; name: string; label: string; tint: string; glyph: string; path: string; cells: number; chipCells: number; ground: string; dimGround: string; ink: string; press?: () => void }) => {
+      const press = row.press
+      const isDim = press === undefined
+      const stripCells = Math.max(4, row.cells - row.chipCells - 3)
+      const path = shortPathOf(row.path, stripCells - 2)
+      const parts = [
+        <Text key="chip" backgroundColor={isDim ? TRACK : row.tint} color={isDim ? MUTED : INK} weight="bold">{` ${row.label}`.padEnd(row.chipCells)}</Text>,
+        <Text key="strip" backgroundColor={isDim ? row.dimGround : row.ground} color={isDim ? TRACK : row.ink}>{` ${path}`.padEnd(stripCells)}</Text>,
+        <Text key="glyph" color={isDim ? TRACK : row.tint} weight="bold">{` ${row.glyph} `}</Text>,
+      ]
+
+      return press === undefined ? (
+        <Box key={`${row.key}-dim`} flexDirection="row">{parts}</Box>
+      ) : (
+        <Button key={row.key} plain label={row.name} onPress={press}>
+          {parts}
+        </Button>
+      )
+    }
+    /**
      * A panel row: its name (9 cells), the value cut to fit (a path keeps its
      * end), and ✎ at the right end where it can be changed. `outer`: the cells
      * the panel itself has.
@@ -145,7 +171,7 @@ export function designKitOf(ui: Ui) {
       </Box>
     )
 
-    return { chip, keyButton, keyCellsOf, labelIn, keyOf, panelOf, groundPanelOf, panelLine }
+    return { chip, keyButton, keyCellsOf, labelIn, keyOf, panelOf, groundPanelOf, actionRowOf, panelLine }
 }
 
 /** What designKitOf gives. */

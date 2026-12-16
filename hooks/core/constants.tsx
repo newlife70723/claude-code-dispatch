@@ -290,12 +290,16 @@ export const HANDOFF_YES = ' YES '
 export const HANDOFF_NO = ' NOT NOW '
 
 /** The key in the open card's HAND-OFF tab: does what » does ("Hand off <id>" in the prompt). */
-export const HANDOFF_KEY = ' ▸ HAND-OFF '
+export const HANDOFF_KEY = ' HAND-OFF '
 
 /** The open card's keys under its header: snapshot (once 📸 on the row), archive (a done task) and delete (once 🗑 on the row). */
 export const SNAPSHOT_KEY = ' SNAPSHOT '
 export const ARCHIVE_KEY = ' ARCHIVE '
 export const DELETE_KEY = ' DELETE '
+/** The glyphs at the right end of the open card's action rows (README, Design: action rows): one cell each, text glyphs (no emoji form). */
+export const SNAPSHOT_GLYPH = '▣'
+export const ARCHIVE_GLYPH = '▤'
+export const DELETE_GLYPH = '✕'
 
 /** What NEW TASK puts in the prompt: the person writes the rest and sends it. */
 export const NEW_TASK_TEXT = 'New task: '

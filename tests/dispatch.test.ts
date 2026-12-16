@@ -1634,22 +1634,33 @@ test("the open card: its panel first, with TASK and HAND-OFF tabs in its title (
   expect(texts).not.toContain(' ≡ HAND-OFF ')
   expect(texts).not.toContain(' ▸ HAND-OFF ')
   expect(await ca.find({ type: 'Button', key: 'handoff-key-CA-graphmail' })).toBeUndefined()
-  // The TASK panel comes first, above the keys.
-  const keysAt = texts.findIndex(one => /^[ │]+(ARCHIVE|DELETE) *│?$/.test(one))
+  // The TASK panel comes first, above its action rows (README, Design: action rows).
+  const keysAt = texts.findIndex(one => /^ (SNAPSHOT|ARCHIVE|DELETE) *$/.test(one))
   expect(texts.indexOf('where    E:\\wt\\CA-be')).toBeGreaterThan(-1)
   expect(texts.indexOf('where    E:\\wt\\CA-be')).toBeLessThan(keysAt)
-  // One row: ARCHIVE and DELETE (and SNAPSHOT where shown), one width.
-  const topsOf = (pattern: RegExp) => texts.filter((one, at) => /^╭─+╮$/.test(one) && (pattern.test(texts[at + 1] ?? '') || pattern.test(texts[at + 2] ?? '')))
-  const familyTops = topsOf(/^[ │]+(SNAPSHOT|ARCHIVE|DELETE) *│?$/)
-  expect(familyTops.length).toBeGreaterThanOrEqual(2)
-  expect(new Set(familyTops).size).toBe(1)
-  const rowBoxes = (await ca.findAll({ type: 'Box' })).filter(one => typeof one.key === 'string' && /^card-keys-CA-graphmail-\d+$/.test(one.key))
-  expect(rowBoxes.map(one => one.key)).toEqual(['card-keys-CA-graphmail-0'])
-  // A tab's actions sit at its bottom-right: the keys are the TASK tab's last row, right-aligned, after its facts.
-  expect(rowBoxes[0]?.props?.justifyContent).toBe('flex-end')
   expect(texts.indexOf('updated  2026-12-04')).toBeLessThan(keysAt)
+  // Each action a row of its own, as a card row: the name as a chip in its tint, the folder the task goes to on a strip, its glyph at the right end; no frame.
+  const actionRows = async (pane: typeof ca) => {
+    const all = await pane.findAll({ type: 'Text' })
+    return all.flatMap((one, at) => (/^ (SNAPSHOT|ARCHIVE|DELETE) *$/.test(one.text ?? '') ? [[one, all[at + 1], all[at + 2]] as const] : []))
+  }
+  const rowsNow = await actionRows(ca)
+  expect(rowsNow.map(([name]) => (name.text ?? '').trim())).toEqual(['ARCHIVE', 'DELETE'])
+  const [archiveRow, deleteRow] = rowsNow
+  expect([deleteRow?.[0].text, deleteRow?.[0].props.backgroundColor, deleteRow?.[1]?.text?.trim(), deleteRow?.[2]?.text, deleteRow?.[2]?.props.color]).toEqual([' DELETE   ', '#e5534b', 'C:\\Mgr\\tasks\\_trash', ' \u2715 ', '#e5534b'])
+  // Each row as wide as the panel's inside: the chip 10, the strip, the glyph 3.
+  for (const row of rowsNow) expect(row.map(one => (one?.text ?? '').length).reduce((sum, n) => sum + n, 0)).toBe(53 - 4 - 4)
+  // ARCHIVE on a task not done: the whole row dim (grey chip, grey glyph), and no key.
+  expect([archiveRow?.[0].props.backgroundColor, archiveRow?.[2]?.text, archiveRow?.[2]?.props.color]).toEqual(['#4a5060', ' \u25a4 ', '#4a5060'])
+  expect(await ca.find({ type: 'Button', key: 'archive-CA-graphmail' })).toBeUndefined()
+  // DELETE: one key for the whole row (chip, strip and glyph inside it).
+  const deleteKey = await ca.find({ type: 'Button', key: 'delete-CA-graphmail' })
+  expect(deleteKey?.props.label).toBe('Delete CA-graphmail')
+  // No framed key left in the TASK tab.
+  expect(texts.some(one => /^[ \u2502]+(SNAPSHOT|ARCHIVE|DELETE) *\u2502?$/.test(one) && one.includes('\u2502'))).toBe(false)
   // The panel shows TASK: TASK filled, HAND-OFF plain and pressable; no settings rows, no ✎, no old box, gear or ≡ CHANGE.
-  const tabsNow = async () => (await ca.findAll({ type: 'Text', text: /^ (TASK|HAND-OFF) $/ })).map(one => `${one.text ?? ''}${one.props?.backgroundColor === undefined ? '' : 'filled'}`)
+  // The title's tabs: the first two such texts (the HAND-OFF action row's chip comes later, under the settings).
+  const tabsNow = async () => (await ca.findAll({ type: 'Text', text: /^ (TASK|HAND-OFF) $/ })).slice(0, 2).map(one => `${one.text ?? ''}${one.props?.backgroundColor === undefined ? '' : 'filled'}`)
   expect(await tabsNow()).toEqual([' TASK filled', ' HAND-OFF '])
   expect(await ca.find({ type: 'Button', key: 'panel-tab-handoff-CA-graphmail' })).toBeDefined()
   expect(await ca.find({ type: 'Button', key: 'panel-tab-task-CA-graphmail' })).toBeUndefined()
@@ -1657,17 +1668,6 @@ test("the open card: its panel first, with TASK and HAND-OFF tabs in its title (
   expect(texts.some(one => one.startsWith('notes'))).toBe(false)
   expect(await ca.find({ type: 'Button', key: 'handoff-setup-CA-graphmail' })).toBeUndefined()
   expect((await ca.findAll({ type: 'Box' })).some(one => one.key === 'handoff-panel-CA-graphmail' || one.key === 'handoff-box-CA-graphmail')).toBe(false)
-  // One system: no fill, labels left-aligned one cell in.
-  const keyLabels = (await ca.findAll({ type: 'Text', text: /^ *(SNAPSHOT|ARCHIVE|DELETE) *$/ })).map(one => ({ text: one.text ?? '', backgroundColor: one.props?.backgroundColor as string | undefined }))
-  expect(keyLabels.length).toBeGreaterThanOrEqual(1)
-  expect(keyLabels.map(one => one.backgroundColor)).toEqual(keyLabels.map(() => undefined))
-  // A direct action has a plain label, no ≡ in front, centred in its key (README, Design): its margins differ by one cell at most.
-  for (const label of keyLabels) {
-    expect(label.text).toMatch(/^ +(SNAPSHOT|ARCHIVE|DELETE) +$/)
-    const left = label.text.length - label.text.trimStart().length
-    const right = label.text.length - label.text.trimEnd().length
-    expect(Math.abs(left - right)).toBeLessThanOrEqual(1)
-  }
   // The HAND-OFF tab: it is filled, TASK plain; a row each with ✎, then its key ▶ HAND-OFF at the bottom-right corner; the TASK rows gone.
   await ca.press({ key: 'panel-tab-handoff-CA-graphmail' })
   await settled()
@@ -1675,19 +1675,17 @@ test("the open card: its panel first, with TASK and HAND-OFF tabs in its title (
   ca = await $.ui.mount(PANE)
   texts = (await ca.findAll({ type: 'Text' })).map(one => one.text ?? '')
   expect(await tabsNow()).toEqual([' TASK ', ' HAND-OFF filled'])
-  const playAt = texts.indexOf(' ▸ HAND-OFF ')
-  expect(playAt).toBeGreaterThan(-1)
+  // Its action is an action row after the settings: HAND-OFF as a chip, the notes folder the note is written to, » at the right end (as on the card row); the whole row one key.
+  const playAt = texts.lastIndexOf(' HAND-OFF ')
   expect(playAt).toBeGreaterThan(texts.indexOf('auto     off'))
   expect(texts.indexOf('auto     off')).toBeGreaterThan(-1)
-  const playRow = (await ca.findAll({ type: 'Box' })).find(one => one.key === 'handoff-play-CA-graphmail-0')
-  expect(playRow?.props?.justifyContent).toBe('flex-end')
-  const play = await ca.find({ type: 'Text', text: ' ▸ HAND-OFF ' })
-  expect(play?.props?.backgroundColor).toBeUndefined()
-  expect(play?.props?.color).toBe((await ca.find({ type: 'Text', text: ' HAND-OFF ' }))?.props?.backgroundColor)
+  expect([texts[playAt + 1]?.trim(), texts[playAt + 2]]).toEqual(['E:\\wt\\CA-be\\hand-off', ' » '])
+  expect(texts).not.toContain(' ▸ HAND-OFF ')
+  expect((await ca.find({ type: 'Button', key: 'handoff-key-CA-graphmail' }))?.props.label).toBe('Hand off CA-graphmail')
   for (const row of ['notes    E:\\wt\\CA-be\\hand-off', 'steps    last 10 steps', 'commits  5 commits', 'auto     off']) expect(texts).toContain(row)
   expect(texts).not.toContain('where    E:\\wt\\CA-be')
   // The TASK tab's actions are not on the HAND-OFF tab.
-  expect(texts.some(one => /^[ │]+(SNAPSHOT|ARCHIVE|DELETE) *│?$/.test(one))).toBe(false)
+  expect(texts.some(one => /^ (SNAPSHOT|ARCHIVE|DELETE) *$/.test(one))).toBe(false)
   expect(texts.filter(one => one === ' ✎ ').length).toBe(4 + 1)
   expect(texts).not.toContain(' ⚙ ')
   // ▶ HAND-OFF does what 🤝 does: "Hand off <id>" in the prompt.
@@ -3270,7 +3268,8 @@ test('held reports lock the card: only ✉ works (its slot kept blank on every r
   // The blank ✉ slot, drawn in the dim colour on every card; ✉ takes its place on a held card.
   const blanks = async (): Promise<number> => {
     const pane = await $.ui.mount(PANE)
-    const count = (await pane.findAll({ type: 'Text', text: '   ' })).filter(one => one.props.color === '#4a5060').length
+    // Exactly a blank slot (a dim action row's strip holds runs of spaces too).
+    const count = (await pane.findAll({ type: 'Text', text: '   ' })).filter(one => one.text === '   ' && one.props.color === '#4a5060').length
     await pane.unmount()
 
     return count
@@ -3372,7 +3371,7 @@ test('a card like test-dispatch (a session line, two hand-off notes, its own han
   await pane.unmount()
   pane = await $.ui.mount(PANE)
   const shown = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
-  for (const part of [' ▸ HAND-OFF ', ' HAND-OFF ', 'notes    …\\test-dispatch\\hand-off', 'steps    last 10 steps', 'commits  5 commits', 'auto     off', ' NOW ', ' NEXT ']) expect(shown).toContain(part)
+  for (const part of [' » ', ' HAND-OFF ', 'notes    …\\test-dispatch\\hand-off', 'steps    last 10 steps', 'commits  5 commits', 'auto     off', ' NOW ', ' NEXT ']) expect(shown).toContain(part)
   expect(shown.some(one => one.startsWith('This card could not be drawn'))).toBe(false)
   await pane.unmount()
   const bad: string[] = []
@@ -3442,15 +3441,17 @@ test('DELETE in the open card (once 🗑 on the row): dim while delete would be 
   await look()
   pane = await $.ui.mount(PANE)
   expect(await pane.findAll({ type: 'Button', key: 'delete-CA-graphmail' })).toHaveLength(0)
-  expect(await pane.findAll({ type: 'Text', text: '│   DELETE   │' })).toHaveLength(1)
+  // Dim: the whole row grey (chip and glyph), no key.
+  expect((await pane.findAll({ type: 'Text', text: ' DELETE   ' })).map(one => one.props.backgroundColor)).toEqual(['#4a5060'])
   await pane.unmount()
   await $.command.run({ command: 'dispatch', args: 'show hand-off-repos', ...RUN })
   await settled()
   pane = await $.ui.mount(PANE)
   expect(await pane.findAll({ type: 'Button', key: 'delete-hand-off-repos' })).toHaveLength(1)
-  // A live DELETE: its label red (a destructive action), left-aligned one cell in.
-  const deleteLabel = await pane.find({ type: 'Text', text: '   DELETE   ' })
-  expect(deleteLabel?.props?.color).toBe('#e5534b')
+  // A live DELETE: its chip red (a destructive action), its glyph ✕ red.
+  const deleteLabel = await pane.find({ type: 'Text', text: ' DELETE   ' })
+  expect(deleteLabel?.props?.backgroundColor).toBe('#e5534b')
+  expect((await pane.find({ type: 'Text', text: ' \u2715 ' }))?.props?.color).toBe('#e5534b')
   await pane.unmount()
 
   // A commit plan waiting: still dim, though the session is idle now.
@@ -3542,18 +3543,20 @@ test('ARCHIVE in the open card, for a done task only (dim otherwise, and where d
   await show('CA-graphmail')
   let pane = await $.ui.mount(PANE)
   expect(await pane.findAll({ type: 'Button', key: 'archive-CA-graphmail' })).toHaveLength(0)
-  expect(await pane.findAll({ type: 'Text', text: '│  ARCHIVE   │' })).toHaveLength(1)
+  expect((await pane.findAll({ type: 'Text', text: ' ARCHIVE  ' })).map(one => one.props.backgroundColor)).toEqual(['#4a5060'])
   expect(await pane.findAll({ type: 'Button', key: 'snapshot-CA-graphmail' })).toHaveLength(1)
   expect(await pane.findAll({ type: 'Button', key: 'delete-CA-graphmail' })).toHaveLength(1)
   // The keys sit right under the card's header: before its folder line and the rest.
   const order = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
-  expect(order.indexOf('  SNAPSHOT  ')).toBeGreaterThan(-1)
+  expect(order.indexOf(' SNAPSHOT ')).toBeGreaterThan(-1)
   expect(order.indexOf('where    E:\\wt\\CA-be')).toBeGreaterThan(-1)
-  expect(order.indexOf('where    E:\\wt\\CA-be')).toBeLessThan(order.indexOf('  SNAPSHOT  '))
-  // SNAPSHOT, ARCHIVE and DELETE share one row at the pane's default width (3 × 14 + 2 gaps = 44 of the panel's 45 (the open card has no box of its own)): one row box, its three keys in order.
-  const keyRows = (await pane.findAll({ type: 'Box' })).filter(one => typeof one.key === 'string' && /^card-keys-CA-graphmail-\d+$/.test(one.key))
-  expect(keyRows.map(one => one.key)).toEqual(['card-keys-CA-graphmail-0'])
-  expect(['  SNAPSHOT  ', '│  ARCHIVE   │', '   DELETE   '].map(text => order.indexOf(text))).toEqual([...['  SNAPSHOT  ', '│  ARCHIVE   │', '   DELETE   '].map(text => order.indexOf(text))].sort((a, b) => a - b))
+  expect(order.indexOf('where    E:\\wt\\CA-be')).toBeLessThan(order.indexOf(' SNAPSHOT '))
+  // SNAPSHOT, ARCHIVE and DELETE: a row each, in that order, each with the folder it sends the task to (the snapshots under the task root, _archive and _trash beside the task folder) and its glyph.
+  const rowAt = (name: string) => order.indexOf(name)
+  expect([rowAt(' SNAPSHOT '), rowAt(' ARCHIVE  '), rowAt(' DELETE   ')]).toEqual([rowAt(' SNAPSHOT '), rowAt(' SNAPSHOT ') + 3, rowAt(' SNAPSHOT ') + 6])
+  expect([order[rowAt(' SNAPSHOT ') + 2], order[rowAt(' ARCHIVE  ') + 2], order[rowAt(' DELETE   ') + 2]]).toEqual([' \u25a3 ', ' \u25a4 ', ' \u2715 '])
+  expect(order[rowAt(' ARCHIVE  ') + 1]?.trim()).toBe('C:\\Mgr\\tasks\\_archive')
+  expect(order[rowAt(' DELETE   ') + 1]?.trim()).toBe('C:\\Mgr\\tasks\\_trash')
   await pane.unmount()
 
   // hand-off-repos is done: a key. No "- Outcome:" line yet: the question's row takes progress.md's first Now line (a pipe made safe for the table).
@@ -4543,11 +4546,15 @@ test('one grid, one-cell glyphs (#2056): no emoji and no text-default emoji draw
   expect(rows.map(row => cellsOf(row))).toEqual([49, 49, 49])
   expect(new Set(rows.map(row => cellsOf(row.slice(0, Math.max(row.lastIndexOf('▾'), row.lastIndexOf('▴'))))))).toEqual(new Set([47]))
   expect(rows.every(row => / [▾▴] $/.test(row))).toBe(true)
-  // Every framed key one width: + NEW TASK, ≡ RESTORE and the open card's SNAPSHOT, ARCHIVE, DELETE, 12 cells inside.
-  // (A key's label may be drawn with its frame's sides in one text, │  ARCHIVE   │; SNAPSHOT only in a session-mode manager, ≡ RESTORE only with snapshots.)
-  const labels = all.map(one => (one.text ?? '').replace(/^│|│$/g, '')).filter(text => /^ *(\+ NEW TASK|≡ RESTORE|SNAPSHOT|ARCHIVE|DELETE) *$/.test(text))
-  expect(labels.length).toBeGreaterThanOrEqual(3)
+  // Every framed key one width: + NEW TASK and ≡ RESTORE, 12 cells inside (≡ RESTORE only with snapshots).
+  const labels = all.filter(one => one.props.backgroundColor === undefined).map(one => (one.text ?? '').replace(/^│|│$/g, '')).filter(text => /^ *(\+ NEW TASK|≡ RESTORE) *$/.test(text))
+  expect(labels.length).toBeGreaterThanOrEqual(1)
   expect(new Set(labels.map(text => text.length))).toEqual(new Set([12]))
+  // The open card's actions are rows, not framed keys: their chips one width (SNAPSHOT and a cell each side), no frame.
+  const actionChips = all.filter(one => one.props.backgroundColor !== undefined && /^ (SNAPSHOT|ARCHIVE|DELETE) *$/.test(one.text ?? ''))
+  expect(actionChips.length).toBeGreaterThanOrEqual(2)
+  expect(new Set(actionChips.map(one => (one.text ?? '').length))).toEqual(new Set([10]))
+  expect(all.some(one => /│ *(SNAPSHOT|ARCHIVE|DELETE) *│/.test(one.text ?? ''))).toBe(false)
   // NOTES: the pin keys ◆ / ◇, the + key, three cells each; the header without an emoji.
   expect(all.map(one => one.text ?? '').filter(text => /^ [◆◇+✕] $/.test(text)).length).toBeGreaterThanOrEqual(2)
   expect(all.some(one => /^NOTES \(2\) [▲▼]$/.test(one.text ?? ''))).toBe(true)

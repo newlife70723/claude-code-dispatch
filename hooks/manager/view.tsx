@@ -15,7 +15,7 @@ import { heldCountOf, isHeldWarnedOf, releaseHeld, sessionStateOf } from '../cor
 import { chooseSnapshot, folderNameOf, openRestoreList, snapshotText } from '../core/snapshots'
 import { cellsOf, fit, fitCells } from '../core/util'
 import { MAIL_KEY_GLYPH, PIN_KEY_GLYPH, UNPIN_KEY_GLYPH } from '../core/constants'
-import { boxCellsOf, chipCellsOf, chipGroundOf, chipTextOf, ageOf, barColourOf, faintOf, PANEL_MUTED, gaugeBoxOf, inkOn, isLoudKind, movedAtOf, statusOf } from './cardrow'
+import { boxCellsOf, chipCellsOf, chipGroundOf, chipTextOf, ageOf, barColourOf, BASE, faintOf, PANEL_MUTED, gaugeBoxOf, mix, inkOn, isLoudKind, movedAtOf, statusOf } from './cardrow'
 import type { Run } from './cardrow'
 import { withoutMailOf } from '../core/board'
 import { CALM, CHOOSE, CHOOSING, COMMIT_GLYPH, FRAME_CELLS, HANDOFF_KEY, HANDOFF_NO, HANDOFF_YES, NEW_TASK, NEW_TASK_TEXT, NOTE_COMMAND, PREFIX, PUSH_GLYPH, RESTORE_KEY, TRACK, USE_THIS } from '../core/constants'
@@ -23,7 +23,9 @@ import { changeNote } from './notes'
 import type { PixelIcon } from '../core/draw'
 import type { CardKey, CardTab, PaneModule } from '../shell/registry'
 import { MANAGER_ID, cardKeysOf, cardTabsOf, drawCardKey, drawCardTab } from '../shell/registry'
-import { ARCHIVE_KEY, DELETE_KEY, SNAPSHOT_KEY } from '../core/constants'
+import { ARCHIVE_GLYPH, ARCHIVE_KEY, DELETE_GLYPH, DELETE_KEY, SNAPSHOT_GLYPH, SNAPSHOT_KEY } from '../core/constants'
+import { archivePathOf, trashPathOf } from '../core/delete'
+import { join } from '../core/util'
 import { RED } from '../core/board'
 import { GIT_MARK_MS } from '../core/constants'
 import { ASK_CAP, LINE_CAP, NOW_CAP } from '../core/constants'
@@ -43,7 +45,7 @@ export type ManagerView = { gate: RenderElement } | { body: () => RenderChildren
 
 export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: DesignKit, room: number): ManagerView {
     const { Box, Text, Button } = $.ui.resolve(e)
-    const { chip, keyButton, keyCellsOf, labelIn, keyOf, panelOf, groundPanelOf, panelLine } = kit
+    const { chip, keyButton, keyCellsOf, labelIn, keyOf, panelOf, groundPanelOf, actionRowOf, panelLine } = kit
     /** The work: tiles, the strip, then `between` (the NEW TASK and RESTORE keys), the tasks, the one chosen. */
     const workView = (width = room, between?: ReturnType<typeof keyButton>) => {
       const { chosen, detail } = here.board
@@ -346,11 +348,10 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                     its actions SNAPSHOT ("Snapshot <id>" in the prompt), ARCHIVE (a done
                     task, after a question) and DELETE (after a question). HAND-OFF: the repo's
                     hand-off settings, each row with ✎ (the setup), or one row "settings  not set
-                    up yet" with its ✎; then its action ▸ HAND-OFF (what » does). A tab's
-                    actions sit at its bottom-right (README, Design): a row's keys of one width (its widest
-                    label, a cell each side: 3 × 12 + 2 gaps = 38, in a default panel's 41),
-                    tinted by kind (DELETE red, ARCHIVE green, the rest CALM), dim with no press
-                    where the action would be refused now; rows right-aligned, whole keys wrap.
+                    up yet" with its ✎; then its action row HAND-OFF (what » does). The TASK
+                    tab's actions are action rows (README, Design: action rows): a row each, the name as a
+                    chip in its tint (DELETE red, ARCHIVE green, SNAPSHOT CALM), the folder the task goes to,
+                    the glyph at the right end; the whole row one key, grey with no press where refused now.
                   */}
                   {isOpen && (() => {
                     const inner = width
@@ -374,25 +375,20 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                     ].map(([name, value]) => panelLine(name ?? '', value ?? '', inner, undefined, PANEL_MUTED, name === 'where'))
                     // A tab's actions: one width per row (its widest label and a cell each side), right-aligned rows, whole keys wrap.
                     const room = inner - 4
-                    const taskCells = keyCellsOf([SNAPSHOT_KEY, ARCHIVE_KEY, DELETE_KEY])
-                    const playCells = keyCellsOf([HANDOFF_KEY])
-                    const actionKey = (key: string, name: string, text: string, tint: string, press: (() => void) | undefined, cells: number) => ({
-                      label: ' '.repeat(cells),
-                      // A plain label is centred in its key; a label with a prefix (≡ + ▸) sits left, one cell in, its sign in front (README, Design).
-                      draw: () => keyOf([{ key, name, text: labelIn(text, cells), ...(press === undefined ? {} : { press }) }], tint),
-                    })
-                    const actionsOf = (name: string, keys: ReturnType<typeof actionKey>[]) =>
-                      keyRowsOf(keys, room).map((row, at) => (
-                        <Box key={`${name}-${one.id}-${at}`} flexDirection="row" justifyContent="flex-end" columnGap={1}>
-                          {row.map(key => key.draw())}
-                        </Box>
-                      ))
+                    // The action rows' chip: the longest name (SNAPSHOT) and a cell each side.
+                    const ACTION_CHIP_CELLS = Math.max(...[SNAPSHOT_KEY, ARCHIVE_KEY, DELETE_KEY].map(text => text.trim().length)) + 2
+                    // The TASK tab's actions as rows (README, Design: action rows): the name as a chip, the folder the
+                    // task goes to (where its folder or snapshot lands, never the repo), the glyph at the right end.
+                    const dir = here.board.dirs[one.id] ?? ''
+                    const placeOf = (full: string): string => full.replace(/[\\/][^\\/]+$/, '')
+                    const actionRow = (key: string, name: string, label: string, tint: string, glyph: string, path: string, press: (() => void) | undefined) =>
+                      actionRowOf({ key, name, label: label.trim(), tint, glyph, path, cells: room, chipCells: ACTION_CHIP_CELLS, ground: mix(tint, BASE, 0.82), dimGround: mix(TRACK, BASE, 0.6), ink: PANEL_MUTED, ...(press === undefined ? {} : { press }) })
                     const taskKeys = [
-                      ...(isSnapshotKey ? [actionKey(`snapshot-${one.id}`, snapshotText(one.id), SNAPSHOT_KEY, CALM, isLocked ? undefined : () => void $.prompt.fill({ text: snapshotText(one.id) }).catch(() => undefined), taskCells)] : []),
+                      ...(isSnapshotKey ? [actionRow(`snapshot-${one.id}`, snapshotText(one.id), SNAPSHOT_KEY, CALM, SNAPSHOT_GLYPH, here.taskRoot === undefined ? 'no task folder root yet' : join(here.taskRoot, '_snapshots'), isLocked ? undefined : () => void $.prompt.fill({ text: snapshotText(one.id) }).catch(() => undefined))] : []),
                       ...(isDeleteKey
                         ? [
-                            actionKey(`archive-${one.id}`, `Archive ${one.id}`, ARCHIVE_KEY, GREEN, archiveRefusalOf(one.id, one.status, here.sessionsLive[one.id]) === undefined ? () => void archiveTask($, one.id).then(said => $.ui.toast(said)).catch(() => undefined) : undefined, taskCells),
-                            actionKey(`delete-${one.id}`, `Delete ${one.id}`, DELETE_KEY, RED, deleteRefusalOf(one.id, here.sessionsLive[one.id]) === undefined ? () => void deleteTask($, one.id).then(said => $.ui.toast(said)).catch(() => undefined) : undefined, taskCells),
+                            actionRow(`archive-${one.id}`, `Archive ${one.id}`, ARCHIVE_KEY, GREEN, ARCHIVE_GLYPH, dir === '' ? '-' : placeOf(archivePathOf(dir, one.id, new Date())), archiveRefusalOf(one.id, one.status, here.sessionsLive[one.id]) === undefined ? () => void archiveTask($, one.id).then(said => $.ui.toast(said)).catch(() => undefined) : undefined),
+                            actionRow(`delete-${one.id}`, `Delete ${one.id}`, DELETE_KEY, RED, DELETE_GLYPH, dir === '' ? '-' : placeOf(trashPathOf(dir, one.id, new Date())), deleteRefusalOf(one.id, here.sessionsLive[one.id]) === undefined ? () => void deleteTask($, one.id).then(said => $.ui.toast(said)).catch(() => undefined) : undefined),
                           ]
                         : []),
                     ]
@@ -401,9 +397,10 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                     // A task folder's entry made by the mod at the start counts as not set up yet: the person sets each task's own.
                     const parts = place !== undefined && isHandoffSetFor(here.places, place) ? settingsPartsOf(here.places, target) : undefined
                     const edit = (row: string) => ({ key: row === 'notes' ? `handoff-setup-${one.id}` : `handoff-setup-${one.id}-${row}`, label: `${parts === undefined ? 'Set up' : 'Change'} hand-off settings for ${target}`, press: () => void changeHandoffSettings($, one.id, target).catch(() => undefined) })
-                    // The HAND-OFF tab's action: ▸ HAND-OFF does what » does (dim, no press, where » is blank: no executor).
+                    // The HAND-OFF tab's action: HAND-OFF does what » does (dim, no press, where » is blank: no executor).
                     const hasExecutor = here.board.executors[one.id] !== undefined || here.board.sessions[one.id] !== undefined || here.ctx[one.id] !== undefined || here.live.has(one.id)
-                    const playKeys = [actionKey(`handoff-key-${one.id}`, handoffText(one.id), HANDOFF_KEY, CALM, hasExecutor && !isLocked ? () => void pressHandoff($, one.id).catch(() => undefined) : undefined, playCells)]
+                    // The HAND-OFF tab's action as an action row: what » does; its strip the folder the note is written to (README, Design: action rows).
+                    const playKeys = [actionRow(`handoff-key-${one.id}`, handoffText(one.id), HANDOFF_KEY, CALM, HANDOFF_GLYPH, parts === undefined ? 'notes folder not set up yet' : parts.folder, hasExecutor && !isLocked ? () => void pressHandoff($, one.id).catch(() => undefined) : undefined)]
                     const settingsRows =
                       parts === undefined
                         ? [panelLine('settings', 'not set up yet', inner, edit('notes'), AMBER)]
@@ -413,7 +410,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                             panelLine('commits', parts.commits, inner, edit('commits'), PANEL_MUTED),
                             panelLine('auto', parts.auto === undefined ? 'off' : `${parts.auto}%`, inner, edit('auto'), PANEL_MUTED),
                           ]
-                    const handoffRows = [...settingsRows, ...actionsOf('handoff-play', playKeys)]
+                    const handoffRows = [...settingsRows, ...playKeys]
                     const titles =
                       extraTabs.length > 0
                         ? [
@@ -423,7 +420,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                         : 'TASK'
                     const rows =
                       chosen === undefined
-                        ? [...taskRows, ...actionsOf('card-keys', taskKeys)]
+                        ? [...taskRows, ...taskKeys]
                         : chosen.module !== MANAGER_ID
                           ? drawCardTab($, e, chosen.module, chosen.tab.id, { id: one.id, isLocked })
                           : chosen.tab.id === 'handoff'
@@ -843,7 +840,7 @@ const MANAGER_CARD_KEYS: readonly CardKey[] = [
   { id: 'handoff', order: 20, cells: () => (isHandoffOn() ? 3 : 0), whenLocked: 'live' },
 ]
 
-/** The Manager's own card tab: HAND-OFF, the repo's hand-off settings and ▸ HAND-OFF, while hand-off is on and the task has a place for its notes. */
+/** The Manager's own card tab: HAND-OFF, the repo's hand-off settings and the HAND-OFF action row, while hand-off is on and the task has a place for its notes. */
 const MANAGER_CARD_TABS: readonly CardTab[] = [
   { id: 'handoff', title: 'HAND-OFF', order: 10, name: id => `Show the hand-off settings of ${id}`, isShown: card => isHandoffOn() && handoffPlaceOf(card.id).folder !== undefined },
 ]
