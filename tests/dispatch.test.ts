@@ -12,6 +12,7 @@ import { grownOf, isInToolCallOf, staleOf, STUCK_MS, STUCK_TOOL_MS, stuckStateOf
 import type { Task } from '../hooks/core/types'
 import { ageOf, barColourOf, BASE, chipCellsOf, chipGroundOf, chipTextOf, contrastOf, faintOf, gaugeBoxOf, inkOn, KEPT, movedAtOf, runsCells, statusOf } from '../hooks/manager/cardrow'
 import { cellsOf } from '../hooks/core/util'
+import { coloursOf, idColourOf, TASK_COLOURS } from '../hooks/core/marks'
 import { test, AGENT_DEFAULTS, RUN, PANE, TASKS, PROGRESS, lastOpen, edgeColourOf, engine, CONFIG, briefFiles, git, settled, gitKeys, blobOf, pinsOf, planGit, handoffFiles, refEngine, CA_SESSION, sessionEngine, sessionFiles, noticesOf, stateWrites, twoRepoGit, rowTextOf, boxTextOf } from './helpers'
 
 test('setup <folder> keeps the folder, lays out the task files, and keeps a file already there', async ($, on) => {
@@ -57,6 +58,77 @@ test('a manager folder with no CLAUDE.md gets one that imports the rules', async
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   expect(files.get('C:\\Mgr\\CLAUDE.md')).toContain('@.dispatch/manager.md')
   expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('# Dispatch: this session is the manager')
+})
+
+test('task colours come from a pool of 12: a colour one task holds is given to no other, kept in colours.json, given back when the task goes', async ($, on) => {
+  // The pure rule first. Five tasks whose ids give four the same colour: the first in the list keeps it, the others take free ones.
+  const five = [
+    { id: 'claude-tools', status: 'running' },
+    { id: 'IUW-2012', status: 'blocked' },
+    { id: 'IUW-2013', status: 'blocked' },
+    { id: 'fe-keys', status: 'blocked' },
+    { id: 'IUW-1995', status: 'done' },
+  ]
+  expect(['claude-tools', 'IUW-2013', 'fe-keys', 'IUW-1995'].map(idColourOf)).toEqual(['#bb9af7', '#bb9af7', '#bb9af7', '#bb9af7'])
+  const first = coloursOf(five, {})
+  expect(first['claude-tools']).toBe('#bb9af7')
+  expect(first['iuw-2012']).toBe('#2ac3de')
+  expect(new Set(Object.values(first)).size).toBe(5)
+  expect(Object.values(first).every(colour => (TASK_COLOURS as readonly string[]).includes(colour))).toBe(true)
+  // Kept colours stay, whatever the order; a task gone gives its colour back, and a new one may take it.
+  expect(coloursOf([...five].reverse(), first)).toEqual(Object.fromEntries(Object.entries(first).reverse()))
+  const freed = first['fe-keys'] ?? ''
+  const next = coloursOf([...five.filter(one => one.id !== 'fe-keys'), { id: 'zz-new', status: 'running' }], first)
+  expect(Object.keys(next)).not.toContain('fe-keys')
+  expect(new Set(Object.values(next)).size).toBe(5)
+  // Over the pool: twelve tasks take the twelve colours; the thirteenth takes a done task's, never a running one's.
+  const many = Array.from({ length: 12 }, (_, at) => ({ id: `t-${at}`, status: at === 5 ? 'done' : 'running' }))
+  const twelve = coloursOf(many, {})
+  expect(new Set(Object.values(twelve)).size).toBe(12)
+  const thirteen = coloursOf([...many, { id: 't-12', status: 'running' }], twelve)
+  expect(thirteen['t-12']).toBe(twelve['t-5'])
+  // None done: the least used (each used once: the pool's first).
+  const busy = coloursOf([...many.map(one => ({ ...one, status: 'running' })), { id: 't-12', status: 'running' }], twelve)
+  expect(busy['t-12']).toBe(TASK_COLOURS[0])
+  // A hand-written colour in the file is kept; anything else in it is not a colour.
+  expect(coloursOf([{ id: 'a', status: 'running' }, { id: 'b', status: 'running' }], { a: '#ABCDEF', b: 'red' })).toEqual({ a: '#abcdef', b: idColourOf('b') === '#abcdef' ? TASK_COLOURS[0] : idColourOf('b') })
+
+  // In the pane: the manager writes colours.json beside tasks.md, and the chips take its colours.
+  const rowOf = (id: string, status: string) => `| ${id} | ${status} | E:\\wt\\${id} | - | 2026-12-16 |`
+  const tasksOf = (rows: string[]) => ['# Tasks', '', '| Id | Status | Where | Waiting on | Updated |', '|---|---|---|---|---|', ...rows].join('\n')
+  const files: Files = new Map([
+    ['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })],
+    ['C:\\Mgr\\tasks.md', tasksOf(five.map(one => rowOf(one.id, one.status)))],
+  ])
+  engine(on, files, 'C:\\Mgr')
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const kept = JSON.parse(files.get('C:\\Mgr\\colours.json') ?? '{}') as Record<string, string>
+  expect(kept).toEqual(Object.fromEntries(five.map(one => [one.id, first[one.id.toLowerCase()]])))
+  const chipsOf = async () => {
+    const pane = await $.ui.mount(PANE)
+    const chips = (await pane.findAll({ type: 'Text' })).filter(one => one.props.backgroundColor !== undefined && /^ (claude-|IUW-|fe-|zz-)/.test(one.text ?? ''))
+    const found = Object.fromEntries(chips.map(one => [(one.text ?? '').trim(), one.props.backgroundColor]))
+    await pane.unmount()
+
+    return found
+  }
+  const shown = await chipsOf()
+  expect([shown['claude-tools'], shown['IUW-2012'], shown['IUW-2013'], shown['fe-keys']]).toEqual([first['claude-tools'], first['iuw-2012'], first['iuw-2013'], first['fe-keys']])
+  // The file is the memory: a new session (a restart, a /clear) reads it; a colour changed by hand is used.
+  files.set('C:\\Mgr\\colours.json', JSON.stringify({ ...kept, 'fe-keys': '#ff6ac1' }))
+  await $.session.start({ cwd: 'C:\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  expect((await chipsOf())['fe-keys']).toBe('#ff6ac1')
+  // A task gone from tasks.md (DELETE, ARCHIVE) gives its colour back; the file no longer names it.
+  files.set('C:\\Mgr\\tasks.md', tasksOf([...five.filter(one => one.id !== 'IUW-2013').map(one => rowOf(one.id, one.status)), rowOf('zz-new', 'running')]))
+  await $.session.start({ cwd: 'C:\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const after = JSON.parse(files.get('C:\\Mgr\\colours.json') ?? '{}') as Record<string, string>
+  expect(Object.keys(after)).toEqual(['claude-tools', 'IUW-2012', 'fe-keys', 'IUW-1995', 'zz-new'])
+  expect(after['fe-keys']).toBe('#ff6ac1')
+  expect(new Set(Object.values(after)).size).toBe(5)
+  expect(Object.values(after)).not.toContain(undefined)
 })
 
 test('outside the manager folder no executor is defined', async ($, on) => {

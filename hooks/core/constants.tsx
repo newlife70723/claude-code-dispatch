@@ -77,6 +77,8 @@ export const here = {
   /** The manager folder comes from DISPATCH_FOLDER for this session: manager ✎ cannot change it. */
   isPinned: false,
   board: { tasks: [], repos: {}, lastCtx: {}, executors: {}, agentIds: {}, sessions: {}, dirs: {} } as Board,
+  /** Each task's colour from the pool (colours.json in the manager folder), by lower-case id: edgeColourOf reads it. */
+  colours: {} as Record<string, string>,
   /** Where new task folders go (dispatch.json's taskRoot), and the roots used before. */
   taskRoot: undefined as string | undefined,
   taskRoots: [] as string[],

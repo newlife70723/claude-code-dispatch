@@ -4,7 +4,7 @@ import { here } from './constants'
 import { checkContext } from './context'
 import { checkGit } from './git'
 import { checkPlaces, checkSetupWatch, findHandoff } from './handoff'
-import { publishMarks } from './marks'
+import { keepColours, publishMarks } from './marks'
 import { checkSessions, deliverReports } from './reports'
 import { keepRootRules } from './sessions'
 import { readNotes } from '../manager/notes'
@@ -24,6 +24,9 @@ export async function refresh($: EngineInterface): Promise<void> {
   here.needs = needs
   // The task files changed (an executor reports a commit or push there): git is read again at once.
   const isChanged = JSON.stringify(board) !== JSON.stringify(here.board)
+  // Each task's colour from the pool, kept in colours.json (README, Design: task colours).
+  const isRecoloured = await keepColours($, here.folder, board.tasks).catch(() => false)
+  if (isRecoloured && !isChanged) $.ui.invalidate('ui.render')
   if (isChanged) {
     here.board = board
     $.ui.invalidate('ui.render')
