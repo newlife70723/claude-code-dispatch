@@ -22,7 +22,7 @@ export async function chooseHandoff($: EngineInterface, choice: 'on' | 'off'): P
   await $.store.set(HANDOFF_CHOICE, choice).catch(() => undefined)
 }
 
-/** The 🤝 key shows: the hand-off mod is there and the person said yes to it. */
+/** The » key shows: the hand-off mod is there and the person said yes to it. */
 export const isHandoffOn = (): boolean => here.isManager && here.hasHandoff && here.handoffChoice === 'on'
 
 /**
@@ -244,7 +244,7 @@ export const isHandoffSetFor = (places: string, place: { folder: string | undefi
   place.folder === undefined || (place.isTaskDir ? isTaskHandoffSet(places, place.folder) : hasHandoffSettings(places, place.folder))
 
 /**
- * 🤝 pressed. The task's place (its task folder in the task root, else its
+ * » pressed. The task's place (its task folder in the task root, else its
  * repo) has no hand-off settings of the person's yet: the hand-off mod's own
  * setup opens for it (/handoff setup <folder>), and nothing is sent. Else (or
  * no repo: the note then goes to the task folder) "Hand off <id>" waits in the

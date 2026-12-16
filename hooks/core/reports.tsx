@@ -55,7 +55,7 @@ export async function serveTool($: EngineInterface, tool: string, call: Record<s
   }
   if (tool !== 'start_executor' && tool !== 'send_executor') return `No dispatch tool ${tool}.`
   if (message.trim() === '') return 'The message is empty.'
-  // A task with reports held on its card: nothing reaches its executor until the person presses ✉ (the card is locked too).
+  // A task with reports held on its card: nothing reaches its executor until the person presses ● (the report inbox) (the card is locked too).
   const held = heldRefusalOf(id)
   if (held !== undefined) return `Not sent: ${held}. Its held reports then reach you; send after reading them.`
   const number = SENT_REF_NUMBER.exec(message)?.[1]

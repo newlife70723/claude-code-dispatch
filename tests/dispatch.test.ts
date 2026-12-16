@@ -107,7 +107,7 @@ test('the pane lists the tasks as closed cards, and the chevron of a card opens 
     ['card-hand-off-repos', undefined],
   ])
   // Every card starts closed: its row and nothing more.
-  expect((await pane.findAll({ type: 'Text', text: /^▾ $/ })).length).toBe(3)
+  expect((await pane.findAll({ type: 'Text', text: /^ ▾ $/ })).length).toBe(3)
   expect(await pane.find({ type: 'Text', text: /^ NOW $/ })).toBeUndefined()
   expect(await pane.find({ type: 'Text', text: 'E:\\wt\\CA-be' })).toBeUndefined()
   expect(await pane.find({ type: 'Text', text: /see more/ })).toBeUndefined()
@@ -116,10 +116,10 @@ test('the pane lists the tasks as closed cards, and the chevron of a card opens 
   for (let turn = 0; turn < 50; turn++) await Promise.resolve()
   await pane.unmount()
   let open = await $.ui.mount(PANE)
-  expect(await open.find({ type: 'Text', text: /^▴ $/ })).toBeDefined()
-  expect((await open.findAll({ type: 'Text', text: /^▾ $/ })).length).toBe(2)
-  // Open: the panels in a frame of the card's status colour, under its row.
-  expect((await open.find({ type: 'Box', key: 'card-open-CA-graphmail' }))?.props).toMatchObject({ borderStyle: 'round', borderColor: '#e0af4f' })
+  expect(await open.find({ type: 'Text', text: /^ ▴ $/ })).toBeDefined()
+  expect((await open.findAll({ type: 'Text', text: /^ ▾ $/ })).length).toBe(2)
+  // Open: the panels right under its row, no box round them (a box in a box), so a panel has the card's whole width.
+  expect((await open.find({ type: 'Box', key: 'card-open-CA-graphmail' }))?.props.borderStyle).toBeUndefined()
   expect(await open.find({ type: 'Text', text: 'where    E:\\wt\\CA-be' })).toBeDefined()
   expect(await open.find({ type: 'Text', text: 'updated  2026-12-04' })).toBeDefined()
   expect((await open.find({ type: 'Text', text: ' NOW ' }))?.props?.backgroundColor).toBeDefined()
@@ -148,7 +148,7 @@ test('the pane lists the tasks as closed cards, and the chevron of a card opens 
   await open.unmount()
   const closed = await $.ui.mount(PANE)
   expect(await closed.find({ type: 'Text', text: /^ NOW $/ })).toBeUndefined()
-  expect((await closed.findAll({ type: 'Text', text: /^▾ $/ })).length).toBe(3)
+  expect((await closed.findAll({ type: 'Text', text: /^ ▾ $/ })).length).toBe(3)
   await closed.unmount()
 })
 
@@ -224,7 +224,7 @@ test('opening one card closes the other', async ($, on) => {
   const again = await $.ui.mount(PANE)
   expect(await again.find({ type: 'Text', text: 'Writing the pull script' })).toBeDefined()
   expect(await again.find({ type: 'Text', text: /^ ASK \d+ $/ })).toBeUndefined()
-  expect((await again.findAll({ type: 'Text', text: /^▴ $/ })).length).toBe(1)
+  expect((await again.findAll({ type: 'Text', text: /^ ▴ $/ })).length).toBe(1)
   await again.unmount()
 })
 
@@ -330,9 +330,9 @@ test('the git keys: pressable on a done task with work, dim on an open task, non
   const pane = await $.ui.mount(PANE)
   expect(gitKeys(await pane.findAll({ type: 'Button' }))).toEqual(['commit-hand-off-repos', 'push-hand-off-repos'])
   // The running task's keys are drawn dim; the task with no brief has none.
-  const dim = (await pane.findAll({ type: 'Text', text: /^[✓↑] $/ })).filter(one => one.props.color === '#4a5060')
+  const dim = (await pane.findAll({ type: 'Text', text: /^ [✓↑] $/ })).filter(one => one.props.color === '#4a5060')
   expect(dim.length).toBe(2)
-  expect((await pane.findAll({ type: 'Text', text: /^✓ $/ })).length).toBe(2)
+  expect((await pane.findAll({ type: 'Text', text: /^ ✓ $/ })).length).toBe(2)
   // Git is read once, read-only, for the done task's repo alone.
   expect(calls).toEqual([['git', 'status', '--porcelain=v2', '--branch', 'C:\\Users\\me\\claude-code-hand-off']])
   await pane.unmount()
@@ -1314,7 +1314,7 @@ test('hand-off found: the pane asks once; YES puts 🤝 before ✓ and ↑, pres
   const asking = await $.ui.mount(PANE)
   expect(await asking.find({ type: 'Text', text: ' Hand-off found ' })).toBeDefined()
   // Not chosen yet: no 🤝 on any card.
-  expect(await asking.find({ type: 'Text', text: /^ 🤝 $/ })).toBeUndefined()
+  expect(await asking.find({ type: 'Text', text: /^ » $/ })).toBeUndefined()
   await asking.press({ key: 'handoff-yes' })
   await settled()
   await asking.unmount()
@@ -1324,7 +1324,7 @@ test('hand-off found: the pane asks once; YES puts 🤝 before ✓ and ↑, pres
   expect(await pane.find({ type: 'Text', text: ' Hand-off found ' })).toBeUndefined()
   // The order at the end of CA-graphmail's row: 🤝, ✓, ↑, then the chevron at the far right.
   const texts = (await pane.findAll({ type: 'Text' })).map(one => one.text ?? '')
-  expect(await rowTextOf(pane, 'CA-graphmail')).toMatch(/ 🤝 ✓ ↑ ▾ $/)
+  expect(await rowTextOf(pane, 'CA-graphmail')).toMatch(/ » +✓ +↑ +▾ $/)
   // Pressable on every task with an executor: CA-graphmail (recorded in its brief), IUW-2011-secrets (a live one), hand-off-repos (done, recorded).
   const keys = (await pane.findAll({ type: 'Button' })).map(one => one.key ?? '').filter(key => key.startsWith('handoff-'))
   expect(keys).toEqual(['handoff-CA-graphmail', 'handoff-IUW-2011-secrets', 'handoff-hand-off-repos'])
@@ -1347,14 +1347,15 @@ test('hand-off found: the pane asks once; YES puts 🤝 before ✓ and ↑, pres
   const noExecutor = await $.ui.mount(PANE)
   const left = (await noExecutor.findAll({ type: 'Button' })).map(one => one.key ?? '').filter(key => key.startsWith('handoff-'))
   expect(left).toEqual(['handoff-CA-graphmail', 'handoff-hand-off-repos'])
-  expect((await noExecutor.findAll({ type: 'Text' })).filter(one => one.text === '    ').length).toBe(1)
+  // No executor: » stays in its cell, dim, no press (a plain glyph can be drawn dim, as the emoji could not).
+  expect((await noExecutor.findAll({ type: 'Text' })).filter(one => one.text === ' » ' && one.props.color === '#4a5060')).toHaveLength(1)
   await noExecutor.unmount()
 
   // /dispatch handoff off: the key is gone, and the pane does not ask again.
   await $.command.run({ command: 'dispatch', args: 'handoff off', ...RUN })
   expect(store.get('handoff')).toBe('off')
   const off = await $.ui.mount(PANE)
-  expect(await off.find({ type: 'Text', text: /^ 🤝 $/ })).toBeUndefined()
+  expect(await off.find({ type: 'Text', text: /^ » $/ })).toBeUndefined()
   expect(await off.find({ type: 'Text', text: ' Hand-off found ' })).toBeUndefined()
   await off.unmount()
 })
@@ -1376,18 +1377,18 @@ test('NOT NOW keeps hand-off off until /dispatch handoff on; without the hand-of
   expect(store.get('handoff')).toBe('off')
   const after = await $.ui.mount(PANE)
   expect(await after.find({ type: 'Text', text: ' Hand-off found ' })).toBeUndefined()
-  expect(await after.find({ type: 'Text', text: /^ 🤝 $/ })).toBeUndefined()
+  expect(await after.find({ type: 'Text', text: /^ » $/ })).toBeUndefined()
   await after.unmount()
   await $.command.run({ command: 'dispatch', args: 'handoff on', ...RUN })
   const turnedOn = await $.ui.mount(PANE)
-  expect(await turnedOn.find({ type: 'Text', text: /^ 🤝 $/ })).toBeDefined()
+  expect(await turnedOn.find({ type: 'Text', text: /^ » $/ })).toBeDefined()
   await turnedOn.unmount()
   // The hand-off mod is removed: no key, no question, even with the answer on.
   commands.length = 0
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
   await settled()
   const gone = await $.ui.mount(PANE)
-  expect(await gone.find({ type: 'Text', text: /^ 🤝 $/ })).toBeUndefined()
+  expect(await gone.find({ type: 'Text', text: /^ » $/ })).toBeUndefined()
   expect(await gone.find({ type: 'Text', text: ' Hand-off found ' })).toBeUndefined()
   await gone.unmount()
 })
@@ -1398,7 +1399,7 @@ test('the manager relays "Hand off <id>" and starts the next executor from the n
 
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
-  expect(rules).toContain('The person sends "Hand off <id>" (the 🤝 key')
+  expect(rules).toContain('The person sends "Hand off <id>" (the » key')
   expect(rules).toContain('C:\\Mgr\\tasks\\<id>\\hand-off')
   expect(rules).toContain('STATUS: HANDED_OFF')
   expect(rules).toContain('continue from the hand-off note <that path>')
@@ -1533,9 +1534,9 @@ test("the open card: its panel first, with TASK and HAND-OFF tabs in its title (
   let texts = (await ca.findAll({ type: 'Text' })).map(one => one.text ?? '')
   // No ▾ / ▴ in the card's keys (the row's chevron is the only one), and no hand-off key among them: ▶ HAND-OFF lives in the panel's HAND-OFF tab.
   expect(texts.filter(text => /HAND-OFF\s*[▾▴]|[▾▴]\s*HAND-OFF/.test(text))).toEqual([])
-  expect(texts.filter(text => text === '▴ ')).toHaveLength(1)
+  expect(texts.filter(text => text === ' ▴ ')).toHaveLength(1)
   expect(texts).not.toContain(' ≡ HAND-OFF ')
-  expect(texts).not.toContain(' ▶ HAND-OFF ')
+  expect(texts).not.toContain(' ▸ HAND-OFF ')
   expect(await ca.find({ type: 'Button', key: 'handoff-key-CA-graphmail' })).toBeUndefined()
   // The TASK panel comes first, above the keys.
   const keysAt = texts.findIndex(one => /^[ │]+(ARCHIVE|DELETE) *│?$/.test(one))
@@ -1578,13 +1579,13 @@ test("the open card: its panel first, with TASK and HAND-OFF tabs in its title (
   ca = await $.ui.mount(PANE)
   texts = (await ca.findAll({ type: 'Text' })).map(one => one.text ?? '')
   expect(await tabsNow()).toEqual([' TASK ', ' HAND-OFF filled'])
-  const playAt = texts.indexOf(' ▶ HAND-OFF ')
+  const playAt = texts.indexOf(' ▸ HAND-OFF ')
   expect(playAt).toBeGreaterThan(-1)
   expect(playAt).toBeGreaterThan(texts.indexOf('auto     off'))
   expect(texts.indexOf('auto     off')).toBeGreaterThan(-1)
   const playRow = (await ca.findAll({ type: 'Box' })).find(one => one.key === 'handoff-play-CA-graphmail-0')
   expect(playRow?.props?.justifyContent).toBe('flex-end')
-  const play = await ca.find({ type: 'Text', text: ' ▶ HAND-OFF ' })
+  const play = await ca.find({ type: 'Text', text: ' ▸ HAND-OFF ' })
   expect(play?.props?.backgroundColor).toBeUndefined()
   expect(play?.props?.color).toBe((await ca.find({ type: 'Text', text: ' HAND-OFF ' }))?.props?.backgroundColor)
   for (const row of ['notes    E:\\wt\\CA-be\\hand-off', 'steps    last 10 steps', 'commits  5 commits', 'auto     off']) expect(texts).toContain(row)
@@ -1864,7 +1865,7 @@ test("in the manager, a task's name puts \"[<id>] \" in front of the prompt, kee
   await pane.unmount()
   // The name did not open the card.
   const still = await $.ui.mount(PANE)
-  expect(await still.find({ type: 'Text', text: /^▴ $/ })).toBeUndefined()
+  expect(await still.find({ type: 'Text', text: /^ ▴ $/ })).toBeUndefined()
   await still.unmount()
   // The rules: a "[<id>]" message goes to that task's executor.
   const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
@@ -2842,7 +2843,7 @@ test('the manager is given one line for each new report of an executor session o
   expect((await pane.findAll({ type: 'Text', text: /^41%$/ })).length).toBeGreaterThan(0)
   expect((await pane.findAll({ type: 'Text', text: /^session / })).map(one => one.text)).toEqual([])
   // ✉ 2 in amber on the row; pressed, the two reports whole, oldest first, and nothing held any more (neither has a NEXT line: the mod says so after each).
-  expect((await pane.findAll({ type: 'Text', text: ' ✉ 2 ' })).map(one => one.props.color)).toEqual(['#e0af4f'])
+  expect((await pane.findAll({ type: 'Text', text: '●2 ' })).map(one => one.props.color)).toEqual(['#e0af4f'])
   await pane.press({ key: 'mail-CA-graphmail' })
   await settled()
   const noNext = "\n\n[dispatch] No NEXT line in this report: the mod left the row's status; write it and its Waiting on yourself."
@@ -3024,7 +3025,7 @@ test('a warning does not hide behind ✉: a held report with WARNING lines makes
   }
   const mail = async (): Promise<{ text: string; color: unknown }[]> => {
     const pane = await $.ui.mount(PANE)
-    const found = (await pane.findAll({ type: 'Text', text: /✉ \d $/ })).map(one => ({ text: one.text, color: one.props.color }))
+    const found = (await pane.findAll({ type: 'Text', text: /^[●!]\d $/ })).map(one => ({ text: one.text, color: one.props.color }))
     await pane.unmount()
 
     return found
@@ -3036,13 +3037,13 @@ test('a warning does not hide behind ✉: a held report with WARNING lines makes
   files.set(reportsPath, row('STATUS: DONE #30\nSummary: built.'))
   await look()
   expect(notices()).toEqual(['[dispatch] CA-graphmail #30 DONE — report held (✉)'])
-  expect(await mail()).toEqual([{ text: ' ✉ 1 ', color: '#e0af4f' }])
+  expect(await mail()).toEqual([{ text: '●1 ', color: '#e0af4f' }])
 
   // A report with two warnings (the case that started it: IUW-2012 #1366): red "!✉", both warnings in the line.
   files.set(reportsPath, `${files.get(reportsPath) ?? ''}${row('STATUS: NEEDS_INPUT #31\nWARNING: confirm the live bin is at master before copying the DLLs\n  WARNING: the deploy step was denied\nSummary: built.')}`)
   await look()
   expect(notices().at(-1)).toBe('[dispatch] CA-graphmail #31 NEEDS_INPUT — report held (✉) — WARNING: confirm the live bin is at master before copying the DLLs | the deploy step was denied')
-  expect(await mail()).toEqual([{ text: '!✉ 2 ', color: '#e5534b' }])
+  expect(await mail()).toEqual([{ text: '!2 ', color: '#e5534b' }])
 
   // ✉ pressed: the reports are given, nothing held, no red.
   {
@@ -3173,7 +3174,7 @@ test('held reports lock the card: only ✉ works (its slot kept blank on every r
   // The blank ✉ slot, drawn in the dim colour on every card; ✉ takes its place on a held card.
   const blanks = async (): Promise<number> => {
     const pane = await $.ui.mount(PANE)
-    const count = (await pane.findAll({ type: 'Text', text: '     ' })).filter(one => one.props.color === '#4a5060').length
+    const count = (await pane.findAll({ type: 'Text', text: '   ' })).filter(one => one.props.color === '#4a5060').length
     await pane.unmount()
 
     return count
@@ -3198,13 +3199,15 @@ test('held reports lock the card: only ✉ works (its slot kept blank on every r
   // 🤝's slot blank while locked (an emoji cannot be drawn dim), its width kept.
   {
     const pane = await $.ui.mount(PANE)
-    expect(await pane.findAll({ type: 'Text', text: ' 🤝 ' })).toEqual([])
+    // » is a plain glyph: locked, it stays in its cell, dim, with no press.
+    expect((await pane.findAll({ type: 'Text', text: ' » ' })).every(one => one.props.color === '#4a5060')).toBe(true)
+    expect(await pane.findAll({ type: 'Button', key: 'handoff-CA-graphmail' })).toEqual([])
     await pane.unmount()
   }
   {
     const pane = await $.ui.mount(PANE)
-    expect((await pane.findAll({ type: 'Text', text: ' ✉ 3 ' })).length).toBe(1)
-    expect((await pane.findAll({ type: 'Text', text: '✓ ' })).map(one => one.props.color)).toEqual(['#4a5060'])
+    expect((await pane.findAll({ type: 'Text', text: '●3 ' })).length).toBe(1)
+    expect((await pane.findAll({ type: 'Text', text: ' ✓ ' })).map(one => one.props.color)).toEqual(['#4a5060'])
     await pane.unmount()
   }
   expect(await nameText()).toBe(unlocked)
@@ -3273,7 +3276,7 @@ test('a card like test-dispatch (a session line, two hand-off notes, its own han
   await pane.unmount()
   pane = await $.ui.mount(PANE)
   const shown = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
-  for (const part of [' ▶ HAND-OFF ', ' HAND-OFF ', 'notes    …\\test-dispatch\\hand-off', 'steps    last 10 steps', 'commits  5 commits', 'auto     off', ' NOW ', ' NEXT ']) expect(shown).toContain(part)
+  for (const part of [' ▸ HAND-OFF ', ' HAND-OFF ', 'notes    …\\test-dispatch\\hand-off', 'steps    last 10 steps', 'commits  5 commits', 'auto     off', ' NOW ', ' NEXT ']) expect(shown).toContain(part)
   expect(shown.some(one => one.startsWith('This card could not be drawn'))).toBe(false)
   await pane.unmount()
   const bad: string[] = []
@@ -3292,8 +3295,8 @@ test('a card like test-dispatch (a session line, two hand-off notes, its own han
   await settled()
   pane = await $.ui.mount(PANE)
   expect(await pane.findAll({ type: 'Text', text: ' NOW ' })).toEqual([])
-  expect(await pane.find({ type: 'Text', text: '▾ ' })).toBeDefined()
-  expect(await pane.findAll({ type: 'Text', text: '▴ ' })).toEqual([])
+  expect(await pane.find({ type: 'Text', text: ' ▾ ' })).toBeDefined()
+  expect(await pane.findAll({ type: 'Text', text: ' ▴ ' })).toEqual([])
   await pane.unmount()
 })
 
@@ -3343,14 +3346,14 @@ test('DELETE in the open card (once 🗑 on the row): dim while delete would be 
   await look()
   pane = await $.ui.mount(PANE)
   expect(await pane.findAll({ type: 'Button', key: 'delete-CA-graphmail' })).toHaveLength(0)
-  expect(await pane.findAll({ type: 'Text', text: '│  DELETE  │' })).toHaveLength(1)
+  expect(await pane.findAll({ type: 'Text', text: '│   DELETE   │' })).toHaveLength(1)
   await pane.unmount()
   await $.command.run({ command: 'dispatch', args: 'show hand-off-repos', ...RUN })
   await settled()
   pane = await $.ui.mount(PANE)
   expect(await pane.findAll({ type: 'Button', key: 'delete-hand-off-repos' })).toHaveLength(1)
   // A live DELETE: its label red (a destructive action), left-aligned one cell in.
-  const deleteLabel = await pane.find({ type: 'Text', text: '  DELETE  ' })
+  const deleteLabel = await pane.find({ type: 'Text', text: '   DELETE   ' })
   expect(deleteLabel?.props?.color).toBe('#e5534b')
   await pane.unmount()
 
@@ -3443,18 +3446,18 @@ test('ARCHIVE in the open card, for a done task only (dim otherwise, and where d
   await show('CA-graphmail')
   let pane = await $.ui.mount(PANE)
   expect(await pane.findAll({ type: 'Button', key: 'archive-CA-graphmail' })).toHaveLength(0)
-  expect(await pane.findAll({ type: 'Text', text: '│ ARCHIVE  │' })).toHaveLength(1)
+  expect(await pane.findAll({ type: 'Text', text: '│  ARCHIVE   │' })).toHaveLength(1)
   expect(await pane.findAll({ type: 'Button', key: 'snapshot-CA-graphmail' })).toHaveLength(1)
   expect(await pane.findAll({ type: 'Button', key: 'delete-CA-graphmail' })).toHaveLength(1)
   // The keys sit right under the card's header: before its folder line and the rest.
   const order = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
-  expect(order.indexOf(' SNAPSHOT ')).toBeGreaterThan(-1)
+  expect(order.indexOf('  SNAPSHOT  ')).toBeGreaterThan(-1)
   expect(order.indexOf('where    E:\\wt\\CA-be')).toBeGreaterThan(-1)
-  expect(order.indexOf('where    E:\\wt\\CA-be')).toBeLessThan(order.indexOf(' SNAPSHOT '))
-  // SNAPSHOT, ARCHIVE and DELETE share one row at the pane's default width (3 × 14 + 2 gaps = 44 of the card's 45): one row box, its three keys in order.
+  expect(order.indexOf('where    E:\\wt\\CA-be')).toBeLessThan(order.indexOf('  SNAPSHOT  '))
+  // SNAPSHOT, ARCHIVE and DELETE share one row at the pane's default width (3 × 14 + 2 gaps = 44 of the panel's 45 (the open card has no box of its own)): one row box, its three keys in order.
   const keyRows = (await pane.findAll({ type: 'Box' })).filter(one => typeof one.key === 'string' && /^card-keys-CA-graphmail-\d+$/.test(one.key))
   expect(keyRows.map(one => one.key)).toEqual(['card-keys-CA-graphmail-0'])
-  expect([' SNAPSHOT ', '│ ARCHIVE  │', '  DELETE  '].map(text => order.indexOf(text))).toEqual([...[' SNAPSHOT ', '│ ARCHIVE  │', '  DELETE  '].map(text => order.indexOf(text))].sort((a, b) => a - b))
+  expect(['  SNAPSHOT  ', '│  ARCHIVE   │', '   DELETE   '].map(text => order.indexOf(text))).toEqual([...['  SNAPSHOT  ', '│  ARCHIVE   │', '   DELETE   '].map(text => order.indexOf(text))].sort((a, b) => a - b))
   await pane.unmount()
 
   // hand-off-repos is done: a key. No "- Outcome:" line yet: the question's row takes progress.md's first Now line (a pipe made safe for the table).
@@ -3526,7 +3529,7 @@ test('notes: notes.md parsed (date, task, 📌, text; other lines left out); NOT
 
   // Closed: the header with both notes counted, the pinned note alone; the card of its task carries 📝.
   let shown = await texts()
-  expect(shown).toContain('📝 NOTES (2) ▼')
+  expect(shown).toContain('NOTES (2) ▼')
   // The CJK note: one row at the real width (53 columns: its text has 35 cells), cut by terminal cells, not characters, with … and a ▸ key; its text is no key (no inverted block under the pointer).
   const cells = (text: string): number => [...text].reduce((sum, char) => sum + (/[ᄀ-ᅟ⺀-〾ぁ-㏿㐀-䶿一-鿿가-힣＀-｠]/u.test(char) ? 2 : 1), 0)
   const cjk = shown.find(one => one.startsWith('12-09 CA-graphmail · 主管')) ?? ''
@@ -3538,10 +3541,10 @@ test('notes: notes.md parsed (date, task, 📌, text; other lines left out); NOT
   expect((await keys.find({ type: 'Text', text: ' ▸ ' }))).toBeDefined()
   await keys.unmount()
   expect(shown.some(one => one.includes('rotation runbook'))).toBe(false)
-  expect(shown.some(one => /^ CA-gra.*📝 $/.test(one))).toBe(true)
-  expect(shown.some(one => /^ hand-off.*📝 $/.test(one))).toBe(false)
+  expect(shown.some(one => /^ CA-gra.*✎ $/.test(one))).toBe(true)
+  expect(shown.some(one => /^ hand-off.*✎ $/.test(one))).toBe(false)
   // The notes sit right under the FOLDER panel, above the task part (counters, strip, NEW TASK and RESTORE, cards), in a dim rounded box of their own.
-  const notesAt = shown.findIndex(one => one.startsWith('📝 NOTES'))
+  const notesAt = shown.findIndex(one => one.startsWith('NOTES'))
   expect(notesAt).toBeGreaterThan(shown.indexOf(' FOLDER '))
   expect(notesAt).toBeLessThan(shown.indexOf('need you'))
   expect(notesAt).toBeLessThan(shown.findIndex(one => one.includes('NEW TASK')))
@@ -3556,7 +3559,7 @@ test('notes: notes.md parsed (date, task, 📌, text; other lines left out); NOT
   // ▼: the unpinned note too, cut to one row; pressed, whole.
   await press('notes-toggle')
   const pane = await $.ui.mount(PANE)
-  expect((await pane.find({ type: 'Text', text: '📝 NOTES (2) ▲' }))).toBeDefined()
+  expect((await pane.find({ type: 'Text', text: 'NOTES (2) ▲' }))).toBeDefined()
   expect(await pane.find({ type: 'Text', text: `12-08 · ${long}` })).toBeUndefined()
   expect((await pane.find({ type: 'Text', text: /^12-08 · the rotation runbook.*…$/ }))).toBeDefined()
   await pane.unmount()
@@ -3573,8 +3576,8 @@ test('notes: notes.md parsed (date, task, 📌, text; other lines left out); NOT
   expect(files.get('C:\\Mgr\\notes.md')).toContain('Some words that are not a note.')
   expect(files.get('C:\\Mgr\\notes-deleted.md')).toMatch(/\n- \d{4}-\d\d-\d\d \d\d:\d\d \| 2026-12-09 \[CA-graphmail\] 📌 主管的執行時取 key 腳本/)
   shown = await texts()
-  expect(shown).toContain('📝 NOTES (1) ▲')
-  expect(shown.some(one => /^ CA-gra.*📝 $/.test(one))).toBe(false)
+  expect(shown).toContain('NOTES (1) ▲')
+  expect(shown.some(one => /^ CA-gra.*✎ $/.test(one))).toBe(false)
 
   // Closed again: the pinned note still shows.
   await press('notes-toggle')
@@ -3587,8 +3590,8 @@ test('notes: notes.md parsed (date, task, 📌, text; other lines left out); NOT
   await $.command.run({ command: 'dispatch', args: 'note call Sam', ...RUN })
   expect(files.get('C:\\Mgr\\notes.md')).toMatch(/\n- \d{4}-\d\d-\d\d call Sam\n$/)
   shown = await texts()
-  expect(shown).toContain('📝 NOTES (3) ▼')
-  expect(shown.some(one => /^ hand-off.*📝 $/.test(one))).toBe(true)
+  expect(shown).toContain('NOTES (3) ▼')
+  expect(shown.some(one => /^ hand-off.*✎ $/.test(one))).toBe(true)
 
   // The manager's rules say where notes are and what 記一下 means.
   const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
@@ -3631,7 +3634,7 @@ test('an open card whose progress.md is huge (a 50,000-character Now, 120 questi
   const run = async (args: string): Promise<string> => ((await $.command.run({ command: 'dispatch', args, ...RUN })) as { text?: string }).text ?? ''
   const isOpen = async (): Promise<boolean> => {
     const one = await $.ui.mount(PANE)
-    const open = (await one.findAll({ type: 'Text', text: '▴ ' })).length > 0
+    const open = (await one.findAll({ type: 'Text', text: ' ▴ ' })).length > 0
     await one.unmount()
 
     return open
@@ -3671,7 +3674,7 @@ test('a control character in a task\'s files (a form feed from "E:\\wt\\fe-keys"
   let shown = await texts()
   expect(shown.filter(one => control.test(one))).toEqual([])
   expect(shown.some(one => one.includes('E:\\wt\uFFFDe-keys-broker'))).toBe(true)
-  expect(shown).toContain('▴ ')
+  expect(shown).toContain(' ▴ ')
   // The keys of the cleaned drawing still work: the ASK tab, then its question, cleaned too.
   {
     const pane = await $.ui.mount(PANE)
@@ -4243,7 +4246,7 @@ test('colours: red only for what may be wrong (failed, stopped?, idle?); blocked
   await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
   await settled()
   const open = await $.ui.mount(PANE)
-  expect((await open.find({ type: 'Box', key: 'card-open-CA-graphmail' }))?.props.borderColor).toBe('#6f8db5')
+  expect((await open.findAll({ type: 'Text', text: 'waiting' })).map(one => one.props.color)).toContain('#6f8db5')
   await open.unmount()
   expect(files.get('C:\\Mgr\\tasks.md')).toContain('| CA-graphmail | blocked |')
   expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('blocked (it waits for someone else; the card says "waiting", quiet, not red), failed (something went wrong that someone must look at; red)')
@@ -4332,7 +4335,7 @@ test('a card is one row: the chip in the task colour (one width), the gauge box 
   expect(chipCellsOf([{ id: 'a-much-longer-task-id', hasNote: false }])).toBe(14)
   expect(chipCellsOf([{ id: 'ab', hasNote: false }])).toBe(8)
   expect(chipTextOf('a-much-longer-task-id', false, 14)).toBe(' a-much-long… ')
-  expect(chipTextOf('CA-graphmail', true, 14)).toBe(' CA-graphm…📝 ')
+  expect(chipTextOf('CA-graphmail', true, 14)).toBe(' CA-graphma…✎ ')
   expect(cellsOf(chipTextOf('CA-graphmail', true, 14))).toBe(14)
   // Its ink reads on every task colour (the mod's six), done cards too (greyed and darkened, light ink).
   for (const edge of ['#7aa2f7', '#bb9af7', '#2ac3de', '#f7768e', '#73daca', '#e6a0c4']) {
@@ -4362,7 +4365,7 @@ test('a card is one row: the chip in the task colour (one width), the gauge box 
   // Every text reads on its ground (3:1), at every fill, on every bar, whatever its colour; the kept grey and the age too.
   for (const bar of ['#7aa2f7', '#bb9af7', '#2ac3de', '#f7768e', '#73daca', '#e6a0c4', '#e5534b']) {
     for (let fill = 0; fill <= 100; fill += 10) {
-      for (const [wordColor, isLive] of [['#8b93a5', true], ['#e0af4f', false], ['#e5534b', true], ['#4ec98a', false]] as const) {
+      for (const [wordColor, isLive] of [['#8b93a5', true], ['#e0af4f', false], ['#e5534b', true], ['#4ec98a', false], ['#6f8db5', true]] as const) {
         for (const run of box(fill, { bar, wordColor, isLive })) if (run.text.trim() !== '' && run.color !== undefined) expect(contrastOf(run.color, run.ground ?? BASE)).toBeGreaterThanOrEqual(3)
       }
     }
@@ -4382,7 +4385,11 @@ test('a card is one row: the chip in the task colour (one width), the gauge box 
   expect(statusOf(needs, 2, { text: '✓ pushed', isOk: true }).word).toBe('2 unsent')
   expect(statusOf(needs, 0, { text: '✓ pushed', isOk: true })).toEqual({ word: 'needs you', color: '#e0af4f', isBold: true })
   expect(statusOf(running, 0, { text: '✗ commit', isOk: false })).toEqual({ word: '✗ commit', color: '#e5534b', isBold: false })
-  expect(statusOf(running, 0, undefined)).toEqual({ word: 'running', color: '#8b93a5', isBold: false })
+  // Quiet words in their own colour, not bold (#2058): running green, as the working count; waiting grey-blue; done grey.
+  expect(statusOf(running, 0, undefined)).toEqual({ word: 'running', color: '#4ec98a', isBold: false })
+  expect(statusOf({ kind: 'waiting', word: 'waiting', color: '#6f8db5' }, 0, undefined)).toEqual({ word: 'waiting', color: '#6f8db5', isBold: false })
+  // A running row gone stale is loud: its red mark, not the green word.
+  expect(statusOf({ kind: 'blocked', word: 'idle?', color: '#e5534b' }, 0, undefined)).toEqual({ word: 'idle?', color: '#e5534b', isBold: true })
   // The age: the later of tasks.md's Updated and ctx.json's at; short.
   const now = Date.parse('2026-12-16T12:00:00Z')
   expect([ageOf(now - 5 * 60_000, now), ageOf(now - 3 * 3_600_000, now), ageOf(now - 2 * 86_400_000, now), ageOf(now - 400 * 86_400_000, now), ageOf(undefined, now)]).toEqual(['5m', '3h', '2d', '99d', ''])
@@ -4415,4 +4422,38 @@ test('a card is one row: the chip in the task colour (one width), the gauge box 
   const open = await $.ui.mount(PANE)
   expect(await open.find({ type: 'Text', text: 'waiting  Pat' })).toBeDefined()
   await open.unmount()
+})
+
+test('one grid, one-cell glyphs (#2056): no emoji and no text-default emoji drawn anywhere in the pane; every card key three cells in fixed columns (a key a card has not keeps its cells, dim); every framed key one width; NOTES keys three cells', async ($, on) => {
+  const files: Files = new Map([
+    ['C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' })],
+    ['C:\\Mgr\\tasks.md', TASKS],
+    ['C:\\Mgr\\tasks\\CA-graphmail\\progress.md', PROGRESS],
+    ['C:\\Mgr\\notes.md', '# Notes\n\n- 2026-12-16 [CA-graphmail] 📌 pinned one\n- 2026-12-16 a loose one\n'],
+  ])
+  engine(on, files, 'C:\\Mgr')
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
+  await settled()
+  const pane = await $.ui.mount(PANE)
+  const all = await pane.findAll({ type: 'Text' })
+  // Emoji (two cells, drawn at a width of their own), text-default emoji that Windows Terminal draws as emoji (✉ ⚠ ▶ 🗑),
+  // variation selectors and full-width forms: none drawn (notes.md keeps 📌 in its text; the pane draws ◆).
+  const risky = /[\u{1F300}-\u{1FAFF}\u2709\u26A0\u25B6\u{1F5D1}\uFE0F\uFF00-\uFF60]/u
+  expect(all.map(one => one.text ?? '').filter(text => risky.test(text))).toEqual([])
+  // The card keys stand in the same columns on every row: the chevron at the same cell, the row as wide as the list.
+  const rows = await Promise.all(['CA-graphmail', 'IUW-2011-secrets', 'hand-off-repos'].map(async id => (await rowTextOf(pane, id)) ?? ''))
+  expect(rows.map(row => cellsOf(row))).toEqual([49, 49, 49])
+  expect(new Set(rows.map(row => cellsOf(row.slice(0, Math.max(row.lastIndexOf('▾'), row.lastIndexOf('▴'))))))).toEqual(new Set([47]))
+  expect(rows.every(row => / [▾▴] $/.test(row))).toBe(true)
+  // Every framed key one width: + NEW TASK, ≡ RESTORE and the open card's SNAPSHOT, ARCHIVE, DELETE, 12 cells inside.
+  // (A key's label may be drawn with its frame's sides in one text, │  ARCHIVE   │; SNAPSHOT only in a session-mode manager, ≡ RESTORE only with snapshots.)
+  const labels = all.map(one => (one.text ?? '').replace(/^│|│$/g, '')).filter(text => /^ *(\+ NEW TASK|≡ RESTORE|SNAPSHOT|ARCHIVE|DELETE) *$/.test(text))
+  expect(labels.length).toBeGreaterThanOrEqual(3)
+  expect(new Set(labels.map(text => text.length))).toEqual(new Set([12]))
+  // NOTES: the pin keys ◆ / ◇, the + key, three cells each; the header without an emoji.
+  expect(all.map(one => one.text ?? '').filter(text => /^ [◆◇+✕] $/.test(text)).length).toBeGreaterThanOrEqual(2)
+  expect(all.some(one => /^NOTES \(2\) [▲▼]$/.test(one.text ?? ''))).toBe(true)
+  await pane.unmount()
 })

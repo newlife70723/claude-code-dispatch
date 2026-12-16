@@ -45,7 +45,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command
-      .register({ name: 'dispatch', description: "The manager folder: its tasks; setup [folder] chooses it, show <id> opens a task, handoff on|off the 🤝 key, model [opus|sonnet|haiku|fable|inherit] the executors' model, executors [session|subagent] how they run, taskroot [folder] where new task folders go, repomd on|off whether executors read their repos' CLAUDE.md" })
+      .register({ name: 'dispatch', description: "The manager folder: its tasks; setup [folder] chooses it, show <id> opens a task, handoff on|off the » key, model [opus|sonnet|haiku|fable|inherit] the executors' model, executors [session|subagent] how they run, taskroot [folder] where new task folders go, repomd on|off whether executors read their repos' CLAUDE.md" })
       .catch(() => undefined)
     await settle($, true).catch(() => undefined)
     // The secretary session: its own tools.

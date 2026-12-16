@@ -4,7 +4,7 @@ import { cellsOf, fitCells } from '../core/util'
 
 // ---- a collapsed task card: one row (README, Design: a card row) -------------
 //
-//   [ fe-keys      ] needs you 3h      63%  ✉ 1  🤝 ✓ ↑ ▾
+//   [ fe-keys      ] needs you 3h      63%  ✉ 1  » ✓ ↑ ▾
 //   chip             gauge box                keys
 //
 // The chip: the task's name on a solid ground of its own colour (edgeColourOf, the colour its
@@ -65,26 +65,29 @@ export function contrastOf(a: string, b: string): number {
 /** The ink that reads best on a ground: the dark chip ink or the light ink. */
 export const inkOn = (ground: string): string => (contrastOf(CHIP_INK, ground) >= contrastOf(INK, ground) ? CHIP_INK : INK)
 
+/** The mark at the end of a chip's name where the task has a note: a pencil, one cell. */
+export const NOTE_MARK = '✎'
+
 /** The widest chip: a name of 12 cells (the longest id today, claude-tools) and a cell each side. */
 export const CHIP_MAX = 14
 
 /** The narrowest chip, when the pane is narrow: a name of 6 cells. */
 export const CHIP_MIN = 8
 
-/** One chip width for every card: the longest name (with 📝 where a note is) and a cell each side, at most CHIP_MAX. */
+/** One chip width for every card: the longest name (with ✎ where a note is) and a cell each side, at most CHIP_MAX. */
 export function chipCellsOf(names: readonly { id: string; hasNote: boolean }[]): number {
-  return Math.min(CHIP_MAX, Math.max(CHIP_MIN - 2, ...names.map(one => cellsOf(one.id) + (one.hasNote ? 2 : 0))) + 2)
+  return Math.min(CHIP_MAX, Math.max(CHIP_MIN - 2, ...names.map(one => cellsOf(one.id) + (one.hasNote ? 1 : 0))) + 2)
 }
 
 /** A chip's ground: the task's colour; a done card's greyed and darkened (the light ink reads on it). */
 export const chipGroundOf = (edge: string, isDone: boolean): string => (isDone ? mix(mix(edge, TRACK, 0.5), BASE, 0.5) : edge)
 
-/** The chip's text: the name (📝 at its end where a note is), a cell each side, exactly `cells` wide. */
+/** The chip's text: the name (✎ at its end where a note is: one cell, not an emoji), a cell each side, exactly `cells` wide. */
 export function chipTextOf(id: string, hasNote: boolean, cells: number): string {
-  const room = cells - 2 - (hasNote ? 2 : 0)
+  const room = cells - 2 - (hasNote ? 1 : 0)
   const name = fitCells(id, room)
 
-  return ` ${name}${' '.repeat(Math.max(0, room - cellsOf(name)))}${hasNote ? '📝' : ''} `
+  return ` ${name}${' '.repeat(Math.max(0, room - cellsOf(name)))}${hasNote ? NOTE_MARK : ''} `
 }
 
 /** The box's bar colour: the task's own; red from 80 % (not on a done card). */
@@ -196,12 +199,13 @@ export const isLoudKind = (kind: string): boolean => kind === 'needs' || kind ==
 /**
  * The status column's text and colour: reports not given to the manager yet first (n unsent, amber: the manager does not
  * know; it lasts until the next try, and must not hide behind a loud word, the cards that need the person most); then a
- * loud word; else a git mark a while; else the quiet word.
+ * loud word, bold in its colour (needs you amber; failed, stopped?, idle?, stuck? red); else a git mark a while; else the
+ * quiet word in its own colour, not bold: running green (as the working count), waiting grey-blue, done grey.
  */
 export function statusOf(look: { kind: string; word: string; color: string }, unsent: number, mark: { text: string; isOk: boolean } | undefined): { word: string; color: string; isBold: boolean } {
   if (unsent > 0) return { word: `${unsent} unsent`, color: AMBER, isBold: true }
   if (isLoudKind(look.kind)) return { word: look.word, color: look.color, isBold: true }
   if (mark !== undefined) return { word: mark.text, color: mark.isOk ? GREEN : RED, isBold: false }
 
-  return { word: look.word, color: MUTED, isBold: false }
+  return { word: look.word, color: look.color, isBold: false }
 }

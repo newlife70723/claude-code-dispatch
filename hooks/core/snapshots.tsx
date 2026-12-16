@@ -319,7 +319,7 @@ export async function packSnapshot($: EngineInterface, dir: string, options: { i
   const named = options.note?.trim().replace(/^"(.*)"$/, '$1')
   const notePath = named === undefined || named === '' ? await newestNoteIn($, join(folder, 'hand-off')) : isFullPath(named) ? named : join(folder, named)
   const note = notePath === undefined ? undefined : await readText($, notePath)
-  if (notePath === undefined || note === undefined) return { text: `No snapshot: ${notePath === undefined ? `no hand-off note in ${join(folder, 'hand-off')}` : `the hand-off note ${notePath} cannot be read`}. Hand the task off first (🤝), or name the note.` }
+  if (notePath === undefined || note === undefined) return { text: `No snapshot: ${notePath === undefined ? `no hand-off note in ${join(folder, 'hand-off')}` : `the hand-off note ${notePath} cannot be read`}. Hand the task off first (»), or name the note.` }
   // No repo of its own (--no-repo, or a brief whose Repo line says none): repo, branch and HEAD are recorded as none.
   const repoNamed = options.repo?.trim().replace(/^"(.*)"$/, '$1')
   const isNoRepo = options.isNoRepo === true || ((repoNamed === undefined || repoNamed === '') && isNoRepoBrief(brief))

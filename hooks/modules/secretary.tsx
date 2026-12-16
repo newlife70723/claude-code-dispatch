@@ -24,9 +24,10 @@ const RED = '#e5534b'
  * green (9 × 8 pixels in half blocks: as wide as its label, so it sits in the
  * middle of its column, the same margin left and right).
  */
+/** The Secretary's tab icon: a clipboard, two tones as the Manager's compass: the board (#), its clip and written lines light (c). Rows as before (its snake outline follows them); the one-colour drawing is in git history up to 6c474aa. */
 export const SECRETARY_ICON: PixelIcon = {
-  rows: ['...###...', '.#######.', '.#.....#.', '.#.###.#.', '.#.....#.', '.#.###.#.', '.#.....#.', '.#######.'],
-  palette: { '#': '#2f9e6f' },
+  rows: ['...ccc...', '.##ccc##.', '.#.....#.', '.#.ccc.#.', '.#.....#.', '.#.ccc.#.', '.#.....#.', '.#######.'],
+  palette: { '#': '#2f9e6f', c: '#8fe3bd' },
 }
 
 /** The clipboard's outline, clockwise from its top-left corner over the clip: where the busy snake runs. */
@@ -318,5 +319,5 @@ export const SECRETARY_MANAGER_TOOLS: ToolSpec[] = [
 
 export function secretaryModule(): PaneModule {
   // On by default. It needs the Manager: its requests come from the manager session (request_secretary), its reports go back to it.
-  return { id: 'secretary', icon: '📋', title: 'secretary', label: 'Secretary', pixels: SECRETARY_ICON, order: 1, isDefaultOn: true, requires: ['manager'], ruleSections: secretaryRuleSections, badge: waitingCountOf, outline: SECRETARY_OUTLINE, busy: isSecretaryBusy, tools: SECRETARY_MANAGER_TOOLS }
+  return { id: 'secretary', icon: 'S', title: 'secretary', label: 'Secretary', pixels: SECRETARY_ICON, order: 1, isDefaultOn: true, requires: ['manager'], ruleSections: secretaryRuleSections, badge: waitingCountOf, outline: SECRETARY_OUTLINE, busy: isSecretaryBusy, tools: SECRETARY_MANAGER_TOOLS }
 }

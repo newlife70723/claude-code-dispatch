@@ -4,7 +4,7 @@ export const PANE = 'dispatch'
 
 export const TITLE = 'DISPATCH'
 
-/** The dock columns the pane asks for: room for a card row with 🤝, 📸, ✓, ↑ and 🗑 inside the pane's own frame (a width the person dragged wins). */
+/** The dock columns the pane asks for: room for a card row with », 📸, ✓, ↑ and 🗑 inside the pane's own frame (a width the person dragged wins). */
 export const WIDTH = 53
 
 // The colors of the dashboard mod, so the two read as one set.
@@ -18,19 +18,23 @@ export const MUTED = '#8b93a5'
 export const WAITING = '#6f8db5'
 
 /**
- * The hand-off key on a task card, first of its keys (🤝 ✓ ↑), where the hand-off mod is
+ * The hand-off key on a task card, first of its keys (» ✓ ↑), where the hand-off mod is
  * installed and the person said yes to it: the task's executor writes a
  * hand-off note in its task folder and stops; the next executor goes on from
- * it. Two cells wide (an emoji): its slot is ' 🤝 ', four cells.
+ * it. One cell (it was the emoji », which Windows Terminal draws at a width of
+ * its own): its slot is ' » ', three cells, as every key on the row.
  */
-export const HANDOFF_GLYPH = '🤝'
+export const HANDOFF_GLYPH = '»'
 
 /**
- * The report inbox key on a task card, left of 🤝 (' ✉ n ', amber), shown only
+ * The report inbox on a task card, left of » (its key draws MAIL_KEY_GLYPH: '●3 ', amber), shown only
  * while the task has reports held: an executor's report is kept on its card,
  * the manager gets one line; pressing it gives the manager the held reports.
  */
 export const MAIL_GLYPH = '✉'
+
+/** The report inbox key on a card row: a dot and the count of held reports (`●3`, amber; `!3`, red, where one holds a WARNING line): one cell each, where ✉ (an emoji in Windows Terminal) spilt into the next cell. ✉ stays in the text tasks.md and the rules carry. */
+export const MAIL_KEY_GLYPH = '●'
 
 /** At most this many reports are held per task: a newer one drops the oldest (it stays in reports.jsonl). */
 export const HELD_CAP = 3
@@ -230,6 +234,10 @@ export const NOTES_DELETED_FILE = 'notes-deleted.md'
 
 export const PIN_GLYPH = '📌'
 
+/** The pin key on a note in the pane: ◆ pinned, ◇ not (one cell each; 📌 stays only in notes.md's text, where it marks a pinned line). */
+export const PIN_KEY_GLYPH = '◆'
+export const UNPIN_KEY_GLYPH = '◇'
+
 // ---- snapshots ----------------------------------------------------------------
 //
 // A task packed into one readable file, <task root>\_snapshots\<id>-<date>-<time>.md:
@@ -279,8 +287,8 @@ export const HANDOFF_YES = ' YES '
 
 export const HANDOFF_NO = ' NOT NOW '
 
-/** The key in the open card's HAND-OFF tab: does what 🤝 does ("Hand off <id>" in the prompt). */
-export const HANDOFF_KEY = ' ▶ HAND-OFF '
+/** The key in the open card's HAND-OFF tab: does what » does ("Hand off <id>" in the prompt). */
+export const HANDOFF_KEY = ' ▸ HAND-OFF '
 
 /** The open card's keys under its header: snapshot (once 📸 on the row), archive (a done task) and delete (once 🗑 on the row). */
 export const SNAPSHOT_KEY = ' SNAPSHOT '

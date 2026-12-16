@@ -289,7 +289,7 @@ export function rowWithStatusOf(text: string, id: string, status: string | undef
  * The mod writes a task's row itself, so it does not hang on the manager
  * remembering: running when its executor is given a message (the ✉ part of
  * Waiting on taken away), needs you when a report is held for it (the ✉ part
- * put in front of Waiting on), and, when the person presses ✉, the row its
+ * put in front of Waiting on), and, when the person presses ● (the report inbox), the row its
  * NEXT line asks for (rowOfNext). The board follows at once; the manager
  * still writes what the person tells it directly, done's Outcome, and rows
  * after a report without a NEXT line.

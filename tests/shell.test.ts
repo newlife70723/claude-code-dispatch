@@ -286,7 +286,7 @@ test('tabs: an icon per module at the top, 8 × 8 pixels in half blocks, one col
   let jira = await iconOf('jira')
   const secretary = await iconOf('secretary')
   // Each icon: 8 × 8 pixels in half blocks, 8 cells × 4 rows, drawn by hand in one colour; nothing drawn outside the shape (no grey).
-  expect(manager.rows.map(row => row.trimEnd())).toEqual([' \u2584\u2580\u2580\u2580\u2580\u2584', '\u2588 \u2584\u2588\u2588\u2584 \u2588', '\u2588  \u2588\u2588  \u2588', ' \u2580\u2584\u2584\u2584\u2584\u2580'])
+  expect(manager.rows.map(row => row.trimEnd())).toEqual(['  ▄▀▀▀▀▀▀▄', '▄▀  ▄██▄  ▀▄', '▀▄  ▀██▀  ▄▀', '  ▀▄▄▄▄▄▄▀'])
   expect(jira.rows.map(row => row.trimEnd())).toEqual(['\u2584\u2588\u2588\u2588\u2580\u2580\u2580\u2584', '\u2588\u2588\u2580\u2580\u2580\u2588 \u2588', '\u2588\u2580\u2580\u2588 \u2588\u2588\u2588', '\u2580\u2588\u2584\u2588\u2588\u2588\u2588\u2580'])
   expect(secretary.rows.map(row => row.trimEnd())).toEqual([' \u2584\u2584\u2588\u2588\u2588\u2584\u2584', ' \u2588 \u2584\u2584\u2584 \u2588', ' \u2588 \u2584\u2584\u2584 \u2588', ' \u2588\u2584\u2584\u2584\u2584\u2584\u2588'])
   // The clipboard is as wide as its label (9): the same margin left and right on every row (it sat one cell left before).
@@ -296,7 +296,7 @@ test('tabs: an icon per module at the top, 8 × 8 pixels in half blocks, one col
     expect(one.marks).toEqual([])
   }
   expect(secretary.rows.map(row => row.length)).toEqual([9, 9, 9, 9])
-  expect([manager.label, jira.label, secretary.label]).toEqual(['Manager ', '  Jira  ', 'Secretary'])
+  expect([manager.label, jira.label, secretary.label]).toEqual(['  Manager   ', '  Jira  ', 'Secretary'])
   // Tab order: Manager, Secretary, Jira, three cells apart.
   {
     const pane = await $.ui.mount(PANE)
@@ -307,10 +307,11 @@ test('tabs: an icon per module at the top, 8 × 8 pixels in half blocks, one col
     expect(row[0]?.children[0]?.props?.columnGap).toBe(3)
   }
   // The chosen tab: its shape in its own colour, its label bold; the others' shapes dimmed, not bold.
-  expect(manager.lit).toEqual(['#e0af68'])
+  // Two tones (#2056): the compass ring, its needle light north, dark south.
+  expect([...manager.lit].sort()).toEqual(['#9c7440', '#e0af68', '#f7ddb0'])
   expect(manager.isBold).toBe(true)
   expect(manager.marks).toEqual([])
-  expect(jira.lit).toHaveLength(1)
+  expect(jira.lit).toHaveLength(2)
   expect(jira.lit).not.toContain('#2f6fe4')
   expect(jira.isBold).toBe(false)
   let shown = await texts()
@@ -326,7 +327,7 @@ test('tabs: an icon per module at the top, 8 × 8 pixels in half blocks, one col
   // Now jira's icon is bright (its blue), the manager's dimmed.
   manager = await iconOf('manager')
   jira = await iconOf('jira')
-  expect(jira.lit).toEqual(['#2f6fe4'])
+  expect([...jira.lit].sort()).toEqual(['#2f6fe4', '#8fb4f5'])
   expect(jira.isBold).toBe(true)
   expect(manager.lit).not.toContain('#e0af68')
   shown = await texts()
@@ -379,7 +380,7 @@ test('card extension points (B3): a module declares the keys it adds to a card r
   const manager = allModules().find(one => one.id === 'manager')
   expect(manager?.cardKeys?.map(one => [one.id, one.order, one.whenLocked])).toEqual([
     ['mail', 10, 'live'],
-    ['handoff', 20, 'blank'],
+    ['handoff', 20, 'live'],
   ])
   expect(manager?.cardTabs?.map(one => [one.id, one.title])).toEqual([['handoff', 'HAND-OFF']])
   expect(manager?.cardTabs?.[0]?.name('IUW-2012')).toBe('Show the hand-off settings of IUW-2012')

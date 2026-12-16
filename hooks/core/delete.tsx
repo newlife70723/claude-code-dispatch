@@ -41,10 +41,10 @@ export function trashPathOf(dir: string, id: string, at: Date): string {
   return join(parent, TRASH, `${id}-${stampOf(at).replace(' ', '-').replace(':', '')}`)
 }
 
-/** Why the task may not be deleted now (reports are held for its ✉, its executor works or waits, a plan waits, reports are unsent), or undefined. */
+/** Why the task may not be deleted now (reports are held for its ● (the report inbox), its executor works or waits, a plan waits, reports are unsent), or undefined. */
 export function deleteRefusalOf(id: string, live: Listed | undefined): string | undefined {
   // Held reports lock the card: only ✉ works until they are read.
-  if ((here.held[id.toLowerCase()]?.length ?? 0) > 0) return `reports held for ${id}: press ✉ first`
+  if ((here.held[id.toLowerCase()]?.length ?? 0) > 0) return `reports held for ${id}: press ● (the report inbox) first`
   if (live !== undefined && (live.status === 'busy' || live.state === 'blocked')) return `its executor session is ${sessionStateOf(live)}`
   // A subagent executor that runs (session mode counts idle sessions as live too: those are stopped, not refused).
   if (here.mode === 'subagent' && here.live.has(id)) return 'its executor is working'

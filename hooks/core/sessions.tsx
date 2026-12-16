@@ -403,7 +403,7 @@ export async function startExecutor($: EngineInterface, id: string, message: str
   if (sent.isDelivered) await markRunning($, id)
 
   return sent.isDelivered
-    ? `Started ${name} (session ${sessionId}, in ${cwd}${addDirs.length > 0 ? `, with ${addDirs.join(', ')}` : ''}; ${permissions}) and gave it the message. Its report is held on the card (✉; you get one line) and comes here as "[dispatch] Report from ${id}" when the person presses ✉. The brief's Session line keeps the session.`
+    ? `Started ${name} (session ${sessionId}, in ${cwd}${addDirs.length > 0 ? `, with ${addDirs.join(', ')}` : ''}; ${permissions}) and gave it the message. Its report is held on the card (✉; you get one line) and comes here as "[dispatch] Report from ${id}" when the person presses ● (the report inbox). The brief's Session line keeps the session.`
     : `Started ${name} (session ${sessionId}, in ${cwd}), but the message was not delivered: ${sent.reason}`
 }
 
@@ -437,7 +437,7 @@ export async function sendExecutor($: EngineInterface, id: string, message: stri
   const sent = await $.session.send({ to: name, text: message }).catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
   if (sent.isDelivered) await markRunning($, id)
 
-  return sent.isDelivered ? `Delivered to ${name}${woke}. Its report is held on the card (✉; you get one line) and comes here as "[dispatch] Report from ${id}" when the person presses ✉.` : `Not delivered to ${name}: ${sent.reason}`
+  return sent.isDelivered ? `Delivered to ${name}${woke}. Its report is held on the card (✉; you get one line) and comes here as "[dispatch] Report from ${id}" when the person presses ● (the report inbox).` : `Not delivered to ${name}: ${sent.reason}`
 }
 
 /** stop_executor: ends the task's executor session; its conversation is kept, and send_executor wakes it. */

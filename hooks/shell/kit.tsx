@@ -4,6 +4,9 @@ import { centredOf, shortPathOf } from '../core/draw'
 import { fit } from '../core/util'
 import { CALM, INK, TRACK } from '../core/constants'
 
+/** Every framed key's inside, in cells (README, Design: rows and width): ' + NEW TASK ' and ' ▸ HAND-OFF ', the longest labels, with a cell each side. */
+export const KEY_INNER = 12
+
 /** The components the engine gives a render: Box, Text, Button. */
 export type Ui = ReturnType<EngineInterface['ui']['resolve']>
 
@@ -26,12 +29,13 @@ export function designKitOf(ui: Ui) {
      */
     const keyButton = (key: string, name: string, label: string, tint: string, press: () => void) => keyOf([{ key, name, text: label, press }], tint)
     /** The cells inside the keys of one row (README, Design): the row's widest label and one cell each side, so it never touches the frame. */
-    const keyCellsOf = (texts: string[]): number => Math.max(...texts.map(text => text.trim().length)) + 2
-    /** A key's label in `cells` (README, Design): with a prefix (≡ opens, + creates, ▶ runs) left, one cell in; a plain label centred. */
+    /** A framed key's inside: one width for every framed key in the pane (KEY_INNER: the longest of + NEW TASK, ≡ RESTORE, SNAPSHOT, ARCHIVE, DELETE, ▸ HAND-OFF and a cell each side), wider only for a longer label. */
+    const keyCellsOf = (texts: string[]): number => Math.max(KEY_INNER, ...texts.map(text => text.trim().length + 2))
+    /** A key's label in `cells` (README, Design): with a prefix (≡ opens, + creates, ▸ runs) left, one cell in; a plain label centred. */
     const labelIn = (text: string, cells: number): string => {
       const label = text.trim()
 
-      return /^[≡+▶] /.test(label) ? ` ${label}`.padEnd(cells) : centredOf(label, cells)
+      return /^[≡+▸] /.test(label) ? ` ${label}`.padEnd(cells) : centredOf(label, cells)
     }
     /**
      * The one way a key is drawn (README, Design): a round frame, its label
