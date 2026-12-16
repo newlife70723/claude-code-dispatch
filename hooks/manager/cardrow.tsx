@@ -120,6 +120,9 @@ export const BOX_MIN = 1 + WORD_CELLS + 4 + 1
 /** The box with the age: a space, the word, a space, the age (3), the %, a space. */
 export const BOX_WITH_AGE = 1 + WORD_CELLS + 1 + 3 + 4 + 1
 
+/** The faint ground of a card (README, Design: a card's panels): the gauge box past its fill, and the open card's panels. */
+export const faintOf = (bar: string): string => mix(bar, BASE, 0.95)
+
 /** What the box says and how its ground fills. */
 export type BoxInput = {
   /** The status column: the status word, or what stands in for it a while (n unsent, ✓ pushed). */
@@ -171,7 +174,7 @@ export function gaugeBoxOf(input: BoxInput): Run[] {
   const edge = full < cells ? exact - full : 0
   const [strongest, span] = input.bar === RED ? [0.82, 0.08] : [0.72, 0.16]
   const tintAt = (at: number): string => mix(input.bar, BASE, strongest + (full <= 1 ? 0 : (at / (full - 1)) * span))
-  const faint = mix(input.bar, BASE, 0.95)
+  const faint = faintOf(input.bar)
   const groundAt = (at: number): string => (at < full ? tintAt(at) : at === full && edge > 0 ? mix(tintAt(Math.max(0, full - 1)), faint, 1 - edge) : faint)
   // Cell by cell: each its ground, each text lifted to read on it; neighbours of one look joined again.
   const out: Run[] = []

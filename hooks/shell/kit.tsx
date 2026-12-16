@@ -83,26 +83,49 @@ export function designKitOf(ui: Ui) {
      * one a filled chip, each other one plain (CALM, bold) and pressable.
      */
     type PanelTab = { title: string; key: string; name: string; isOn: boolean; press: () => void; tint?: string }
+    /** A panel's title: one chip, or its tabs side by side (the chosen one filled, each other plain and pressable). */
+    const titleOf = (title: string | PanelTab[]) =>
+      typeof title === 'string' ? (
+        chip(title, CALM)
+      ) : (
+        <Box flexDirection="row" columnGap={1}>
+          {title.map(one =>
+            one.isOn ? (
+              <Box key={`${one.key}-on`}>{chip(one.title, one.tint ?? CALM)}</Box>
+            ) : (
+              <Button key={one.key} plain label={one.name} onPress={one.press}>
+                <Text color={one.tint ?? CALM} weight="bold">{` ${one.title} `}</Text>
+              </Button>
+            ),
+          )}
+        </Box>
+      )
     const panelOf = (key: string, title: string | PanelTab[], rows: unknown) => (
       <Box key={key} flexDirection="column" borderStyle="round" borderColor={CALM} paddingX={1}>
-        {typeof title === 'string' ? (
-          chip(title, CALM)
-        ) : (
-          <Box flexDirection="row" columnGap={1}>
-            {title.map(one =>
-              one.isOn ? (
-                <Box key={`${one.key}-on`}>{chip(one.title, one.tint ?? CALM)}</Box>
-              ) : (
-                <Button key={one.key} plain label={one.name} onPress={one.press}>
-                  <Text color={one.tint ?? CALM} weight="bold">{` ${one.title} `}</Text>
-                </Button>
-              ),
-            )}
-          </Box>
-        )}
+        {titleOf(title)}
         {rows as never}
       </Box>
     )
+    /**
+     * A panel on a ground (README, Design: a card's panels): no frame line; the
+     * ground is the card's faint colour, its top and bottom edges half a row
+     * (▄ / ▀ in the ground's colour), square corners (#2114). Two cells each side, as a framed panel's
+     * frame and padding, so the rows inside keep their width. `cells`: the panel's width.
+     */
+    const groundPanelOf = (key: string, title: string | PanelTab[], rows: unknown, ground: string, cells: number) => {
+      const span = Math.max(0, cells)
+
+      return (
+        <Box key={key} flexDirection="column" width={cells}>
+          <Text color={ground}>{'▄'.repeat(span)}</Text>
+          <Box flexDirection="column" backgroundColor={ground} paddingX={2}>
+            {titleOf(title)}
+            {rows as never}
+          </Box>
+          <Text color={ground}>{'▀'.repeat(span)}</Text>
+        </Box>
+      )
+    }
     /**
      * A panel row: its name (9 cells), the value cut to fit (a path keeps its
      * end), and ✎ at the right end where it can be changed. `outer`: the cells
@@ -122,7 +145,7 @@ export function designKitOf(ui: Ui) {
       </Box>
     )
 
-    return { chip, keyButton, keyCellsOf, labelIn, keyOf, panelOf, panelLine }
+    return { chip, keyButton, keyCellsOf, labelIn, keyOf, panelOf, groundPanelOf, panelLine }
 }
 
 /** What designKitOf gives. */

@@ -15,7 +15,7 @@ import { heldCountOf, isHeldWarnedOf, releaseHeld, sessionStateOf } from '../cor
 import { chooseSnapshot, folderNameOf, openRestoreList, snapshotText } from '../core/snapshots'
 import { cellsOf, fit, fitCells } from '../core/util'
 import { MAIL_KEY_GLYPH, PIN_KEY_GLYPH, UNPIN_KEY_GLYPH } from '../core/constants'
-import { boxCellsOf, chipCellsOf, chipGroundOf, chipTextOf, ageOf, barColourOf, gaugeBoxOf, inkOn, isLoudKind, movedAtOf, statusOf } from './cardrow'
+import { boxCellsOf, chipCellsOf, chipGroundOf, chipTextOf, ageOf, barColourOf, faintOf, gaugeBoxOf, inkOn, isLoudKind, movedAtOf, statusOf } from './cardrow'
 import type { Run } from './cardrow'
 import { withoutMailOf } from '../core/board'
 import { CALM, CHOOSE, CHOOSING, COMMIT_GLYPH, FRAME_CELLS, HANDOFF_KEY, HANDOFF_NO, HANDOFF_YES, NEW_TASK, NEW_TASK_TEXT, NOTE_COMMAND, PREFIX, PUSH_GLYPH, RESTORE_KEY, TRACK, USE_THIS } from '../core/constants'
@@ -43,7 +43,7 @@ export type ManagerView = { gate: RenderElement } | { body: () => RenderChildren
 
 export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: DesignKit, room: number): ManagerView {
     const { Box, Text, Button } = $.ui.resolve(e)
-    const { chip, keyButton, keyCellsOf, labelIn, keyOf, panelOf, panelLine } = kit
+    const { chip, keyButton, keyCellsOf, labelIn, keyOf, panelOf, groundPanelOf, panelLine } = kit
     /** The work: tiles, the strip, then `between` (the NEW TASK and RESTORE keys), the tasks, the one chosen. */
     const workView = (width = room, between?: ReturnType<typeof keyButton>) => {
       const { chosen, detail } = here.board
@@ -117,6 +117,8 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
 
         return gaugeBoxOf({ word: status.word, wordColor: status.color, isWordBold: status.isBold, age, fill, isLive: live !== undefined, bar: barColourOf(edgeColourOf(one.id), fill, isDoneCard), cells: boxCells })
       }
+      /** The ground of an open card's panels: the faint ground of its gauge box (README, Design: a card's panels). */
+      const groundOf = (one: (typeof tasks)[number], look: Look): string => faintOf(barColourOf(edgeColourOf(one.id), here.ctx[one.id] ?? here.board.lastCtx[one.id], look.kind === 'done'))
       // The loud cards come first (rankOf); a dim rule after the last of them, where quiet ones follow.
       const lastLoud = tasks.map(one => isLoudKind(lookOf(one).kind)).lastIndexOf(true)
       // The open card's detail is the board's, when the board read that task's progress.md.
@@ -303,7 +305,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                 ) : null
 
               return (
-                // A card is one row; open, its panels follow in a frame of its status colour. A dim rule after the last loud card.
+                // A card is one row; open, its panels follow on the card's faint ground, no frame line. A dim rule after the last loud card.
                 <Box key={`card-${one.id}`} flexDirection="column">
                   <Box key={`row-${one.id}`} flexDirection="row">
                     {/* The chip: in the manager a key of its own that starts a message for the task; elsewhere plain. */}
@@ -428,7 +430,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                             ? handoffRows
                             : []
 
-                    return panelOf(`task-panel-${one.id}`, titles, rows)
+                    return groundPanelOf(`task-panel-${one.id}`, titles, rows, groundOf(one, look), width)
                   })()}
                   {/* Reports not given to the manager yet: how many, why the last try failed, and that it is tried again. */}
                   {isOpen && (here.unsent[one.id.toLowerCase()] ?? 0) > 0 && (
@@ -478,7 +480,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                                 ...(asks > ASK_CAP ? [<Text key={`ask-more-${one.id}`} color={MUTED}>{`… ${asks - ASK_CAP} more questions in progress.md`}</Text>] : []),
                               ]
 
-                    return panelOf(`progress-panel-${one.id}`, tabs, rows)
+                    return groundPanelOf(`progress-panel-${one.id}`, tabs, rows, groundOf(one, look), width)
                   })()}
                   </Box>
                   )}

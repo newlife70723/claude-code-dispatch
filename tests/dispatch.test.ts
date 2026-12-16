@@ -10,7 +10,7 @@ import { drawableOf, drawableText } from '../hooks/shell/pane'
 import { lookOf, nextOf, rankOf, rowOfNext, rowWithStatusOf, STALE_MS, withMailOf, withoutMailOf } from '../hooks/core/board'
 import { grownOf, isInToolCallOf, staleOf, STUCK_MS, STUCK_TOOL_MS, stuckStateOf } from '../hooks/core/reports'
 import type { Task } from '../hooks/core/types'
-import { ageOf, barColourOf, BASE, chipCellsOf, chipGroundOf, chipTextOf, contrastOf, gaugeBoxOf, inkOn, KEPT, movedAtOf, runsCells, statusOf } from '../hooks/manager/cardrow'
+import { ageOf, barColourOf, BASE, chipCellsOf, chipGroundOf, chipTextOf, contrastOf, faintOf, gaugeBoxOf, inkOn, KEPT, movedAtOf, runsCells, statusOf } from '../hooks/manager/cardrow'
 import { cellsOf } from '../hooks/core/util'
 import { test, AGENT_DEFAULTS, RUN, PANE, TASKS, PROGRESS, lastOpen, edgeColourOf, engine, CONFIG, briefFiles, git, settled, gitKeys, blobOf, pinsOf, planGit, handoffFiles, refEngine, CA_SESSION, sessionEngine, sessionFiles, noticesOf, stateWrites, twoRepoGit, rowTextOf, boxTextOf } from './helpers'
 
@@ -122,6 +122,18 @@ test('the pane lists the tasks as closed cards, and the chevron of a card opens 
   expect((await open.find({ type: 'Box', key: 'card-open-CA-graphmail' }))?.props.borderStyle).toBeUndefined()
   expect(await open.find({ type: 'Text', text: 'where    E:\\wt\\CA-be' })).toBeDefined()
   expect(await open.find({ type: 'Text', text: 'updated  2026-12-04' })).toBeDefined()
+  // Both panels on the card's faint ground (the gauge box's past its fill), no frame line; the top and bottom edges half a row (▄ / ▀), square corners.
+  const ground = faintOf(edgeColourOf('CA-graphmail'))
+  for (const key of ['task-panel-CA-graphmail', 'progress-panel-CA-graphmail']) {
+    const panel = await open.find({ type: 'Box', key })
+    expect(panel?.props.borderStyle).toBeUndefined()
+    const body = (panel?.children ?? []).find(child => (child as { type?: string }).type === 'Box') as { props: { backgroundColor?: string; borderStyle?: string; paddingX?: number } } | undefined
+    expect([body?.props.backgroundColor, body?.props.borderStyle, body?.props.paddingX]).toEqual([ground, undefined, 2])
+  }
+  const edges = (await open.findAll({ type: 'Text', text: /^(\u2584+|\u2580+)$/ })).filter(one => one.props.color === ground).map(one => [one.text?.[0], one.text?.length, one.props.color])
+  expect(edges.length).toBe(4)
+  for (const [at, edge] of edges.entries()) expect(edge).toEqual([at % 2 === 0 ? '\u2584' : '\u2580', edges[0]?.[1], ground])
+  expect(await open.find({ type: 'Text', text: /[\u2596-\u259f]/ })).toBeUndefined()
   expect((await open.find({ type: 'Text', text: ' NOW ' }))?.props?.backgroundColor).toBeDefined()
   expect((await open.find({ type: 'Text', text: ' NEXT ' }))?.props?.backgroundColor).toBeUndefined()
   expect((await open.find({ type: 'Text', text: ' ASK 1 ' }))?.props?.color).toBe('#e0af4f')
