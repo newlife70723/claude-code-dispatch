@@ -2,7 +2,7 @@ import type { EngineInterface } from 'claude-code'
 import type { Board, ExecutorModel, Look, Progress, Task } from './types'
 import { readText } from './config'
 import { AMBER, COMMIT_PLAN_FILE, CTX_FILE, EXECUTOR_MODELS, GREEN, MUTED, PUSH_PLAN_FILE, RULES_FILE, SHARED_RULES, WAITING, here } from './constants'
-import { lastCtxOf } from './context'
+import { lastCtxAtOf, lastCtxOf } from './context'
 import { readCommitPlans, readPushPlans } from './plans'
 import { keepExecutorFiles, managerRules, moduleRules } from './rules'
 import { MANAGER_ID, isModuleOn, moduleSettingOf } from '../shell/registry'
@@ -363,6 +363,7 @@ export async function readBoard($: EngineInterface, folder: string, chosen: stri
   const text = task === undefined ? undefined : await readText($, join(dirs[task.id] ?? '', 'progress.md'))
   const repos: Record<string, string> = {}
   const lastCtx: Record<string, number> = {}
+  const lastCtxAt: Record<string, number> = {}
   const executors: Record<string, string> = {}
   const agentIds: Record<string, string[]> = {}
   const sessions: Record<string, string> = {}
@@ -378,8 +379,11 @@ export async function readBoard($: EngineInterface, folder: string, chosen: stri
     if (ids.length > 0) agentIds[one.id] = ids
     const session = sessionOf(brief)
     if (session !== undefined) sessions[one.id] = session.resume
-    const kept = lastCtxOf((await readText($, join(dirs[one.id] ?? '', CTX_FILE))) ?? '')
+    const ctxText = (await readText($, join(dirs[one.id] ?? '', CTX_FILE))) ?? ''
+    const kept = lastCtxOf(ctxText)
     if (kept !== undefined) lastCtx[one.id] = kept
+    const keptAt = lastCtxAtOf(ctxText)
+    if (keptAt !== undefined) lastCtxAt[one.id] = keptAt
     const all = reposOf(brief)
     if (all.length > 0) repoLists[one.id] = all
     // A waiting plan, usable or not: a broken one still lights the key, and its press says what is wrong.
@@ -388,7 +392,7 @@ export async function readBoard($: EngineInterface, folder: string, chosen: stri
     if (commit || push) plans[one.id] = { commit, push }
   }
 
-  return { tasks, chosen: task?.id, detail: text === undefined ? undefined : progressOf(text), repos, lastCtx, executors, agentIds, sessions, dirs, repoLists, plans }
+  return { tasks, chosen: task?.id, detail: text === undefined ? undefined : progressOf(text), repos, lastCtx, lastCtxAt, executors, agentIds, sessions, dirs, repoLists, plans }
 }
 
 /**

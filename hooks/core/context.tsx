@@ -15,6 +15,18 @@ export function lastCtxOf(text: string): number | undefined {
   }
 }
 
+/** When a ctx.json's fill was kept (its `at`), in ms; undefined where none is readable. */
+export function lastCtxAtOf(text: string): number | undefined {
+  try {
+    const at = (JSON.parse(text) as { at?: unknown }).at
+    const time = typeof at === 'string' ? Date.parse(at) : Number.NaN
+
+    return Number.isNaN(time) ? undefined : time
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * A model's context window by its id, as far as this mod knows it; undefined
  * for a model it does not know. The mod API gives the window of the session's
@@ -67,8 +79,9 @@ export async function keepLastCtx($: EngineInterface, agentId: string): Promise<
   if (task === undefined || fill === undefined) return
   here.reported.add(agentId)
   if (here.board.lastCtx[task.id] !== fill) {
-    await $.fs.write(join(dirOf(task.id), CTX_FILE), `${JSON.stringify({ ctx: fill, at: new Date().toISOString() })}\n`)
-    here.board = { ...here.board, lastCtx: { ...here.board.lastCtx, [task.id]: fill } }
+    const at = new Date()
+    await $.fs.write(join(dirOf(task.id), CTX_FILE), `${JSON.stringify({ ctx: fill, at: at.toISOString() })}\n`)
+    here.board = { ...here.board, lastCtx: { ...here.board.lastCtx, [task.id]: fill }, lastCtxAt: { ...here.board.lastCtxAt, [task.id]: at.getTime() } }
   }
   await checkContext($)
   $.ui.invalidate('ui.render')

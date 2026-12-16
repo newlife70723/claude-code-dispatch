@@ -14,6 +14,9 @@ import { errorTextOf } from '../core/refs'
 import { heldCountOf, isHeldWarnedOf, releaseHeld, sessionStateOf } from '../core/reports'
 import { chooseSnapshot, folderNameOf, openRestoreList, snapshotText } from '../core/snapshots'
 import { cellsOf, fit, fitCells } from '../core/util'
+import { boxCellsOf, chipCellsOf, chipGroundOf, chipTextOf, ageOf, barColourOf, gaugeBoxOf, inkOn, isLoudKind, movedAtOf, statusOf } from './cardrow'
+import type { Run } from './cardrow'
+import { withoutMailOf } from '../core/board'
 import { CALM, CHOOSE, CHOOSING, COMMIT_GLYPH, FRAME_CELLS, HANDOFF_KEY, HANDOFF_NO, HANDOFF_YES, NEW_TASK, NEW_TASK_TEXT, NOTE_COMMAND, PREFIX, PUSH_GLYPH, RESTORE_KEY, TRACK, USE_THIS } from '../core/constants'
 import { changeNote } from './notes'
 import type { PixelIcon } from '../core/draw'
@@ -57,22 +60,15 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
       strip.forEach((piece, at) => {
         piece.cells = Math.floor(((at + 1) * stripCells) / tasks.length) - Math.floor((at * stripCells) / tasks.length)
       })
-      /** The status light in front of a task's name: '● ', in its status color. */
-      const lightCells = 2
-      /** The chevron at a card's right end: ' ▾ ' closed, ' ▴ ' open. */
-      const chevronCells = 3
-      /** Inside a card's frame: the border and one cell of padding each side. */
-      const innerCells = width - 4
-      /** Each git key after the chevron (' ✓ ' commit, ' ↑ ' push), kept on every card so the names line up. */
-      const keyCells = 3
       /**
-       * The executor's context fill before the chevron (' ctx 45%'), blank where
-       * unknown: kept on every card so the cards stay one size. Live: grey. Kept
-       * from its last report (no live executor, or one that reported and waits): dim.
+       * A card is one row (README, Design: a card row): the chip (the name on the task's colour, one width
+       * for all), the gauge box (its ground is the context fill; status word and age at its left, the % at its
+       * right end), then the keys: the modules' slots (✉, 🤝), ✓ and ↑, and the chevron ▾ at the far right.
+       * ✓, ↑ and ▾ take two cells each (the glyph and a space after it).
        */
+      const keyCells = 2
       /** SNAPSHOT in the open card (it was 📸 on the row): in a session-mode manager. */
       const isSnapshotKey = here.isManager && here.mode === 'session'
-      const ctxCells = 9
       /** The hand-off key after the chevron, before ✓ and ↑ (' 🤝 ', the emoji two cells wide): on every card while hand-off is on, none while off. */
       const handoffCells = MANAGER_CARD_KEYS.find(one => one.id === 'handoff')?.cells() ?? 0
       /**
@@ -81,27 +77,45 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
        * 🤝 ✓ ↑ and the open card's keys are dim.
        */
       const mailCells = MANAGER_CARD_KEYS.find(one => one.id === 'mail')?.cells() ?? 0
-      /** The task's edge colour as a small square in front of its name ('■ '): the colour its parts get in the conversation. */
-      const swatchCells = 2
       /** ARCHIVE and DELETE in the open card (delete was 🗑 on the row): in the manager. The row keeps only 🤝, ✓ and ↑. */
       const isDeleteKey = here.isManager
       // The modules' card keys (the Manager's own ✉ and 🤝 among them), each slot kept on every card.
       const slots = cardKeysOf()
       const slotCells = slots.reduce((sum, one) => sum + one.key.cells(), 0)
-      const idCells = Math.max(8, innerCells - lightCells - swatchCells - ctxCells - chevronCells - 2 * keyCells - slotCells)
-      const ctxText = (id: string) => {
-        // Reports written and not given to the manager yet: said in place of the fill, in amber, until they are.
-        const unsent = here.unsent[id.toLowerCase()] ?? 0
-        if (unsent > 0) return <Text color={AMBER}>{`${unsent} unsent`.padStart(ctxCells)}</Text>
-        // The outcome of the last ✓ / ↑ press, for a few minutes: green ✓ pushed / ✓ commit, red ✗ push / ✗ commit.
-        const mark = here.gitMarks[id.toLowerCase()]
-        if (mark !== undefined && Date.now() - mark.at < GIT_MARK_MS) return <Text color={mark.isOk ? GREEN : RED}>{mark.text.padStart(ctxCells)}</Text>
-        const live = here.ctx[id]
-        const kept = here.board.lastCtx[id]
-        const fill = live ?? kept
+      // A note about a task: 📝 at the end of its name, inside the chip.
+      const hasNoteOf = (id: string): boolean => here.notes.some(note => note.task?.toLowerCase() === id.toLowerCase())
+      const rowKeyCells = slotCells + 3 * keyCells
+      // One chip width for every card; narrower where the pane is, so the box keeps its narrowest (word and %).
+      const chipCells = Math.max(8, Math.min(chipCellsOf(tasks.map(one => ({ id: one.id, hasNote: hasNoteOf(one.id) }))), width - rowKeyCells - 15))
+      const boxCells = boxCellsOf(width, chipCells, rowKeyCells)
+      /** Runs drawn as one line of Text, each with its colour, ground and weight. */
+      const runsText = (runs: readonly Run[], key: string) => (
+        <Text key={key}>
+          {runs.map((run, at) => (
+            <Text key={`${key}-${at}`} {...(run.color === undefined ? {} : { color: run.color })} {...(run.ground === undefined ? {} : { backgroundColor: run.ground })} {...(run.isBold === true ? { weight: 'bold' as const } : {})}>
+              {run.text}
+            </Text>
+          ))}
+        </Text>
+      )
+      /**
+       * The gauge box of a card. The status column: reports not given to the manager yet first (n unsent, amber); then a loud
+       * word (needs you, failed, stopped?, idle?, stuck?); else the outcome of the last ✓ / ↑ press a while (✓ pushed green,
+       * ✗ commit red); else the quiet word, grey. The fill: the live one (bright %), else the one kept from the last report (dim %).
+       */
+      const boxOf = (one: (typeof tasks)[number], look: Look) => {
+        const key = one.id.toLowerCase()
+        const mark = here.gitMarks[key]
+        const status = statusOf(look, here.unsent[key] ?? 0, mark !== undefined && Date.now() - mark.at < GIT_MARK_MS ? mark : undefined)
+        const live = here.ctx[one.id]
+        const fill = live ?? here.board.lastCtx[one.id]
+        const isDoneCard = look.kind === 'done'
+        const age = ageOf(movedAtOf(one.updated, here.board.lastCtxAt?.[one.id]), Date.now())
 
-        return <Text color={live !== undefined ? MUTED : TRACK}>{(fill === undefined ? '' : `ctx ${fill}%`).padStart(ctxCells)}</Text>
+        return gaugeBoxOf({ word: status.word, wordColor: status.color, isWordBold: status.isBold, age, fill, isLive: live !== undefined, bar: barColourOf(edgeColourOf(one.id), fill, isDoneCard), cells: boxCells })
       }
+      // The loud cards come first (rankOf); a dim rule after the last of them, where quiet ones follow.
+      const lastLoud = tasks.map(one => isLoudKind(lookOf(one).kind)).lastIndexOf(true)
       // The open card's detail is the board's, when the board read that task's progress.md.
       const openId = here.expanded !== undefined && here.expanded === chosen ? chosen : undefined
 
@@ -133,7 +147,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
             </Box>
           )}
           <Box flexDirection="column" marginTop={1}>
-            {tasks.map(one => {
+            {tasks.map((one, cardAt) => {
               // A card that cannot be drawn shows its name and the error; it never blanks the pane.
               try {
               const look = lookOf(one)
@@ -165,17 +179,11 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                   await $.prompt.fill({ text: `${taskPrefix(one.id)}${rest}` })
                 })().catch(() => undefined)
               }
-              const light = (
-                <Text>
-                  <Text color={look.color}>{'● '}</Text>
-                  <Text color={edgeColourOf(one.id)}>{'■ '}</Text>
-                </Text>
-              )
-              // A note about this task: 📝 at the end of its name (two cells taken from the name, so the row keeps its width).
-              const hasNote = here.notes.some(note => note.task?.toLowerCase() === one.id.toLowerCase())
+              // The chip: the name on the task's colour (a done card's greyed), in the ink that reads on it; 📝 at its end where a note is.
+              const ground = chipGroundOf(edgeColourOf(one.id), look.kind === 'done')
               const name = (
-                <Text color={look.kind === 'done' ? MUTED : undefined} weight="bold">
-                  {hasNote ? `${fit(one.id, idCells - 2).padEnd(idCells - 2)}📝` : fit(one.id, idCells).padEnd(idCells)}
+                <Text backgroundColor={ground} color={inkOn(ground)} weight="bold">
+                  {chipTextOf(one.id, hasNoteOf(one.id), chipCells)}
                 </Text>
               )
               const repo = here.board.repos[one.id]
@@ -201,7 +209,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                   return kind === 'commit' ? known?.changes === true : known?.ahead === true
                 }
                 const hasWork = hasPlan || repos.some(hasWorkIn)
-                if (!isGitReady(one) || !hasWork || isLocked) return <Text color={TRACK}>{` ${glyph} `}</Text>
+                if (!isGitReady(one) || !hasWork || isLocked) return <Text color={TRACK}>{`${glyph} `}</Text>
                 const name = `${kind}-${one.id}`
                 const isChecking = here.checking.has(name)
                 const press = (): void => {
@@ -250,7 +258,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                 return (
                   <Button key={name} plain label={kind === 'commit' ? commitText(one.id) : pushText(one.id)} onPress={press}>
                     <Text color={isChecking ? MUTED : CALM} weight="bold">
-                      {isChecking ? ' … ' : ` ${glyph} `}
+                      {isChecking ? '… ' : `${glyph} `}
                     </Text>
                   </Button>
                 )
@@ -291,28 +299,18 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                 ) : null
 
               return (
-                // Every card is framed in its status color, open or closed; closed, it is the same three rows as every other.
-                <Box key={`card-${one.id}`} borderStyle="round" borderColor={look.color} flexDirection="column" paddingX={1}>
-                  <Box flexDirection="row">
-                    {/* The light and name: in the manager a key of its own that starts a message for the task; elsewhere plain. */}
+                // A card is one row; open, its panels follow in a frame of its status colour. A dim rule after the last loud card.
+                <Box key={`card-${one.id}`} flexDirection="column">
+                  <Box key={`row-${one.id}`} flexDirection="row">
+                    {/* The chip: in the manager a key of its own that starts a message for the task; elsewhere plain. */}
                     {here.isManager ? (
                       <Button key={`name-${one.id}`} plain label={`Write to ${one.id} (${look.word})`} onPress={address}>
-                        {light}
                         {name}
                       </Button>
                     ) : (
-                      <Box flexDirection="row">
-                        {light}
-                        {name}
-                      </Box>
+                      name
                     )}
-                    {ctxText(one.id)}
-                    {/* The chevron alone opens and closes the card. */}
-                    <Button key={`task-${one.id}`} plain label={`${isOpen ? 'Close' : 'Open'} ${one.id}`} onPress={toggle}>
-                      <Text color={isOpen ? look.color : MUTED} weight="bold">
-                        {isOpen ? ' ▴ ' : ' ▾ '}
-                      </Text>
-                    </Button>
+                    <Box key={`box-${one.id}`} flexDirection="row">{runsText(boxOf(one, look), `box-text-${one.id}`)}</Box>
                     {/* The modules' card keys in their order (the Manager's: ✉, then 🤝); locked, a 'blank' key is a blank of its slot (its whenLocked). */}
                     {slots.map(({ module, key }) => {
                       if (key.cells() === 0) return null
@@ -323,7 +321,15 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                     })}
                     {gitKey('commit')}
                     {gitKey('push')}
+                    {/* The chevron, at the far right, alone opens and closes the card. */}
+                    <Button key={`task-${one.id}`} plain label={`${isOpen ? 'Close' : 'Open'} ${one.id}`} onPress={toggle}>
+                      <Text color={isOpen ? look.color : MUTED} weight="bold">
+                        {isOpen ? '▴ ' : '▾ '}
+                      </Text>
+                    </Button>
                   </Box>
+                  {isOpen && (
+                  <Box key={`card-open-${one.id}`} borderStyle="round" borderColor={look.color} flexDirection="column" paddingX={1}>
                   {/*
                     The card's panel, first in the open card (README, Design: a panel). While
                     hand-off is on and the task names a repo, its title holds two tabs, TASK and
@@ -351,7 +357,10 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                       here.panelTabs[one.id] = next
                       $.ui.invalidate('ui.render')
                     }
+                    // What the task waits on (tasks.md), here only: the row shows none (README, Design: a card row).
+                    const waiting = withoutMailOf(one.waiting)
                     const taskRows = [
+                      ...(/^[-—–\s]*$/.test(waiting) ? [] : [['waiting', waiting]]),
                       ...(one.where !== '' && one.where !== '-' ? [['where', one.where]] : []),
                       ...(one.updated !== '' ? [['updated', one.updated]] : []),
                       ...(here.board.executors[one.id] !== undefined ? [['agent', here.board.executors[one.id] ?? '']] : []),
@@ -467,6 +476,9 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
 
                     return panelOf(`progress-panel-${one.id}`, tabs, rows)
                   })()}
+                  </Box>
+                  )}
+                  {cardAt === lastLoud && cardAt < tasks.length - 1 && <Text key={`loud-rule-${one.id}`} color={TRACK}>{'─'.repeat(width)}</Text>}
                 </Box>
               )
               } catch (error) {

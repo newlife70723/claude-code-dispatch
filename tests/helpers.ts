@@ -166,6 +166,14 @@ export function git(on: Parameters<TestBody>[1], repo: Repo, calls: string[][] =
   })
 }
 
+/** A card's row as drawn (chip, gauge box, keys), its whole text; undefined where the card is not drawn. */
+export const rowTextOf = async (pane: { find: (query: { type: 'Box'; key: string }) => Promise<unknown> }, id: string): Promise<string | undefined> =>
+  ((await pane.find({ type: 'Box', key: `row-${id}` })) as { text?: string } | undefined)?.text
+
+/** A card's gauge box as drawn: the status column, the age, the % (its whole text). */
+export const boxTextOf = async (pane: { find: (query: { type: 'Box'; key: string }) => Promise<unknown> }, id: string): Promise<string | undefined> =>
+  ((await pane.find({ type: 'Box', key: `box-${id}` })) as { text?: string } | undefined)?.text
+
 export const settled = async (): Promise<void> => {
   for (let turn = 0; turn < 200; turn++) await Promise.resolve()
 }

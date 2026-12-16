@@ -20,6 +20,8 @@ export type Board = {
   detail?: Progress
   repos: Record<string, string>
   lastCtx: Record<string, number>
+  /** When each task's ctx.json was kept (its `at`, ms): with tasks.md's Updated, the age on its card. */
+  lastCtxAt?: Record<string, number>
   executors: Record<string, string>
   agentIds: Record<string, string[]>
   /** Each task's executor session as its brief.md's "- Session:" line names it: the id it resumes by. */
