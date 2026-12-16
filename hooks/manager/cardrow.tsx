@@ -23,8 +23,8 @@ export const INK = '#d6dae4'
 /** The dark ground the tints are mixed toward (a dark terminal's). */
 export const BASE = '#1b1f27'
 
-/** The dim grey of the age and of a kept % (not live): reads at 3:1 on the box's faint ground of every task colour. */
-export const KEPT = '#6b7385'
+/** The dim grey of the age and of a kept % (not live): reads at 3:1 on the box's faint ground of every task colour (#2109 ②: #6b7385 before, on a fainter ground). */
+export const KEPT = '#7a8294'
 
 /** The least contrast a chip's ink has on its ground, and a text on the box's tint. */
 export const CHIP_CONTRAST = 4.5
@@ -120,8 +120,14 @@ export const BOX_MIN = 1 + WORD_CELLS + 4 + 1
 /** The box with the age: a space, the word, a space, the age (3), the %, a space. */
 export const BOX_WITH_AGE = 1 + WORD_CELLS + 1 + 3 + 4 + 1
 
+/** How much of the task's colour the faint ground holds (#2109 ②: 5 % before, so every card looked the same grey-blue). */
+export const FAINT_SHARE = 0.12
+
 /** The faint ground of a card (README, Design: a card's panels): the gauge box past its fill, and the open card's panels. */
-export const faintOf = (bar: string): string => mix(bar, BASE, 0.95)
+export const faintOf = (bar: string): string => mix(bar, BASE, 1 - FAINT_SHARE)
+
+/** The grey of the rows in an open card's panels: MUTED would read below 4.5:1 on the faint ground of some colours; this reads at 5:1 on all. */
+export const PANEL_MUTED = '#a0a7b8'
 
 /** What the box says and how its ground fills. */
 export type BoxInput = {
@@ -172,7 +178,8 @@ export function gaugeBoxOf(input: BoxInput): Run[] {
   const exact = ((input.fill ?? 0) / 100) * cells
   const full = Math.min(cells, Math.floor(exact))
   const edge = full < cells ? exact - full : 0
-  const [strongest, span] = input.bar === RED ? [0.82, 0.08] : [0.72, 0.16]
+  // How far each cell is mixed toward the dark ground: the fill holds 40 % of the task's colour at its left, fading to 24 % (#2109 ②: 28 % to 12 % before); a red bar's 26 % to 18 %.
+  const [strongest, span] = input.bar === RED ? [0.74, 0.08] : [0.6, 0.16]
   const tintAt = (at: number): string => mix(input.bar, BASE, strongest + (full <= 1 ? 0 : (at / (full - 1)) * span))
   const faint = faintOf(input.bar)
   const groundAt = (at: number): string => (at < full ? tintAt(at) : at === full && edge > 0 ? mix(tintAt(Math.max(0, full - 1)), faint, 1 - edge) : faint)

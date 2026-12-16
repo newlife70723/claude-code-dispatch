@@ -15,7 +15,7 @@ import { heldCountOf, isHeldWarnedOf, releaseHeld, sessionStateOf } from '../cor
 import { chooseSnapshot, folderNameOf, openRestoreList, snapshotText } from '../core/snapshots'
 import { cellsOf, fit, fitCells } from '../core/util'
 import { MAIL_KEY_GLYPH, PIN_KEY_GLYPH, UNPIN_KEY_GLYPH } from '../core/constants'
-import { boxCellsOf, chipCellsOf, chipGroundOf, chipTextOf, ageOf, barColourOf, faintOf, gaugeBoxOf, inkOn, isLoudKind, movedAtOf, statusOf } from './cardrow'
+import { boxCellsOf, chipCellsOf, chipGroundOf, chipTextOf, ageOf, barColourOf, faintOf, PANEL_MUTED, gaugeBoxOf, inkOn, isLoudKind, movedAtOf, statusOf } from './cardrow'
 import type { Run } from './cardrow'
 import { withoutMailOf } from '../core/board'
 import { CALM, CHOOSE, CHOOSING, COMMIT_GLYPH, FRAME_CELLS, HANDOFF_KEY, HANDOFF_NO, HANDOFF_YES, NEW_TASK, NEW_TASK_TEXT, NOTE_COMMAND, PREFIX, PUSH_GLYPH, RESTORE_KEY, TRACK, USE_THIS } from '../core/constants'
@@ -371,7 +371,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                       ...(one.updated !== '' ? [['updated', one.updated]] : []),
                       ...(here.board.executors[one.id] !== undefined ? [['agent', here.board.executors[one.id] ?? '']] : []),
                       ...(here.board.sessions[one.id] !== undefined ? [['session', `${(here.board.sessions[one.id] ?? '').slice(0, 8)} · ${sessionStateOf(here.sessionsLive[one.id])}`]] : []),
-                    ].map(([name, value]) => panelLine(name ?? '', value ?? '', inner, undefined, MUTED, name === 'where'))
+                    ].map(([name, value]) => panelLine(name ?? '', value ?? '', inner, undefined, PANEL_MUTED, name === 'where'))
                     // A tab's actions: one width per row (its widest label and a cell each side), right-aligned rows, whole keys wrap.
                     const room = inner - 4
                     const taskCells = keyCellsOf([SNAPSHOT_KEY, ARCHIVE_KEY, DELETE_KEY])
@@ -408,10 +408,10 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                       parts === undefined
                         ? [panelLine('settings', 'not set up yet', inner, edit('notes'), AMBER)]
                         : [
-                            panelLine('notes', parts.folder, inner, edit('notes')),
-                            panelLine('steps', parts.steps, inner, edit('steps')),
-                            panelLine('commits', parts.commits, inner, edit('commits')),
-                            panelLine('auto', parts.auto === undefined ? 'off' : `${parts.auto}%`, inner, edit('auto')),
+                            panelLine('notes', parts.folder, inner, edit('notes'), PANEL_MUTED),
+                            panelLine('steps', parts.steps, inner, edit('steps'), PANEL_MUTED),
+                            panelLine('commits', parts.commits, inner, edit('commits'), PANEL_MUTED),
+                            panelLine('auto', parts.auto === undefined ? 'off' : `${parts.auto}%`, inner, edit('auto'), PANEL_MUTED),
                           ]
                     const handoffRows = [...settingsRows, ...actionsOf('handoff-play', playKeys)]
                     const titles =
@@ -463,7 +463,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                       { title: 'NEXT', key: `progress-tab-next-${one.id}`, name: `Show what ${one.id} does next`, isOn: tab === 'next', press: choose('next') },
                       { title: asks > 0 ? `ASK ${asks}` : 'ASK', key: `progress-tab-ask-${one.id}`, name: `Show the questions of ${one.id} (${asks})`, isOn: tab === 'ask', press: choose('ask'), ...(asks > 0 ? { tint: AMBER } : {}) },
                     ]
-                    const empty = (what: string) => [<Text key={`progress-empty-${one.id}`} color={MUTED}>{what}</Text>]
+                    const empty = (what: string) => [<Text key={`progress-empty-${one.id}`} color={PANEL_MUTED}>{what}</Text>]
                     const rows =
                       tab === 'now'
                         ? detail.now === ''
@@ -472,12 +472,12 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                         : tab === 'next'
                           ? detail.next.length === 0
                             ? empty('Nothing under Next.')
-                            : detail.next.slice(0, ASK_CAP).map((item, at) => <Text key={`next-${one.id}-${at}`} color={MUTED} wrap="wrap">{`${at + 1}. ${cappedOf(item, LINE_CAP)}`}</Text>)
+                            : detail.next.slice(0, ASK_CAP).map((item, at) => <Text key={`next-${one.id}-${at}`} color={PANEL_MUTED} wrap="wrap">{`${at + 1}. ${cappedOf(item, LINE_CAP)}`}</Text>)
                           : asks === 0
                             ? empty('No open questions.')
                             : [
                                 ...detail.questions.slice(0, ASK_CAP).map((question, at) => <Text key={`ask-${one.id}-${at}`} color={AMBER} wrap="wrap">{`${at + 1}. ${cappedOf(question, LINE_CAP)}`}</Text>),
-                                ...(asks > ASK_CAP ? [<Text key={`ask-more-${one.id}`} color={MUTED}>{`… ${asks - ASK_CAP} more questions in progress.md`}</Text>] : []),
+                                ...(asks > ASK_CAP ? [<Text key={`ask-more-${one.id}`} color={PANEL_MUTED}>{`… ${asks - ASK_CAP} more questions in progress.md`}</Text>] : []),
                               ]
 
                     return groundPanelOf(`progress-panel-${one.id}`, tabs, rows, groundOf(one, look), width)

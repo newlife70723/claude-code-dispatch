@@ -10,7 +10,7 @@ import { drawableOf, drawableText } from '../hooks/shell/pane'
 import { lookOf, nextOf, rankOf, rowOfNext, rowWithStatusOf, STALE_MS, withMailOf, withoutMailOf } from '../hooks/core/board'
 import { grownOf, isInToolCallOf, staleOf, STUCK_MS, STUCK_TOOL_MS, stuckStateOf } from '../hooks/core/reports'
 import type { Task } from '../hooks/core/types'
-import { ageOf, barColourOf, BASE, chipCellsOf, chipGroundOf, chipTextOf, contrastOf, faintOf, gaugeBoxOf, inkOn, KEPT, movedAtOf, runsCells, statusOf } from '../hooks/manager/cardrow'
+import { ageOf, barColourOf, BASE, chipCellsOf, chipGroundOf, chipTextOf, contrastOf, faintOf, FAINT_SHARE, gaugeBoxOf, inkOn, KEPT, mix, PANEL_MUTED, movedAtOf, runsCells, statusOf } from '../hooks/manager/cardrow'
 import { cellsOf } from '../hooks/core/util'
 import { coloursOf, idColourOf, TASK_COLOURS } from '../hooks/core/marks'
 import { test, AGENT_DEFAULTS, RUN, PANE, TASKS, PROGRESS, lastOpen, edgeColourOf, engine, CONFIG, briefFiles, git, settled, gitKeys, blobOf, pinsOf, planGit, handoffFiles, refEngine, CA_SESSION, sessionEngine, sessionFiles, noticesOf, stateWrites, twoRepoGit, rowTextOf, boxTextOf } from './helpers'
@@ -206,6 +206,18 @@ test('the pane lists the tasks as closed cards, and the chevron of a card opens 
   expect(edges.length).toBe(4)
   for (const [at, edge] of edges.entries()) expect(edge).toEqual([at % 2 === 0 ? '\u2584' : '\u2580', edges[0]?.[1], ground])
   expect(await open.find({ type: 'Text', text: /[\u2596-\u259f]/ })).toBeUndefined()
+  // The ground holds 12 % of the task's colour (#2109 ②), so cards can be told apart; on it the panels' grey rows read at 4.5:1 and the kept grey at 3:1, on every colour of the pool.
+  expect(ground).toBe(mix(edgeColourOf('CA-graphmail'), BASE, 1 - FAINT_SHARE))
+  expect(FAINT_SHARE).toBeGreaterThanOrEqual(0.1)
+  for (const colour of TASK_COLOURS) {
+    expect(contrastOf(PANEL_MUTED, faintOf(colour))).toBeGreaterThanOrEqual(4.5)
+    expect(contrastOf(KEPT, faintOf(colour))).toBeGreaterThanOrEqual(3)
+  }
+  expect((await open.find({ type: 'Text', text: /^updated  2026-12-04/ }))?.props.color).toBe(PANEL_MUTED)
+  // The gauge box's fill: 40 % of the colour at its left (a red bar's 26 %).
+  const fullBox = (bar: string) => gaugeBoxOf({ word: 'running', wordColor: '#4ec98a', isWordBold: false, age: '', fill: 100, isLive: true, bar, cells: 22 })[0]?.ground
+  expect(fullBox('#7aa2f7')).toBe(mix('#7aa2f7', BASE, 0.6))
+  expect(fullBox(barColourOf('#7aa2f7', 90, false))).toBe(mix(barColourOf('#7aa2f7', 90, false), BASE, 0.74))
   expect((await open.find({ type: 'Text', text: ' NOW ' }))?.props?.backgroundColor).toBeDefined()
   expect((await open.find({ type: 'Text', text: ' NEXT ' }))?.props?.backgroundColor).toBeUndefined()
   expect((await open.find({ type: 'Text', text: ' ASK 1 ' }))?.props?.color).toBe('#e0af4f')
@@ -1245,7 +1257,7 @@ test('an executor that reports keeps its last fill in ctx.json; the card shows i
   await $.turn.complete({ answer: 'STATUS: NEEDS_INPUT', durationMs: 1, isAborted: false, turnId: 't', agentId: 'a1', reason: 'answer' })
   agents[0]!.status = 'idle'
   expect(JSON.parse(files.get('C:\\Mgr\\tasks\\CA-graphmail\\ctx.json') ?? '{}').ctx).toBe(45)
-  expect(await ctxShown()).toEqual([{ text: '45%', color: '#6b7385' }])
+  expect(await ctxShown()).toEqual([{ text: '45%', color: KEPT }])
   // Resumed, it answers again: live once more.
   tokens = 120_000
   agents[0]!.status = 'running'
@@ -1255,7 +1267,7 @@ test('an executor that reports keeps its last fill in ctx.json; the card shows i
   await $.turn.complete({ answer: 'STATUS: DONE', durationMs: 1, isAborted: false, turnId: 't', agentId: 'a1', reason: 'answer' })
   agents[0]!.status = 'completed'
   expect(JSON.parse(files.get('C:\\Mgr\\tasks\\CA-graphmail\\ctx.json') ?? '{}').ctx).toBe(60)
-  expect(await ctxShown()).toEqual([{ text: '60%', color: '#6b7385' }])
+  expect(await ctxShown()).toEqual([{ text: '60%', color: KEPT }])
   // Only that file was written in the task folders.
   expect([...files.keys()].filter(path => path.startsWith('C:\\Mgr\\tasks\\') && !path.includes('_template'))).toEqual(['C:\\Mgr\\tasks\\CA-graphmail\\ctx.json'])
 })
@@ -1276,7 +1288,7 @@ test('after a restart, with no executor, the card shows the fill kept in ctx.jso
   await settled()
   const pane = await $.ui.mount(PANE)
   const shown = await pane.findAll({ type: 'Text', text: /^\d+%$/ })
-  expect(shown.map(one => [one.text, one.props.color])).toEqual([['37%', '#6b7385']])
+  expect(shown.map(one => [one.text, one.props.color])).toEqual([['37%', KEPT]])
   await pane.unmount()
 })
 
