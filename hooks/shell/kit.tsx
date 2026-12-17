@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 import { MUTED } from '../core/constants'
-import { centredOf, shortPathOf } from '../core/draw'
-import { fit } from '../core/util'
+import { centredOf, shortPathOf, wrapCellsOf } from '../core/draw'
+import { cellsOf, fit } from '../core/util'
 import { CALM, INK, TRACK } from '../core/constants'
 
 /** Every framed key's inside, in cells (README, Design: rows and width): ' + NEW TASK ', the longest label, with a cell each side. */
@@ -153,6 +153,36 @@ export function designKitOf(ui: Ui) {
       )
     }
     /**
+     * A table with no lines, of grounds only (README, Design: info tables), as an Office table style:
+     * the label column on its own ground (`label`), each value on a band, the rows alternating
+     * between `bands` (one band: every row alike). A value of several lines keeps its indent and its
+     * label's ground runs down beside all of them. A path is cut from the left to one line.
+     * `cells`: the table's width.
+     */
+    const infoTableOf = (key: string, rows: { name: string; value: string; isPath?: boolean; ink?: string }[], cells: number, look: { label: string; labelInk: string; bands: readonly string[]; ink: string; labelCells: number }) => {
+      const valueCells = Math.max(4, cells - look.labelCells)
+
+      return (
+        <Box key={key} flexDirection="column">
+          {rows.map((row, at) => {
+            const ground = look.bands[at % look.bands.length] ?? look.label
+            const lines = row.isPath === true ? [shortPathOf(row.value, valueCells - 2)] : wrapCellsOf(row.value, valueCells - 2)
+
+            return (
+              <Box key={`${key}-${row.name}`} flexDirection="column">
+                {lines.map((line, n) => (
+                  <Box key={`${key}-${row.name}-${n}`} flexDirection="row">
+                    <Text backgroundColor={look.label} color={look.labelInk}>{(n === 0 ? ` ${row.name}` : '').padEnd(look.labelCells)}</Text>
+                    <Text backgroundColor={ground} color={row.ink ?? look.ink}>{` ${line}${' '.repeat(Math.max(0, valueCells - 1 - cellsOf(line)))}`}</Text>
+                  </Box>
+                ))}
+              </Box>
+            )
+          })}
+        </Box>
+      )
+    }
+    /**
      * A panel row: its name (9 cells), the value cut to fit (a path keeps its
      * end), and ✎ at the right end where it can be changed. `outer`: the cells
      * the panel itself has.
@@ -171,7 +201,7 @@ export function designKitOf(ui: Ui) {
       </Box>
     )
 
-    return { chip, keyButton, keyCellsOf, labelIn, keyOf, panelOf, groundPanelOf, actionRowOf, panelLine }
+    return { chip, keyButton, keyCellsOf, labelIn, keyOf, panelOf, groundPanelOf, actionRowOf, infoTableOf, panelLine }
 }
 
 /** What designKitOf gives. */

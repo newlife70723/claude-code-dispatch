@@ -15,7 +15,7 @@ import { heldCountOf, isHeldWarnedOf, releaseHeld, sessionStateOf } from '../cor
 import { chooseSnapshot, folderNameOf, openRestoreList, snapshotText } from '../core/snapshots'
 import { cellsOf, fit, fitCells } from '../core/util'
 import { MAIL_KEY_GLYPH, PIN_KEY_GLYPH, UNPIN_KEY_GLYPH } from '../core/constants'
-import { boxCellsOf, chipCellsOf, chipGroundOf, chipTextOf, ageOf, barColourOf, BASE, faintOf, PANEL_MUTED, gaugeBoxOf, mix, inkOn, isLoudKind, movedAtOf, statusOf } from './cardrow'
+import { boxCellsOf, chipCellsOf, chipGroundOf, chipTextOf, ageOf, barColourOf, BASE, faintOf, PANEL_MUTED, gaugeBoxOf, infoLookOf, mix, inkOn, isLoudKind, movedAtOf, statusOf } from './cardrow'
 import type { Run } from './cardrow'
 import { withoutMailOf } from '../core/board'
 import { CALM, CHOOSE, CHOOSING, COMMIT_GLYPH, FRAME_CELLS, HANDOFF_KEY, HANDOFF_NO, HANDOFF_YES, NEW_TASK, NEW_TASK_TEXT, NOTE_COMMAND, PREFIX, PUSH_GLYPH, RESTORE_KEY, TRACK, USE_THIS } from '../core/constants'
@@ -45,7 +45,7 @@ export type ManagerView = { gate: RenderElement } | { body: () => RenderChildren
 
 export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: DesignKit, room: number): ManagerView {
     const { Box, Text, Button } = $.ui.resolve(e)
-    const { chip, keyButton, keyCellsOf, labelIn, keyOf, panelOf, groundPanelOf, actionRowOf, panelLine } = kit
+    const { chip, keyButton, keyCellsOf, labelIn, keyOf, panelOf, groundPanelOf, actionRowOf, infoTableOf, panelLine } = kit
     /** The work: tiles, the strip, then `between` (the NEW TASK and RESTORE keys), the tasks, the one chosen. */
     const workView = (width = room, between?: ReturnType<typeof keyButton>) => {
       const { chosen, detail } = here.board
@@ -366,13 +366,15 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                     }
                     // What the task waits on (tasks.md), here only: the row shows none (README, Design: a card row).
                     const waiting = withoutMailOf(one.waiting)
-                    const taskRows = [
-                      ...(/^[-—–\s]*$/.test(waiting) ? [] : [['waiting', waiting]]),
-                      ...(one.where !== '' && one.where !== '-' ? [['where', one.where]] : []),
-                      ...(one.updated !== '' ? [['updated', one.updated]] : []),
-                      ...(here.board.executors[one.id] !== undefined ? [['agent', here.board.executors[one.id] ?? '']] : []),
-                      ...(here.board.sessions[one.id] !== undefined ? [['session', `${(here.board.sessions[one.id] ?? '').slice(0, 8)} · ${sessionStateOf(here.sessionsLive[one.id])}`]] : []),
-                    ].map(([name, value]) => panelLine(name ?? '', value ?? '', inner, undefined, PANEL_MUTED, name === 'where'))
+                    // The TASK tab's facts as a table of grounds only (README, Design: info tables), then one empty row before the actions.
+                    const facts = [
+                      ...(/^[-—–\s]*$/.test(waiting) ? [] : [{ name: 'waiting', value: waiting }]),
+                      ...(one.where !== '' && one.where !== '-' ? [{ name: 'where', value: one.where, isPath: true }] : []),
+                      ...(one.updated !== '' ? [{ name: 'updated', value: one.updated }] : []),
+                      ...(here.board.executors[one.id] !== undefined ? [{ name: 'agent', value: here.board.executors[one.id] ?? '' }] : []),
+                      ...(here.board.sessions[one.id] !== undefined ? [{ name: 'session', value: `${(here.board.sessions[one.id] ?? '').slice(0, 8)} · ${sessionStateOf(here.sessionsLive[one.id])}` }] : []),
+                    ]
+                    const taskRows = facts.length === 0 ? [] : [infoTableOf(`info-${one.id}`, facts, inner - 4, infoLookOf(edgeColourOf(one.id)))]
                     // A tab's actions: one width per row (its widest label and a cell each side), right-aligned rows, whole keys wrap.
                     const room = inner - 4
                     // The action rows' chip: the longest name (SNAPSHOT) and a cell each side.
@@ -420,7 +422,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                         : 'TASK'
                     const rows =
                       chosen === undefined
-                        ? [...taskRows, ...taskKeys]
+                        ? [...taskRows, ...(taskRows.length > 0 && taskKeys.length > 0 ? [<Text key={`info-gap-${one.id}`}> </Text>] : []), ...taskKeys]
                         : chosen.module !== MANAGER_ID
                           ? drawCardTab($, e, chosen.module, chosen.tab.id, { id: one.id, isLocked })
                           : chosen.tab.id === 'handoff'

@@ -297,7 +297,7 @@ export const SNAPSHOT_KEY = ' SNAPSHOT '
 export const ARCHIVE_KEY = ' ARCHIVE '
 export const DELETE_KEY = ' DELETE '
 /** The glyphs at the right end of the open card's action rows (README, Design: action rows): one cell each, text glyphs (no emoji form). */
-export const SNAPSHOT_GLYPH = '▣'
+export const SNAPSHOT_GLYPH = '◎'
 export const ARCHIVE_GLYPH = '▤'
 export const DELETE_GLYPH = '✕'
 

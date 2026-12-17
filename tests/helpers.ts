@@ -58,6 +58,32 @@ export function edgeColourOf(id: string): string {
   return colours[hash % colours.length] ?? ''
 }
 
+/**
+ * The texts of a pane with the open card's info table read back as lines (README, Design: info tables):
+ * a label cell and its value cell become one text, `name` padded to 9 then the value, a wrapped value's
+ * lines joined by a space; every other text as it is, in order.
+ */
+export function mergedTextsOf(all: readonly { text?: string | null }[]): string[] {
+  const out: string[] = []
+  for (let at = 0; at < all.length; at++) {
+    const label = all[at]?.text ?? ''
+    const name = /^ (waiting|where|updated|agent|session) *$/.exec(label)?.[1]
+    if (name === undefined || label.length !== 9) {
+      out.push(label)
+      continue
+    }
+    const parts = [(all[at + 1]?.text ?? '').trim()]
+    at++
+    while ((all[at + 1]?.text ?? 'x') === ' '.repeat(9)) {
+      parts.push((all[at + 2]?.text ?? '').trim())
+      at += 2
+    }
+    out.push(`${name.padEnd(9)}${parts.join(' ')}`)
+  }
+
+  return out
+}
+
 /** The engine beneath the mod: a file system in memory, a home folder, a session root. */
 export function engine(
   on: Parameters<TestBody>[1],

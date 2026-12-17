@@ -129,6 +129,24 @@ export const faintOf = (bar: string): string => mix(bar, BASE, 1 - FAINT_SHARE)
 /** The grey of the rows in an open card's panels: MUTED would read below 4.5:1 on the faint ground of some colours; this reads at 5:1 on all. */
 export const PANEL_MUTED = '#a0a7b8'
 
+/**
+ * The open card's info table (README, Design: info tables): the label column on 24 % of the task's colour,
+ * its words a light grey (4.5:1 there on every pool colour, not bold: quieter than an action chip's dark
+ * bold ink on the full tint); the values in the light ink on the 14 % ground (8:1 at least), the label
+ * column alone shaded (Eric's choice B, #2208). INFO_BANDED true: the rows alternate 14 % and 19 %.
+ */
+export const INFO_LABEL_SHARE = 0.24
+export const INFO_BAND_SHARES = [0.14, 0.19] as const
+export const INFO_LABEL_INK = '#bac1cd'
+export const INFO_BANDED = false
+export const infoLookOf = (colour: string, isBanded = INFO_BANDED) => ({
+  label: mix(colour, BASE, 1 - INFO_LABEL_SHARE),
+  labelInk: INFO_LABEL_INK,
+  bands: (isBanded ? INFO_BAND_SHARES : INFO_BAND_SHARES.slice(0, 1)).map(share => mix(colour, BASE, 1 - share)),
+  ink: INK,
+  labelCells: 9,
+})
+
 /** What the box says and how its ground fills. */
 export type BoxInput = {
   /** The status column: the status word, or what stands in for it a while (n unsent, ✓ pushed). */

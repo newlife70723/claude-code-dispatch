@@ -1,3 +1,4 @@
+import { cellsOf } from './util'
 /** `text` centred in `cells` (the extra cell, where odd, on the right). */
 export const centredOf = (text: string, cells: number): string => {
   const left = Math.max(0, Math.floor((cells - text.length) / 2))
@@ -6,6 +7,38 @@ export const centredOf = (text: string, cells: number): string => {
 }
 
 /** A path made to fit `room` cells: its end kept, `…` in front where it is cut. */
+/**
+ * A text cut into lines of at most `cells` cells (a wide character counts two), for a table cell
+ * whose wrapped lines keep its indent. Breaks after a space where one lies in the line's second half,
+ * else at the cell limit. Never an empty list.
+ */
+export function wrapCellsOf(text: string, cells: number): string[] {
+  const room = Math.max(1, cells)
+  const lines: string[] = []
+  let line = ''
+  let used = 0
+  for (const char of text.replace(/\s+/g, ' ').trim()) {
+    const width = cellsOf(char)
+    if (used + width > room) {
+      const space = line.lastIndexOf(' ')
+      if (char !== ' ' && space >= line.length / 2) {
+        lines.push(line.slice(0, space))
+        line = line.slice(space + 1)
+      } else {
+        lines.push(line.trimEnd())
+        line = ''
+      }
+      used = cellsOf(line)
+      if (char === ' ' && line === '') continue
+    }
+    line += char
+    used += width
+  }
+  lines.push(line)
+
+  return lines
+}
+
 export function shortPathOf(path: string, room: number): string {
   if (path.length <= room) return path
   const tail = path.slice(path.length - Math.max(1, room - 1))
