@@ -132,13 +132,14 @@ export const PANEL_MUTED = '#a0a7b8'
 /**
  * The open card's info table (README, Design: info tables): the label column on 24 % of the task's colour,
  * its words a light grey (4.5:1 there on every pool colour, not bold: quieter than an action chip's dark
- * bold ink on the full tint); the values in the light ink on the 14 % ground (8:1 at least), the label
- * column alone shaded (Eric's choice B, #2208). INFO_BANDED true: the rows alternate 14 % and 19 %.
+ * bold ink on the full tint); the values in the light ink on bands alternating 14 % and 19 % by row
+ * (7:1 at least), so each row stands apart without a line (#2212 C: a terminal underline takes the
+ * text's colour, so a faint line cannot be drawn). INFO_BANDED false: every value on 14 %.
  */
 export const INFO_LABEL_SHARE = 0.24
 export const INFO_BAND_SHARES = [0.14, 0.19] as const
 export const INFO_LABEL_INK = '#bac1cd'
-export const INFO_BANDED = false
+export const INFO_BANDED = true
 export const infoLookOf = (colour: string, isBanded = INFO_BANDED) => ({
   label: mix(colour, BASE, 1 - INFO_LABEL_SHARE),
   labelInk: INFO_LABEL_INK,

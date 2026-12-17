@@ -215,7 +215,7 @@ test('the pane lists the tasks as closed cards, and the chevron of a card opens 
     expect(contrastOf(PANEL_MUTED, faintOf(colour))).toBeGreaterThanOrEqual(4.5)
     expect(contrastOf(KEPT, faintOf(colour))).toBeGreaterThanOrEqual(3)
   }
-  // The facts as a table of grounds only (README, Design: info tables): the label cell on 24 % of the task's colour in a light grey, the values in the light ink on one ground of 14 % (choice B; banded 14 / 19 % with INFO_BANDED); 4.5:1 on every pool colour.
+  // The facts as a table of grounds only (README, Design: info tables): the label cell on 24 % of the task's colour in a light grey, the values in the light ink on bands alternating 14 % and 19 % by row (#2212 C; one ground of 14 % without INFO_BANDED); 4.5:1 on every pool colour.
   const labelCell = await open.find({ type: 'Text', text: ' updated ' })
   const look = infoLookOf(edgeColourOf('CA-graphmail'))
   expect([labelCell?.props.backgroundColor, labelCell?.props.color]).toEqual([look.label, INFO_LABEL_INK])
@@ -223,10 +223,10 @@ test('the pane lists the tasks as closed cards, and the chevron of a card opens 
   expect(valueGrounds).toEqual([look.label, look.label])
   const cells = await open.findAll({ type: 'Text' })
   const bands = cells.flatMap((one, at) => (one.props.backgroundColor === look.label && (one.text ?? '').length === 9 ? [cells[at + 1]?.props.backgroundColor] : []))
-  expect(INFO_BANDED).toBe(false)
-  expect(bands.slice(0, 3)).toEqual([look.bands[0], look.bands[0], look.bands[0]])
-  expect(look.bands).toEqual([mix(edgeColourOf('CA-graphmail'), BASE, 0.86)])
-  expect(infoLookOf(edgeColourOf('CA-graphmail'), true).bands).toHaveLength(2)
+  expect(INFO_BANDED).toBe(true)
+  expect(bands.slice(0, 3)).toEqual([look.bands[0], look.bands[1], look.bands[0]])
+  expect(look.bands).toEqual([mix(edgeColourOf('CA-graphmail'), BASE, 0.86), mix(edgeColourOf('CA-graphmail'), BASE, 0.81)])
+  expect(infoLookOf(edgeColourOf('CA-graphmail'), false).bands).toHaveLength(1)
   for (const colour of TASK_COLOURS) for (const band of infoLookOf(colour, true).bands) expect(contrastOf(INK_LIGHT, band)).toBeGreaterThanOrEqual(4.5)
   for (const colour of TASK_COLOURS) {
     const each = infoLookOf(colour)
