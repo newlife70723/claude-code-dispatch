@@ -239,7 +239,7 @@ export function planGit(on: Parameters<TestBody>[1], state: { head: string; bran
   on('process.run', (_, e) => {
     // A check run by ✓ through the shell: answered by the test's stand-in.
     if (e.argv[0] !== 'git') return checkRunOf(state.check, e.argv, winPath(e.init?.cwd) ?? '', calls, e.init?.timeoutMs)
-    calls.push({ argv: [...e.argv], ...(e.init?.stdin === undefined ? {} : { stdin: e.init.stdin }), ...(winPath(e.init?.cwd) === undefined ? {} : { cwd: e.init.cwd }) })
+    calls.push({ argv: [...e.argv], ...(e.init?.stdin === undefined ? {} : { stdin: e.init.stdin }), ...(e.init?.cwd === undefined ? {} : { cwd: winPath(e.init.cwd) }) })
     // A repo with nothing to commit or push (the first of a brief's line, in the second-repo test).
     if (clean !== undefined && winPath(e.init?.cwd) === clean) return { value: { exitCode: 0, stdout: '# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
