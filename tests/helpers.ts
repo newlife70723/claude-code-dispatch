@@ -46,6 +46,17 @@ export const PROGRESS = ['# Progress: CA-graphmail', '', '## Now', 'Waiting for 
 
 export type Files = Map<string, string>
 
+/**
+ * The shape a run of an icon's cells has, whatever it is drawn with: █ both pixels, ▀ the upper, ▄ the lower. A full cell
+ * is drawn as a space on a ground, an upper pixel under another as an inverse ▄ (README, Design: no seams).
+ */
+export function shapeOf(text: string, props: Record<string, unknown> | undefined): string {
+  if (props?.inverse === true) return text.replaceAll('\u2584', '\u2580')
+  if (props?.backgroundColor !== undefined && props.color === undefined) return text.replaceAll(' ', '\u2588')
+
+  return text
+}
+
 /** What the mod last asked $.ui.open for (the pane's size and background). */
 export let lastOpen: Record<string, unknown> | undefined
 

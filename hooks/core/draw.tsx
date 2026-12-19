@@ -85,12 +85,12 @@ export function mixColour(colour: string, toward: string, amount: number): strin
 export const dimmedOf = (colour: string, dimTo?: string): string => (dimTo === undefined ? colour : mixColour(colour, dimTo, 0.45))
 
 /** A run of cells drawn alike. */
-export type IconRun = { text: string; colour?: string; background?: string }
+export type IconRun = { text: string; colour?: string; background?: string; isInverse?: boolean }
 
 /** Adds a cell to a row's runs, joining it to the last run where it is drawn alike. */
 function pushRun(runs: IconRun[], one: IconRun): void {
   const last = runs.at(-1)
-  if (last !== undefined && last.colour === one.colour && last.background === one.background) last.text += one.text
+  if (last !== undefined && last.colour === one.colour && last.background === one.background && last.isInverse === one.isInverse) last.text += one.text
   else runs.push(one)
 }
 
@@ -98,10 +98,16 @@ function pushRun(runs: IconRun[], one: IconRun): void {
 //
 // A tab's icon as pixels in half blocks: a letter of the palette per pixel,
 // '.' none (the pane's own background, nothing drawn); one cell a pixel
-// across, two pixels to a cell down (▀ in the upper pixel's colour, the
-// lower's as its background), so a pixel is about square: 8 × 8 pixels take
+// across, two pixels to a cell down (▄ in the lower pixel's colour, the
+// upper's as its background), so a pixel is about square: 8 × 8 pixels take
 // 8 cells × 4 rows. Each icon is drawn by hand, in one colour, nothing drawn
 // outside its shape. The English label goes under it.
+//
+// No seams: a font's blocks can be lower than the cell (Menlo's █ and ▀ end 2.5 px
+// short of its top at 16; ▄ reaches its bottom), and the terminal's ground then
+// shows as a line. So a full cell is a space on a ground, a cell of two colours is ▄
+// on one, and ▀ stays only where nothing is drawn above it. Under a pixel, an upper
+// pixel alone is an inverse ▄: the colour is the ground, the lower half the terminal's own.
 
 export type PixelIcon = { rows: string[]; palette: Record<string, string> }
 
@@ -122,10 +128,10 @@ export function pixelLinesOf(icon: PixelIcon, dimTo?: string, bright: readonly s
     for (let x = 0; x < upper.length; x++) {
       const [top, bottom] = [colourOf(upper[x]), colourOf(lower[x])]
       if (top === undefined && bottom === undefined) pushRun(runs, { text: ' ' })
-      else if (bottom === undefined) pushRun(runs, { text: '▀', colour: top })
+      else if (bottom === undefined) pushRun(runs, y > 0 && colourOf(icon.rows[y - 1]?.[x]) !== undefined ? { text: '▄', colour: top, isInverse: true } : { text: '▀', colour: top })
       else if (top === undefined) pushRun(runs, { text: '▄', colour: bottom })
-      else if (top === bottom) pushRun(runs, { text: '█', colour: top })
-      else pushRun(runs, { text: '▀', colour: top, background: bottom })
+      else if (top === bottom) pushRun(runs, { text: ' ', background: top })
+      else pushRun(runs, { text: '▄', colour: bottom, background: top })
     }
     lines.push(runs)
   }

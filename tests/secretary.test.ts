@@ -1,7 +1,7 @@
 // The Secretary's tests: requests, its tab and icon, its own session (shared parts in helpers.ts).
 
 import { expect } from 'claude-code/testing'
-import { test, RUN, PANE, git, settled, CA_SESSION, sessionEngine, sessionFiles } from './helpers'
+import { test, RUN, PANE, git, settled, shapeOf, CA_SESSION, sessionEngine, sessionFiles } from './helpers'
 
 test('secretary: request_secretary checks the capability and the commands; off, it waits for the tab; on, the mod asks the person with the exact commands, and on Approve starts the secretary in dontAsk with the capability allowed and sends the request; its report ends the request', async ($, on) => {
   const files = sessionFiles()
@@ -197,7 +197,7 @@ test('the secretary icon: a badge with the count of what waits for the person (r
       if (one === '\n') rows.push('')
       else if (typeof one === 'string') rows[rows.length - 1] += one
       else {
-        rows[rows.length - 1] += String(one.children?.[0] ?? '')
+        rows[rows.length - 1] += shapeOf(String(one.children?.[0] ?? ''), one.props)
         for (const colour of [one.props?.color, one.props?.backgroundColor]) if (typeof colour === 'string') colours.add(colour)
         if (one.props?.weight === 'bold') badge.push(one)
       }

@@ -3,6 +3,8 @@
 import { expect } from 'claude-code/testing'
 import type { TaskMarks } from '../types'
 import { here } from '../hooks/core/constants'
+import { pixelLinesOf } from '../hooks/core/draw'
+import { MANAGER_ICON } from '../hooks/manager/view'
 import type { CheckStandIn, Files, Repo, TwoRepo } from './helpers'
 import { executorPrompt } from '../hooks/core/rules'
 import { ENV_TEMPLATES, envTemplateProblemOf, planFileProblemOf } from '../hooks/core/plans'
@@ -196,18 +198,18 @@ test('the pane lists the tasks as closed cards, and the chevron of a card opens 
   const facts = mergedTextsOf(await open.findAll({ type: 'Text' }))
   expect(facts).toContain('where    E:\\wt\\CA-be')
   expect(facts).toContain('updated  2026-12-04')
-  // Both panels on the card's faint ground (the gauge box's past its fill), no frame line; the top and bottom edges half a row (▄ / ▀), square corners.
+  // Both panels on the card's faint ground (the gauge box's past its fill), no frame line; closed above and below with a whole row of the ground, no half blocks (README, Design: no seams).
   const ground = faintOf(edgeColourOf('CA-graphmail'))
   for (const key of ['task-panel-CA-graphmail', 'progress-panel-CA-graphmail']) {
     const panel = await open.find({ type: 'Box', key })
     expect(panel?.props.borderStyle).toBeUndefined()
     const body = (panel?.children ?? []).find(child => (child as { type?: string }).type === 'Box') as { props: { backgroundColor?: string; borderStyle?: string; paddingX?: number } } | undefined
-    expect([body?.props.backgroundColor, body?.props.borderStyle, body?.props.paddingX]).toEqual([ground, undefined, 2])
+    expect([body?.props.backgroundColor, body?.props.borderStyle, body?.props.paddingX, (body?.props as { paddingY?: number } | undefined)?.paddingY, panel?.children?.length]).toEqual([ground, undefined, 2, 1, 1])
   }
-  const edges = (await open.findAll({ type: 'Text', text: /^(\u2584+|\u2580+)$/ })).filter(one => one.props.color === ground).map(one => [one.text?.[0], one.text?.length, one.props.color])
-  expect(edges.length).toBe(4)
-  for (const [at, edge] of edges.entries()) expect(edge).toEqual([at % 2 === 0 ? '\u2584' : '\u2580', edges[0]?.[1], ground])
-  expect(await open.find({ type: 'Text', text: /[\u2596-\u259f]/ })).toBeUndefined()
+  expect(await open.find({ type: 'Text', text: /^[\u2580-\u259f]{9,}$/ })).toBeUndefined()
+  // One empty row after the open card where no rule follows it (here the rule does: it is the last loud one).
+  expect(await open.find({ type: 'Box', key: 'open-gap-CA-graphmail' })).toBeUndefined()
+  expect(await open.find({ type: 'Text', text: /^─{49}$/ })).toBeDefined()
   // The ground holds 12 % of the task's colour (#2109 ②), so cards can be told apart; on it the panels' grey rows read at 4.5:1 and the kept grey at 3:1, on every colour of the pool.
   expect(ground).toBe(mix(edgeColourOf('CA-graphmail'), BASE, 1 - FAINT_SHARE))
   expect(FAINT_SHARE).toBeGreaterThanOrEqual(0.1)
@@ -2586,8 +2588,8 @@ test('the panel top to bottom: the FOLDER panel (always shown, no ≡ FOLDER key
     while ((await pane.findAll({ type: 'Box', key: `top-keys-${rows}` })).length > 0) rows++
     const labels = (await pane.findAll({ type: 'Text', text: /^ *(\+ NEW TASK|≡ RESTORE) *$/ })).map(one => ({ text: one.text ?? '', backgroundColor: one.props?.backgroundColor as string | undefined }))
     // The texts in the order drawn, each named by what it is.
-    const kinds: [RegExp, string][] = [[/^ FOLDER $/, 'folder'], [/^tasks {4}E:\\manager-task$/, 'root'], [/^need you$/, 'counters'], [/^▀{9,}$/, 'strip'], [/\+ NEW TASK/, 'new'], [/≡ RESTORE/, 'restore'], [/^ CA-gra/, 'card']]
-    const order = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).flatMap(one => kinds.filter(([pattern]) => pattern.test(one.text ?? '')).map(([, kind]) => kind))
+    const kinds: [RegExp, string][] = [[/^ FOLDER $/, 'folder'], [/^tasks {4}E:\\manager-task$/, 'root'], [/^need you$/, 'counters'], [/^ {9,}$/, 'strip'], [/\+ NEW TASK/, 'new'], [/≡ RESTORE/, 'restore'], [/^ CA-gra/, 'card']]
+    const order = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).flatMap(one => kinds.filter(([pattern, kind]) => pattern.test(one.text ?? '') && (kind !== 'strip' || (one as { props?: { backgroundColor?: string } }).props?.backgroundColor !== undefined)).map(([, kind]) => kind))
     await pane.unmount()
 
     return { rows, labels, order: order.filter((kind, at) => order.indexOf(kind) === at) }
@@ -4715,4 +4717,48 @@ for (const one of [
       await opensAt(one.root)
     })
   }
+}
+
+// The pane's drawing asks nothing about the system or the terminal: the same on both.
+for (const [system, root, env] of [
+  ['Windows', 'C:\\Mgr', { WT_SESSION: 'x' }],
+  ['macOS', '/Users/me/Mgr', { TERM_PROGRAM: 'Apple_Terminal' }],
+] as [string, string, Record<string, string>][]) {
+  test(`${system}: no seams in the pane: the strip and an open card's panels are grounds, the tab icons as drawn, one empty row after the open card`, async ($, on) => {
+    const sep = root.startsWith('/') ? '/' : '\\'
+    const home = root.startsWith('/') ? '/Users/me' : 'C:\\Home'
+    const files: Files = new Map([
+      [[home, '.claude', 'dispatch.json'].join(sep), JSON.stringify({ folder: root })],
+      [[root, 'tasks.md'].join(sep), TASKS],
+      [[root, 'tasks', 'IUW-2011-secrets', 'progress.md'].join(sep), PROGRESS],
+    ])
+    sessionEngine(on, root, files, { env })
+    await $.session.start({ cwd: root, surface: 'terminal', isInteractive: true })
+    await settled()
+    const closed = await $.ui.mount(PANE)
+    await closed.press({ key: 'task-IUW-2011-secrets' })
+    await settled()
+    await closed.unmount()
+    const pane = await $.ui.mount(PANE)
+    const ground = faintOf(edgeColourOf('IUW-2011-secrets'))
+    for (const key of ['task-panel-IUW-2011-secrets', 'progress-panel-IUW-2011-secrets']) {
+      const panel = await pane.find({ type: 'Box', key })
+      const inner = panel?.children as { type?: string; props?: Record<string, unknown> }[]
+      expect(inner.length).toBe(1)
+      expect([panel?.props.width, inner[0]?.type, inner[0]?.props?.backgroundColor, inner[0]?.props?.paddingX, inner[0]?.props?.paddingY]).toEqual([49, 'Box', ground, 2, 1])
+    }
+    expect((await pane.findAll({ type: 'Box', key: 'open-gap-IUW-2011-secrets' })).map(one => one.text)).toEqual([' '])
+    const texts = await pane.findAll({ type: 'Text' })
+    const strip = texts.filter(one => /^ {9,}$/.test(one.text ?? '') && one.props.backgroundColor !== undefined && one.props.color === undefined)
+    expect(strip.map(one => (one.text ?? '').length)).toEqual([16, 16, 17])
+    expect(new Set(strip.map(one => one.props.backgroundColor)).size).toBe(3)
+    // The compass, run by run, as the icon's own drawing gives it.
+    const key = await pane.find({ type: 'Button', key: 'tab-manager' })
+    type Part = { props?: Record<string, unknown>; children?: unknown[] }
+    const parts = ((key?.children?.[0] as Part | undefined)?.children ?? []) as (Part | string)[]
+    const runs = parts.slice(0, -1).flatMap(one => (typeof one === 'string' ? [] : [[one.children?.[0], one.props?.color, one.props?.backgroundColor, one.props?.inverse]]))
+    expect(runs).toEqual(pixelLinesOf(MANAGER_ICON).flat().map(run => [run.text, run.colour, run.background, run.isInverse]))
+    expect(texts.some(one => one.text?.includes('\u2588') === true)).toBe(false)
+    await pane.unmount()
+  })
 }

@@ -141,7 +141,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
           {strip.length > 0 && (
             <Text>
               {strip.map(piece => (
-                <Text color={piece.color}>{'▀'.repeat(piece.cells)}</Text>
+                <Text backgroundColor={piece.color}>{' '.repeat(piece.cells)}</Text>
               ))}
             </Text>
           )}
@@ -479,10 +479,13 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                                 ...(asks > ASK_CAP ? [<Text key={`ask-more-${one.id}`} color={PANEL_MUTED}>{`… ${asks - ASK_CAP} more questions in progress.md`}</Text>] : []),
                               ]
 
-                    return groundPanelOf(`progress-panel-${one.id}`, tabs, rows, groundOf(one, look), width)
+                    // One row between the two panels: both are closed with rows of the same ground.
+                    return <Box marginTop={1}>{groundPanelOf(`progress-panel-${one.id}`, tabs, rows, groundOf(one, look), width)}</Box>
                   })()}
                   </Box>
                   )}
+                  {/* An open card's last panel ends in a whole row of its ground: one row keeps it off the next card (the rule does where it is drawn). */}
+                  {isOpen && cardAt !== lastLoud && cardAt < tasks.length - 1 && <Box key={`open-gap-${one.id}`}><Text> </Text></Box>}
                   {cardAt === lastLoud && cardAt < tasks.length - 1 && <Text key={`loud-rule-${one.id}`} color={TRACK}>{'─'.repeat(width)}</Text>}
                 </Box>
               )

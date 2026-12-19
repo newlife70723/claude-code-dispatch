@@ -133,7 +133,7 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
                       return [
                         ' '.repeat(pad),
                         ...shown.map((run, x) => (
-                          <Text key={`icon-${one.id}-${y}-${x}`} {...(run.colour === undefined ? {} : { color: run.colour })} {...(run.background === undefined ? {} : { backgroundColor: run.background })}>
+                          <Text key={`icon-${one.id}-${y}-${x}`} {...(run.colour === undefined ? {} : { color: run.colour })} {...(run.background === undefined ? {} : { backgroundColor: run.background })} {...(run.isInverse === true ? { inverse: true } : {})}>
                             {run.text}
                           </Text>
                         )),

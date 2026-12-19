@@ -5,9 +5,13 @@ import { allModules, cardKeysOf, cardTabsOf, moduleSettingOf, moduleStatesOf } f
 import type { ModuleManifest } from '../hooks/shell/registry'
 import { SHELL_STORE_KEYS, shell } from '../hooks/shell/state'
 import { here } from '../hooks/core/constants'
+import { pixelLinesOf } from '../hooks/core/draw'
+import { MANAGER_ICON } from '../hooks/manager/view'
+import { JIRA_ICON } from '../hooks/modules/jira'
+import { SECRETARY_ICON } from '../hooks/modules/secretary'
 import { secretaryHere } from '../hooks/core/secretary'
 import { configOf } from '../hooks/core/config'
-import { test, RUN, PANE, engine, settled, handoffFiles, sessionEngine, sessionFiles } from './helpers'
+import { test, RUN, PANE, engine, settled, shapeOf, handoffFiles, sessionEngine, sessionFiles } from './helpers'
 
 test('state and settings per module (B2): the shell and the Secretary keep their own state, not in the Manager\'s here; every store key the mod reads or writes is declared once (a manifest\'s state, or the shell\'s); dispatch.json "settings" per module, read with type-checked defaults and kept when the mod writes the file', async ($, on) => {
   // Not in here: the shell's tab and switches, the Secretary's request and last try.
@@ -270,12 +274,15 @@ test('tabs: an icon per module at the top, 8 × 8 pixels in half blocks, one col
       if (one === '\n') rows.push('')
       else if (typeof one === 'string') rows[rows.length - 1] += one
       else {
-        const dot = String(one.children?.[0] ?? '')
-        const colour = String(one.props?.color ?? '')
+        const dot = shapeOf(String(one.children?.[0] ?? ''), one.props)
+        // A cell of one colour has it as its ground, with no glyph.
+        const isFull = dot.includes('\u2588')
+        const colour = String((isFull ? one.props?.backgroundColor : one.props?.color) ?? '')
+        expect(String(one.children?.[0] ?? '')).not.toContain('\u2588')
         rows[rows.length - 1] += dot
         if (colour !== '') (colour === '#3b4050' ? off : lit).add(colour)
         // A cell in two colours (a half block's background).
-        if (typeof one.props?.backgroundColor === 'string') marks.add(`${colour} on ${one.props.backgroundColor}`)
+        if (!isFull && typeof one.props?.backgroundColor === 'string') marks.add(`${colour} on ${one.props.backgroundColor}`)
       }
     }
     rows.pop()
@@ -396,4 +403,24 @@ test('card extension points (B3): a module declares the keys it adds to a card r
   expect(cardTabsOf({ id: 't', isLocked: false }, [one, two]).map(each => each.tab.title)).toEqual(['EARLY', 'LATE'])
   expect(cardTabsOf({ id: 't', isLocked: true }, [one, two]).map(each => each.tab.title)).toEqual(['LATE'])
   expect(cardTabsOf({ id: 't', isLocked: false }, [one])).toEqual([])
+})
+
+test('an icon has no seams: every pixel in its colour, a full cell a ground with no glyph, no █, and ▀ only where no pixel is above it', () => {
+  for (const icon of [MANAGER_ICON, JIRA_ICON, SECRETARY_ICON, { rows: ['ab', 'ba', 'a.', '.b', 'aa', 'ab'], palette: { a: '#111111', b: '#222222' } }]) {
+    pixelLinesOf(icon).forEach((runs, line) => {
+      const cells = runs.flatMap(run => [...run.text].map(text => ({ ...run, text })))
+      const [upper, lower] = [icon.rows[line * 2] ?? '', icon.rows[line * 2 + 1] ?? '']
+      expect(cells.length).toBe(upper.length)
+      const colours: Record<string, string | undefined> = icon.palette
+      cells.forEach((cell, x) => {
+        const pixels = [colours[upper[x] ?? ''], colours[lower[x] ?? '']]
+        // What the cell shows, upper and lower half: its ground where the glyph is not; an inverse glyph is the terminal's own ground on the colour.
+        const ink = cell.isInverse === true ? undefined : cell.colour
+        const ground = cell.isInverse === true ? cell.colour : cell.background
+        const shown = cell.text === ' ' ? [ground, ground] : cell.text === '\u2584' ? [ground, ink] : cell.text === '\u2580' ? [ink, ground] : ['?', '?']
+        expect(shown).toEqual(pixels)
+        if (cell.text === '\u2580') expect([cell.background, colours[icon.rows[line * 2 - 1]?.[x] ?? '']]).toEqual([undefined, undefined])
+      })
+    })
+  }
 })

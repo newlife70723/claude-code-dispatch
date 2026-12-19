@@ -108,21 +108,17 @@ export function designKitOf(ui: Ui) {
     )
     /**
      * A panel on a ground (README, Design: a card's panels): no frame line; the
-     * ground is the card's faint colour, its top and bottom edges half a row
-     * (▄ / ▀ in the ground's colour), square corners (#2114). Two cells each side, as a framed panel's
+     * ground is the card's faint colour, closed above and below with a whole row of it (no half blocks:
+     * a font may draw them short of the cell, and a line shows). Two cells each side, as a framed panel's
      * frame and padding, so the rows inside keep their width. `cells`: the panel's width.
      */
     const groundPanelOf = (key: string, title: string | PanelTab[], rows: unknown, ground: string, cells: number) => {
-      const span = Math.max(0, cells)
-
       return (
         <Box key={key} flexDirection="column" width={cells}>
-          <Text color={ground}>{'▄'.repeat(span)}</Text>
-          <Box flexDirection="column" backgroundColor={ground} paddingX={2}>
+          <Box flexDirection="column" backgroundColor={ground} paddingX={2} paddingY={1}>
             {titleOf(title)}
             {rows as never}
           </Box>
-          <Text color={ground}>{'▀'.repeat(span)}</Text>
         </Box>
       )
     }

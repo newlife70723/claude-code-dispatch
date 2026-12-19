@@ -82,7 +82,7 @@ The pane, top to bottom: the **FOLDER** panel, always shown (no key opens or clo
 ```
 
   [ CA-graphmail ]▒ needs you 12d   45%  ●2  »        ▴
-  ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+  ▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒
     [TASK]  HAND-OFF
     waiting  Pat
     where    E:\wt\CA-be
@@ -91,11 +91,12 @@ The pane, top to bottom: the **FOLDER** panel, always shown (no key opens or clo
     [SNAPSHOT]▒ C:\Mgr\tasks\_snapshots          ◎
     [ARCHIVE ]▒ C:\Mgr\tasks\_archive            ▤
     [DELETE  ]▒ C:\Mgr\tasks\_trash              ✕
-  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
-  ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄
+  ▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒
+
+  ▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒
     [NOW]  NEXT  ASK 1
     Waiting for the time to rotate.
-  ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
+  ▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒
   ─────────────────────────────────────────────────
   [ IUW-2011-se… ]▒ running   5m    12%      »  ✓  ↑  ▾
   [ hand-off-re… ]▒ done      12d   37%      »  ✓  ↑  ▾ 
@@ -124,7 +125,8 @@ One look for every key and panel the pane draws, so new UI follows it (code: `de
 - **Panel:** what a key opens, and a group of facts (the open card's panel), is a round frame in CALM with a filled title chip at its top left (`FOLDER`), then rows: the name in 9 cells, the value (a path keeps its end, `…` in front), and `✎` at the right end of a row that can be changed (a row of facts has none). A path is cut to fit, its end kept; any other value wraps under itself. No other edit glyph (no ⚙, no ≡ CHANGE).
 - **Panel tabs:** a panel with more than one view has its views as tabs in its title, side by side (`TASK` `HAND-OFF`; `NOW` `NEXT` `ASK`): the shown one a filled chip, each other one plain (bold) and pressable to switch. A tab's tint is CALM; a tab whose content waits for the person carries its count and is amber (`ASK 2`), so nothing that needs an answer is hidden. The choice is kept per card while the pane runs (not across restarts); a tab that does not apply (hand-off off) falls back to the first.
 - **Task colours:** a pool of 12 colours (`TASK_COLOURS` in `hooks/core/marks.tsx`: blue, purple, cyan, pink-red, teal, pink, orange, lime, peach, lavender, magenta, slate), told apart at a glance on a chip and on app-look's one-cell edge, none of them a status colour. A colour one task holds is given to no other. Each task's colour is kept in `colours.json` in the manager folder (beside tasks.md: `{ "<id>": "#rrggbb" }`), so it stays across restarts and `/clear`; the manager session writes it, other sessions only read it. A task with none, in tasks.md's order, takes the colour its id gives (the old fixed colour, so most tasks keep theirs) where that is free, else the first free one. A task gone from tasks.md (DELETE, ARCHIVE, a row removed by hand) gives its colour back. Past 12 tasks: a done task's colour is shared first, else the least used. A colour written in the file by hand is kept.
-- **A card's panels:** an open card's panels (TASK / HAND-OFF, NOW / NEXT / ASK) have no frame line: they sit on the card's faint ground (the colour of its gauge box past the fill: 12 % of the task's colour on the dark ground), their grey rows a lighter grey (`PANEL_MUTED`, 5:1 on every task colour's ground), the top and bottom edges half a row (▄ / ▀), square corners. Two cells each side, as a framed panel, so the rows keep their width. Other panels (FOLDER) keep their frame.
+- **A card's panels:** an open card's panels (TASK / HAND-OFF, NOW / NEXT / ASK) have no frame line: they sit on the card's faint ground (the colour of its gauge box past the fill: 12 % of the task's colour on the dark ground), their grey rows a lighter grey (`PANEL_MUTED`, 5:1 on every task colour's ground), closed above and below with a whole row of that ground, square corners, one empty row between the two panels and after an open card. Two cells each side, as a framed panel, so the rows keep their width. Other panels (FOLDER) keep their frame.
+- **No seams:** a font's block glyphs can be lower than the terminal's cell (Menlo's `█` and `▀` end 2.5 px short of its top at 16; `▄` reaches its bottom), and the terminal's ground then shows as a line. So a cell of one colour is a space on a ground of it (a panel's edges, the status strip, an icon's full cells), a cell of two colours is `▄` on a ground, never `▀`. Nothing is drawn by terminal or system: one drawing for all.
 - **No box round boxes:** the pane draws no frame line of its own; each section (FOLDER, NOTES, the counters, a card, a panel) has its own. The pane keeps the gap a frame would take (two cells each side, a row above and below), so its content sits as it did.
 - **Order in an open card:** header, the TASK / HAND-OFF panel (each tab ending with its actions), the NOW / NEXT / ASK panel. Two panels, not one with five tabs: the facts and settings stay apart from the progress, and either panel's tabs fit the narrowest card.
 
