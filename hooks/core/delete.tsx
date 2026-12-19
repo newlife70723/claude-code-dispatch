@@ -9,7 +9,7 @@ import { stampOf } from './refs'
 import { sessionStateOf } from './reports'
 import { SECRETARY, secretaryDirOf, secretaryHere } from './secretary'
 import { claude, listSessions, liveOf, placeOf, sessionNameOf } from './sessions'
-import { join, keyOf } from './util'
+import { isWindowsPath, join, keyOf } from './util'
 
 // ---- deleting a task ---------------------------------------------------------
 //
@@ -123,12 +123,8 @@ export async function deleteTask($: EngineInterface, id: string): Promise<string
     if (ran?.exitCode !== 0) return `${id}: not deleted: could not stop ${sessionNameOf(id)}: ${firstLineOf(ran?.out ?? '')}`
   }
   if (hasDir) {
-    const quote = (path: string): string => `'${path.replace(/'/g, "''")}'`
-    const parent = trash.replace(/[\\/][^\\/]+$/, '')
-    const moved = await $.process
-      .run(['powershell.exe', '-NoProfile', '-Command', `New-Item -ItemType Directory -Force -Path ${quote(parent)} | Out-Null; Move-Item -LiteralPath ${quote(dir)} -Destination ${quote(trash)} -ErrorAction Stop`], { timeoutMs: 60_000 })
-      .catch(() => undefined)
-    if (moved === undefined || moved.exitCode !== 0) return `${id}: not deleted: the folder could not be moved (${firstLineOf(moved?.stderr || moved?.stdout || 'PowerShell did not run')}); nothing else changed${live?.id !== undefined ? ' (its session was stopped)' : ''}`
+    const problem = await moveFolder($, dir, trash)
+    if (problem !== undefined) return `${id}: not deleted: the folder could not be moved (${problem}); nothing else changed${live?.id !== undefined ? ' (its session was stopped)' : ''}`
   }
   const tasksPath = join(here.folder, 'tasks.md')
   await $.fs.write(tasksPath, withoutRow((await readText($, tasksPath)) ?? '', id))
@@ -220,15 +216,22 @@ export function archiveRowOf(id: string, closed: string, brief: string, outcome:
   return `| ${id} | ${closed} | ${jiraCell} | ${branch === '' ? '-' : oneLineOf(branch, 80)} | ${outcome} | ${folder} |`
 }
 
-/** Moves a task folder (PowerShell Move-Item, the parent made first); undefined when done, else why not. */
+/** Moves a task folder, the parent made first (PowerShell Move-Item for a Windows path, else mkdir and mv); undefined when done, else why not. */
 async function moveFolder($: EngineInterface, from: string, to: string): Promise<string | undefined> {
-  const quote = (path: string): string => `'${path.replace(/'/g, "''")}'`
   const parent = to.replace(/[\\/][^\\/]+$/, '')
-  const moved = await $.process
-    .run(['powershell.exe', '-NoProfile', '-Command', `New-Item -ItemType Directory -Force -Path ${quote(parent)} | Out-Null; Move-Item -LiteralPath ${quote(from)} -Destination ${quote(to)} -ErrorAction Stop`], { timeoutMs: 60_000 })
-    .catch(() => undefined)
+  const quote = (path: string): string => `'${path.replace(/'/g, "''")}'`
+  const steps = isWindowsPath(from)
+    ? [['powershell.exe', '-NoProfile', '-Command', `New-Item -ItemType Directory -Force -Path ${quote(parent)} | Out-Null; Move-Item -LiteralPath ${quote(from)} -Destination ${quote(to)} -ErrorAction Stop`]]
+    : [
+        ['/bin/mkdir', '-p', parent],
+        ['/bin/mv', from, to],
+      ]
+  for (const argv of steps) {
+    const ran = await $.process.run(argv, { timeoutMs: 60_000 }).catch(() => undefined)
+    if (ran === undefined || ran.exitCode !== 0) return firstLineOf(ran?.stderr || ran?.stdout || `${argv[0]} did not run`)
+  }
 
-  return moved !== undefined && moved.exitCode === 0 ? undefined : firstLineOf(moved?.stderr || moved?.stdout || 'PowerShell did not run')
+  return undefined
 }
 
 /**
@@ -307,17 +310,28 @@ export function trustDirOf(cwd: string): string {
   return root !== undefined && keyOf(cwd).startsWith(`${keyOf(root)}/`) ? root : cwd
 }
 
-/** open_trust_window: a PowerShell window running claude in the folder to trust, so the person answers Claude's own trust question. */
+/** The macOS script that runs claude in the folder given as its argument, in a new Terminal window (the shell quoting is AppleScript's own). */
+const TERMINAL_SCRIPT = [
+  'on run argv',
+  'tell application "Terminal"',
+  'activate',
+  'do script "cd " & quoted form of (item 1 of argv) & " && claude"',
+  'end tell',
+  'end run',
+].flatMap(line => ['-e', line])
+
+/** open_trust_window: a window (PowerShell on Windows, Terminal on macOS) running claude in the folder to trust, so the person answers Claude's own trust question. */
 export async function openTrustWindow($: EngineInterface, id: string): Promise<string> {
   // Task "secretary": the secretary's own folder.
   const isSecretary = id.toLowerCase() === SECRETARY && here.folder !== undefined
   const place = isSecretary ? { cwd: secretaryDirOf(here.folder as string) } : await placeOf($, id)
   if (place === undefined) return `${id}'s brief.md names no repo.`
   const cwd = isSecretary ? place.cwd : trustDirOf(place.cwd)
-  const quoted = cwd.replace(/'/g, "''")
-  const ran = await $.process
-    .run(['powershell.exe', '-NoProfile', '-Command', `Start-Process powershell.exe -WorkingDirectory '${quoted}' -ArgumentList '-NoExit','-Command','claude'`], { timeoutMs: 30_000 })
-    .catch(() => undefined)
+  const argv = isWindowsPath(cwd)
+    ? ['powershell.exe', '-NoProfile', '-Command', `Start-Process powershell.exe -WorkingDirectory '${cwd.replace(/'/g, "''")}' -ArgumentList '-NoExit','-Command','claude'`]
+    : ['osascript', ...TERMINAL_SCRIPT, cwd]
+  // macOS asks the person once whether Terminal may be controlled: time to answer.
+  const ran = await $.process.run(argv, { timeoutMs: isWindowsPath(cwd) ? 30_000 : 120_000 }).catch(() => undefined)
   // The secretary is tried again at the next look, not after the usual wait.
   if (isSecretary) secretaryHere.triedAt = 0
   if (ran === undefined || ran.exitCode !== 0) return `No window could be opened. The person can run claude in ${cwd} themselves and accept its trust question.`

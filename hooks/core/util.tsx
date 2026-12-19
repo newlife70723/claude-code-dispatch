@@ -1,5 +1,8 @@
 const sepOf = (path: string): string => (path.includes('\\') ? '\\' : '/')
 
+/** A Windows path (a backslash or a drive letter), so this PC is Windows; else macOS or Linux. */
+export const isWindowsPath = (path: string): boolean => path.includes('\\') || /^[a-zA-Z]:/.test(path)
+
 export const keyOf = (path: string): string => path.replace(/[\\/]+/g, '/').replace(/\/+$/, '').toLowerCase()
 
 export const join = (folder: string, ...parts: string[]): string => [folder.replace(/[\\/]+$/, ''), ...parts].join(sepOf(folder))

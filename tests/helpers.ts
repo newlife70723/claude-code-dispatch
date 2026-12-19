@@ -84,6 +84,11 @@ export function mergedTextsOf(all: readonly { text?: string | null }[]): string[
   return out
 }
 
+/** The fixture's own path: on macOS and Linux the engine takes `C:\\…` as relative and puts the current folder before it; that is taken off. */
+export const winPath = <T extends string | undefined>(path: T): T => path?.replace(/^\/.*?\/(?=[A-Za-z]:\\)/, '') as T
+
+const sepOf = (path: string): string => (path.includes('\\') || /^[A-Za-z]:/.test(path) ? '\\' : '/')
+
 /** The engine beneath the mod: a file system in memory, a home folder, a session root. */
 export function engine(
   on: Parameters<TestBody>[1],
@@ -102,22 +107,22 @@ export function engine(
   on('command.register', () => ({ value: { command: 'dispatch' } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.root', () => ({ value: root }))
-  on('env.get', (_, e) => ({ value: e.name === 'USERPROFILE' ? 'C:\\Home' : env[e.name] }))
-  on('fs.read', (_, e) => (files.has(e.path) ? { value: files.get(e.path) ?? '' } : { deny: 'no such file' }))
+  on('env.get', (_, e) => ({ value: e.name === (root.startsWith('/') ? 'HOME' : 'USERPROFILE') ? (root.startsWith('/') ? '/Users/me' : 'C:\\Home') : env[e.name] }))
+  on('fs.read', (_, e) => (files.has(winPath(e.path)) ? { value: files.get(winPath(e.path)) ?? '' } : { deny: 'no such file' }))
   // A folder exists where a file lies in it.
-  on('fs.exists', (_, e) => ({ value: files.has(e.path) || [...files.keys()].some(path => path.toLowerCase().startsWith(`${e.path.toLowerCase().replace(/\\+$/, '')}\\`)) }))
+  on('fs.exists', (_, e) => ({ value: files.has(winPath(e.path)) || [...files.keys()].some(path => path.toLowerCase().startsWith(`${winPath(e.path).toLowerCase().replace(/[\\/]+$/, '')}${sepOf(winPath(e.path))}`)) }))
   on('fs.stat', (_, e) => {
-    if (files.has(e.path)) return { value: { kind: 'file' as const, size: (files.get(e.path) ?? '').length, mtimeMs: 0, isLink: false } }
-    const isDir = [...files.keys()].some(path => path.toLowerCase().startsWith(`${e.path.toLowerCase().replace(/\\+$/, '')}\\`))
+    if (files.has(winPath(e.path))) return { value: { kind: 'file' as const, size: (files.get(winPath(e.path)) ?? '').length, mtimeMs: 0, isLink: false } }
+    const isDir = [...files.keys()].some(path => path.toLowerCase().startsWith(`${winPath(e.path).toLowerCase().replace(/[\\/]+$/, '')}${sepOf(winPath(e.path))}`))
 
     return isDir ? { value: { kind: 'dir' as const, size: 0, mtimeMs: 0, isLink: false } } : { deny: 'no such file' }
   })
   on('fs.list', (_, e) => {
-    const dir = `${e.path.replace(/\\+$/, '')}\\`
+    const dir = `${winPath(e.path).replace(/[\\/]+$/, '')}${sepOf(winPath(e.path))}`
     const inside = [...files.keys()].filter(path => path.startsWith(dir)).map(path => path.slice(dir.length))
-    const names = inside.filter(rest => !rest.includes('\\'))
+    const names = inside.filter(rest => !rest.includes(sepOf(dir)))
     // A folder in it: the first part of a deeper path.
-    const dirs = [...new Set(inside.filter(rest => rest.includes('\\')).map(rest => rest.split('\\')[0] ?? ''))]
+    const dirs = [...new Set(inside.filter(rest => rest.includes(sepOf(dir))).map(rest => rest.split(sepOf(dir))[0] ?? ''))]
 
     return {
       value: [
@@ -127,7 +132,7 @@ export function engine(
     }
   })
   on('fs.write', (_, e) => {
-    files.set(e.path, e.text)
+    files.set(winPath(e.path), e.text)
 
     return { value: undefined }
   })
@@ -178,7 +183,7 @@ export type Repo = { changes: string[]; ahead: number | 'no upstream'; onOrigin?
 /** git as the pane asks it (`status --porcelain=v2 --branch`), answering from `repo` as it is at the call; every call is kept. `onOrigin`: origin has the branch, this many commits behind HEAD (no upstream set). */
 export function git(on: Parameters<TestBody>[1], repo: Repo, calls: string[][] = []): void {
   on('process.run', (_, e) => {
-    calls.push([...e.argv, e.init?.cwd ?? ''])
+    calls.push([...e.argv, winPath(e.init?.cwd) ?? ''])
     if (e.argv[1] === 'rev-list') {
       return repo.onOrigin === undefined
         ? { value: { exitCode: 128, stdout: '', stderr: 'fatal: bad revision', isStdoutTruncated: false, isStderrTruncated: false } }
@@ -233,10 +238,10 @@ export const pinsOf = (paths: string[], deleted: string[] = []): Record<string, 
 export function planGit(on: Parameters<TestBody>[1], state: { head: string; branch: string; ahead: number; changes: string[]; pushed: boolean; staged?: string[]; removed?: string[]; blobs?: Record<string, string>; upstream?: string | null; failPush?: boolean; check?: CheckStandIn }, calls: { argv: string[]; stdin?: string; cwd?: string }[], clean?: string): void {
   on('process.run', (_, e) => {
     // A check run by ✓ through the shell: answered by the test's stand-in.
-    if (e.argv[0] !== 'git') return checkRunOf(state.check, e.argv, e.init?.cwd ?? '', calls, e.init?.timeoutMs)
-    calls.push({ argv: [...e.argv], ...(e.init?.stdin === undefined ? {} : { stdin: e.init.stdin }), ...(e.init?.cwd === undefined ? {} : { cwd: e.init.cwd }) })
+    if (e.argv[0] !== 'git') return checkRunOf(state.check, e.argv, winPath(e.init?.cwd) ?? '', calls, e.init?.timeoutMs)
+    calls.push({ argv: [...e.argv], ...(e.init?.stdin === undefined ? {} : { stdin: e.init.stdin }), ...(winPath(e.init?.cwd) === undefined ? {} : { cwd: e.init.cwd }) })
     // A repo with nothing to commit or push (the first of a brief's line, in the second-repo test).
-    if (clean !== undefined && e.init?.cwd === clean) return { value: { exitCode: 0, stdout: '# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    if (clean !== undefined && winPath(e.init?.cwd) === clean) return { value: { exitCode: 0, stdout: '# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
     const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
     const args = e.argv.slice(1).filter((one, at, all) => one !== '-c' && all[at - 1] !== '-c')
     const line = args.join(' ')
@@ -343,7 +348,7 @@ export const CA_SESSION = '1a2b3c4d-1111-2222-3333-444455556666'
  * sessions (`claude agents --json`), `--bg` starting or waking one, `stop`
  * ending one; sends, prompts, registered tools and commands are kept.
  */
-export function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string; env?: Record<string, string>; git?: { branch: string; head: string }; drops?: string[]; toasts?: string[]; fill?: () => number; lostStarts?: () => boolean } = {}) {
+export function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; moveFails?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string; env?: Record<string, string>; git?: { branch: string; head: string }; drops?: string[]; toasts?: string[]; fill?: () => number; lostStarts?: () => boolean } = {}) {
   const store = options.store ?? new Map<string, unknown>()
   if (!store.has('executor-mode')) store.set('executor-mode', 'session')
   engine(on, files, root, [], store, [], options.toasts ?? [], [], [], options.env)
@@ -355,7 +360,7 @@ export function sessionEngine(on: Parameters<TestBody>[1], root: string, files: 
   const commands: string[] = []
   const answer = (stdout: string, exitCode = 0) => ({ value: { exitCode, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })
   on('process.run', (_, e) => {
-    runs.push({ argv: e.argv, cwd: e.init?.cwd })
+    runs.push({ argv: e.argv, cwd: winPath(e.init?.cwd) })
     const [command, ...args] = e.argv
     // git, where the test gives a repo state: the branch and HEAD it is on.
     if (command === 'git' && options.git !== undefined && args[0] === 'rev-parse') return answer(`${args.includes('--abbrev-ref') ? options.git.branch : options.git.head}\n`)
@@ -372,6 +377,19 @@ export function sessionEngine(on: Parameters<TestBody>[1], root: string, files: 
 
       return answer('')
     }
+    // The same on macOS: mkdir, then mv; and the Terminal window just runs.
+    if (command === '/bin/mv') {
+      const [from, to] = [args[0] ?? '', args[1] ?? '']
+      if (options.moveFails === true) return { value: { ...answer('', 1).value, stderr: 'mv: Permission denied\n' } }
+      for (const [path, text] of [...files.entries()]) {
+        if (!path.startsWith(`${from}/`)) continue
+        files.delete(path)
+        files.set(`${to}${path.slice(from.length)}`, text)
+      }
+
+      return answer('')
+    }
+    if (command === '/bin/mkdir' || command === 'osascript') return answer('')
     // The folder window answers the folder picked; any other PowerShell (the trust window) just runs.
     if (command !== 'claude') return command === 'powershell.exe' ? answer(e.argv.join(' ').includes('FolderBrowserDialog') ? `${options.picked ?? ''}\r\n` : '') : answer('', 1)
     if (args[0] === 'agents') return answer(JSON.stringify(listed))
@@ -391,7 +409,7 @@ export function sessionEngine(on: Parameters<TestBody>[1], root: string, files: 
     }
     if (args.includes('--bg')) {
       const name = args[args.indexOf('--name') + 1] ?? ''
-      listed.push({ id: '1a2b3c4d', name, sessionId: CA_SESSION, pid: 9, status: 'idle', state: 'blocked', cwd: e.init?.cwd })
+      listed.push({ id: '1a2b3c4d', name, sessionId: CA_SESSION, pid: 9, status: 'idle', state: 'blocked', cwd: winPath(e.init?.cwd) })
 
       return answer(`backgrounded · 1a2b3c4d · ${name} (idle — send a prompt to start)`)
     }
@@ -487,7 +505,7 @@ export function twoRepoGit(
 ): void {
   let made = 0
   on('process.run', (_, e) => {
-    const cwd = e.init?.cwd ?? ''
+    const cwd = winPath(e.init?.cwd) ?? ''
     if (e.argv[0] !== 'git') return checkRunOf(fail.check, e.argv, cwd, calls, e.init?.timeoutMs)
     calls.push({ argv: [...e.argv], cwd })
     const ok = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } })

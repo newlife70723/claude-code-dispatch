@@ -4589,3 +4589,52 @@ test('one grid, one-cell glyphs (#2056): no emoji and no text-default emoji draw
   expect(all.some(one => /^NOTES \(2\) [▲▼]$/.test(one.text ?? ''))).toBe(true)
   await pane.unmount()
 })
+
+/** sessionFiles on a Mac: the manager in /Users/me/Mgr, the task's repo in a folder whose name needs quoting. */
+const macFiles = (): Files =>
+  new Map([
+    ['/Users/me/.claude/dispatch.json', JSON.stringify({ folder: '/Users/me/Mgr' })],
+    ['/Users/me/Mgr/tasks.md', TASKS],
+    ['/Users/me/Mgr/tasks/CA-graphmail/brief.md', "# CA-graphmail\n\n- Repo / worktree: /Users/me/wt/it's-be\n- Branch: main\n- Allowed: no\n"],
+    ['/Users/me/Mgr/tasks/CA-graphmail/progress.md', PROGRESS],
+  ])
+
+for (const moveFails of [false, true]) {
+  test(`macOS: DELETE ${moveFails ? 'changes nothing else where mv fails, and says why' : 'moves the folder to _trash with mkdir and mv, never PowerShell'}`, async ($, on) => {
+    const files = macFiles()
+    const toasts: string[] = []
+    const { runs } = sessionEngine(on, '/Users/me/Mgr', files, { toasts, moveFails })
+    on('prompt.fill', () => ({ isFilled: true }))
+    on('tool.call', (_, e) => {
+      const question = (e as unknown as { questions?: { question: string }[] }).questions?.[0]?.question ?? ''
+
+      return { result: { answers: { [question]: 'Delete' } } } as never
+    })
+    await $.session.start({ cwd: '/Users/me/Mgr', surface: 'terminal', isInteractive: true })
+    await settled()
+    await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
+    await settled()
+    const pane = await $.ui.mount(PANE)
+    await pane.press({ key: 'delete-CA-graphmail' })
+    await settled()
+    await pane.unmount()
+
+    expect(runs.some(one => one.argv[0] === 'powershell.exe')).toBe(false)
+    expect(runs.find(one => one.argv[0] === '/bin/mkdir')?.argv).toEqual(['/bin/mkdir', '-p', '/Users/me/Mgr/tasks/_trash'])
+    expect(files.has('/Users/me/Mgr/tasks/CA-graphmail/brief.md')).toBe(moveFails)
+    expect((files.get('/Users/me/Mgr/tasks.md') ?? '').includes('CA-graphmail')).toBe(moveFails)
+    expect([...files.keys()].some(path => /^\/Users\/me\/Mgr\/tasks\/_trash\/CA-graphmail-\d{4}-\d\d-\d\d-\d{4}\/brief\.md$/.test(path))).toBe(!moveFails)
+    expect(toasts.at(-1)).toContain(moveFails ? 'not deleted: the folder could not be moved (mv: Permission denied)' : 'CA-graphmail: deleted, folder in /Users/me/Mgr/tasks/_trash/')
+  })
+}
+
+test('macOS: open_trust_window opens Terminal, the folder given as an argument and never pasted into the script', async ($, on) => {
+  const { runs } = sessionEngine(on, '/Users/me/Mgr', macFiles(), { isTrusted: false })
+  await $.session.start({ cwd: '/Users/me/Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const said = String((await $.tool.call({ tool: 'mcp__dispatch__open_trust_window', task: 'CA-graphmail' } as never)).result ?? '')
+  expect(said).toContain("A window opened in /Users/me/wt/it's-be running Claude")
+  const argv = runs.find(one => one.argv[0] === 'osascript')?.argv ?? []
+  expect([argv[0], argv.at(-1)]).toEqual(['osascript', "/Users/me/wt/it's-be"])
+  expect(argv.slice(1, -1).join('\n')).not.toContain('/Users/me')
+})
