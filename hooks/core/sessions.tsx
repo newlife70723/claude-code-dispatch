@@ -180,6 +180,18 @@ export async function keepConversation($: EngineInterface, id: string, conversat
   await $.fs.write(join(taskFolderOf(id), 'brief.md'), withSessionLine(brief, sessionLineOf((resume ?? kept?.resume ?? newest).toLowerCase(), conversations)))
 }
 
+/** The folder Claude names where one given with --add-dir is not trusted ("Added folder not trusted: <path>. Leave out its --add-dir …"); undefined where it names none. */
+export const addedFolderOf = (out: string): string | undefined => /added folder not trusted:\s*(.+?)\.\s+Leave out\b/i.exec(out)?.[1]
+
+/** What start and wake answer where Claude refused for trust: the added folder it names (kept for open_trust_window), else the folder to trust for `cwd`. */
+function refusedForTrust(id: string, cwd: string, out: string): string {
+  const added = addedFolderOf(out)
+  if (added === undefined) delete here.untrusted[id.toLowerCase()]
+  else here.untrusted[id.toLowerCase()] = added
+
+  return untrustedText(id, added ?? trustDirOf(cwd))
+}
+
 /** What the tools answer where the folder Claude must run in is not trusted. */
 const untrustedText = (id: string, cwd: string): string =>
   `Not started: Claude does not trust ${cwd} yet, and a background session cannot ask. Ask the person whether to trust it; on their yes call ${TOOL_PREFIX}open_trust_window with task "${id}": a window opens there with Claude's own trust question. Tell them to accept it and then type /exit there, and try again once they say it is done.`
@@ -391,7 +403,8 @@ export async function startExecutor($: EngineInterface, id: string, message: str
     60_000,
   )
   if (ran === undefined) return 'Not started: the claude command could not be run.'
-  if (/not trusted/i.test(ran.out)) return untrustedText(id, trustDirOf(cwd))
+  if (/not trusted/i.test(ran.out)) return refusedForTrust(id, cwd, ran.out)
+  delete here.untrusted[id.toLowerCase()]
   const short = /backgrounded\s*·\s*([0-9a-f]{8})/i.exec(ran.out)?.[1]
   if (short === undefined) return `Not started: claude answered "${ran.out.trim().slice(0, 300)}".`
   const listed = await waitListed($, one => one.id === short)
@@ -426,7 +439,8 @@ export async function sendExecutor($: EngineInterface, id: string, message: stri
     if (place !== undefined) await writePreset($, place, dirOf(id), place.isTaskDir ? place.addDirs : [place.cwd, ...place.addDirs], await briefOf($, id)).catch(() => undefined)
     // Its full first id and no other flag: the same session, with its saved options (a short id or any flag starts a copy).
     const ran = await claude($, ['--bg', '--resume', kept.resume], cwd, 60_000)
-    if (ran !== undefined && /not trusted/i.test(ran.out)) return untrustedText(id, trustDirOf(cwd ?? ''))
+    if (ran !== undefined && /not trusted/i.test(ran.out)) return refusedForTrust(id, cwd ?? '', ran.out)
+    delete here.untrusted[id.toLowerCase()]
     if ((await waitListed($, one => (one.name ?? '').toLowerCase() === name.toLowerCase())) === undefined)
       return `Not delivered: ${name} could not be woken (claude answered "${(ran?.out ?? '').trim().slice(0, 300)}").`
     woke = ' (woken from its saved session first)'

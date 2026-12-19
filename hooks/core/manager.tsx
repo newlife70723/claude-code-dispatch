@@ -19,7 +19,7 @@ const READ_EVERY_MS = 5_000
 /**
  * Opens the system's own folder window, starting at `from`, and answers the
  * folder chosen: '' where the person closed it, undefined where none could be
- * opened (no Windows, no macOS). It waits for the person, up to ten minutes.
+ * opened (no Windows, no macOS, or the window's script failed). It waits for the person, up to ten minutes.
  */
 export async function pickFolder($: EngineInterface, from: string, question = 'Which folder should be your dispatch manager?'): Promise<string | undefined> {
   const isWindows = from.includes('\\') || /^[a-zA-Z]:/.test(from)
@@ -40,11 +40,11 @@ export async function pickFolder($: EngineInterface, from: string, question = 'W
           "if ($f.ShowDialog($o) -eq 'OK') { Write-Output $f.SelectedPath }",
         ].join('; '),
       ]
-    : ['osascript', '-e', `POSIX path of (choose folder with prompt "${question.replace(/"/g, '')}")`]
+    : ['osascript', '-e', `POSIX path of (choose folder with prompt "${question.replace(/\\/g, '\\\\').replace(/"/g, '')}")`]
   const ran = await $.process.run(argv, { timeoutMs: 600_000 }).catch(() => undefined)
   if (ran === undefined) return undefined
-  // osascript ends with an error where the person cancels: that is a close, not a failure.
-  if (ran.exitCode !== 0) return isWindows ? undefined : ''
+  // osascript ends with error -128 where the person cancels: that is a close; any other error is a failure.
+  if (ran.exitCode !== 0) return !isWindows && ran.stderr.includes('(-128)') ? '' : undefined
 
   return ran.stdout.trim().replace(/[\\/]+$/, '')
 }

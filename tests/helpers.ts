@@ -348,7 +348,7 @@ export const CA_SESSION = '1a2b3c4d-1111-2222-3333-444455556666'
  * sessions (`claude agents --json`), `--bg` starting or waking one, `stop`
  * ending one; sends, prompts, registered tools and commands are kept.
  */
-export function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; moveFails?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string; env?: Record<string, string>; git?: { branch: string; head: string }; drops?: string[]; toasts?: string[]; fill?: () => number; lostStarts?: () => boolean } = {}) {
+export function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; untrustedRepos?: string[]; moveFails?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string; pickFails?: string; env?: Record<string, string>; git?: { branch: string; head: string }; drops?: string[]; toasts?: string[]; fill?: () => number; lostStarts?: () => boolean } = {}) {
   const store = options.store ?? new Map<string, unknown>()
   if (!store.has('executor-mode')) store.set('executor-mode', 'session')
   engine(on, files, root, [], store, [], options.toasts ?? [], [], [], options.env)
@@ -389,6 +389,8 @@ export function sessionEngine(on: Parameters<TestBody>[1], root: string, files: 
 
       return answer('')
     }
+    // The macOS folder window: the folder picked (with the slash osascript ends it with), or the error it ends with.
+    if (command === 'osascript' && script.includes('choose folder')) return options.pickFails === undefined ? answer(`${options.picked ?? ''}/\n`) : { value: { ...answer('', 1).value, stderr: options.pickFails } }
     if (command === '/bin/mkdir' || command === 'osascript') return answer('')
     // The folder window answers the folder picked; any other PowerShell (the trust window) just runs.
     if (command !== 'claude') return command === 'powershell.exe' ? answer(e.argv.join(' ').includes('FolderBrowserDialog') ? `${options.picked ?? ''}\r\n` : '') : answer('', 1)
@@ -401,6 +403,10 @@ export function sessionEngine(on: Parameters<TestBody>[1], root: string, files: 
     // A start claude answers but whose session never shows up in the list.
     if (args.includes('--bg') && options.lostStarts?.() === true) return answer('backgrounded · 99990000 (idle — send a prompt to start)')
     if (args.includes('--bg') && options.isTrusted === false) return answer('Workspace not trusted. Run `claude` in E:\\wt\\CA-be once and accept the trust prompt, then retry.')
+    // A repo given with --add-dir that is not trusted: Claude names the first one (a wake has it from the saved options).
+    const untrusted = args.includes('--bg') ? options.untrustedRepos?.[0] : undefined
+    if (untrusted !== undefined)
+      return { value: { ...answer('', 1).value, stderr: `Added folder not trusted: ${untrusted}. Leave out its --add-dir or, if you trust it and everything in its repository or below it, start \`claude\` there once and accept the trust prompt.\n` } }
     if (args.includes('--resume')) {
       const one = listed.find(each => each.sessionId === args[args.indexOf('--resume') + 1] || each.resume === args[args.indexOf('--resume') + 1])
       if (one !== undefined) one.pid = 7

@@ -165,7 +165,7 @@ By default (`/dispatch executors session`) an executor is not a subagent of the 
   - Your own rules: where `<manager>\my-rules.md` exists, the manager's CLAUDE.md imports it and the mod keeps `<root>\CLAUDE.md` a copy of it, which every task session reads as its parent folder's. (A background session does not load an `@import` of a file outside its own folder: nobody is there to allow it. So a copy, not an import.)
   - The repos' own CLAUDE.md come in through `--add-dir` with `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1`, which the mod keeps in executor-settings.json's `env`; `/dispatch repomd off` takes it out (the task's CLAUDE.md then says to read them).
   - With the hand-off mod, the task folder gets its own entry in hand-off's settings, made once from the repo's (else the manager folder's), with the notes in `<task folder>\hand-off`, so the hand-off mod in the executor's session (its project is the task folder) hands off at that fill.
-  - Trust: trusting the root once covers every task folder in it, so the trust window opens at the root.
+  - Trust: trusting the root once covers every task folder in it, so the trust window opens at the root. Where Claude names a repo it does not trust (one given with `--add-dir`), the answer names that repo and the window opens there instead; with several, one after another.
 - **Cards:** the open card shows `session <first 8> · working | idle | waiting in its session | stopped` (from `claude agents --json`, read every 5 seconds); the `ctx` number comes from the session's own ctx.json, bright while it works.
 
 ## The secretary

@@ -112,6 +112,8 @@ export const here = {
   notesWhole: new Set<string>(),
   /** Per task (id in lower case): reports written in reports.jsonl and not given to the manager yet, as the last pass counted. */
   unsent: {} as Record<string, number>,
+  /** Per task (id in lower case): the repo (--add-dir) Claude named as not trusted at the last start or wake; open_trust_window opens there. */
+  untrusted: {} as Record<string, string>,
   /** Per task (id in lower case): the reports.jsonl line numbers held for the card's ✉ key, as the last pass read them. */
   held: {} as Record<string, number[]>,
   /** The tasks whose held reports hold a WARNING line (their ✉ is red, with a "!"), by id in lower case, as the last pass read them. */

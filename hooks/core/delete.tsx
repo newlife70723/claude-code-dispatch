@@ -133,6 +133,7 @@ export async function deleteTask($: EngineInterface, id: string): Promise<string
   await forgetIn($, HELD, id)
   await forgetIn($, REF_SENT, id)
   delete here.unsent[id.toLowerCase()]
+  delete here.untrusted[id.toLowerCase()]
   delete here.held[id.toLowerCase()]
   delete here.givenFloor[id.toLowerCase()]
   if (here.expanded === id) here.expanded = undefined
@@ -293,6 +294,7 @@ export async function archiveTask($: EngineInterface, id: string): Promise<strin
   await forgetIn($, HELD, id)
   await forgetIn($, REF_SENT, id)
   delete here.unsent[id.toLowerCase()]
+  delete here.untrusted[id.toLowerCase()]
   delete here.held[id.toLowerCase()]
   delete here.givenFloor[id.toLowerCase()]
   if (here.expanded === id) here.expanded = undefined
@@ -326,7 +328,7 @@ export async function openTrustWindow($: EngineInterface, id: string): Promise<s
   const isSecretary = id.toLowerCase() === SECRETARY && here.folder !== undefined
   const place = isSecretary ? { cwd: secretaryDirOf(here.folder as string) } : await placeOf($, id)
   if (place === undefined) return `${id}'s brief.md names no repo.`
-  const cwd = isSecretary ? place.cwd : trustDirOf(place.cwd)
+  const cwd = isSecretary ? place.cwd : (here.untrusted[id.toLowerCase()] ?? trustDirOf(place.cwd))
   const argv = isWindowsPath(cwd)
     ? ['powershell.exe', '-NoProfile', '-Command', `Start-Process powershell.exe -WorkingDirectory '${cwd.replace(/'/g, "''")}' -ArgumentList '-NoExit','-Command','claude'`]
     : ['osascript', ...TERMINAL_SCRIPT, cwd]

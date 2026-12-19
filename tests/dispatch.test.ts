@@ -4639,3 +4639,80 @@ test('macOS: open_trust_window opens Terminal, the folder given as an argument a
   expect([argv[0], argv.at(-1)]).toEqual(['osascript', "/Users/me/wt/it's-be"])
   expect(argv.slice(1, -1).join('\n')).not.toContain('/Users/me')
 })
+
+for (const [what, pickFails, root, note] of [
+  ['the folder picked is kept, the question\'s backslash escaped for AppleScript', undefined, '/Users/me/My Tasks', false],
+  ['closed by the person (-128): nothing changes and nothing is said', '0:99: execution error: User canceled. (-128)\n', undefined, false],
+  ['any other osascript error shows the note', '50:51: syntax error: Expected “"” but found unknown token. (-2741)\n', undefined, true],
+] as const) {
+  for (const key of ['folder-tasks-edit', 'new-task']) {
+    test(`macOS: the folder window (${key}): ${what}`, async ($, on) => {
+      const files = macFiles()
+      const fills: string[] = []
+      const { runs } = sessionEngine(on, '/Users/me/Mgr', files, { picked: '/Users/me/My Tasks', pickFails })
+      on('prompt.fill', (_, e) => {
+        fills.push(e.text)
+
+        return { isFilled: true }
+      })
+      await $.session.start({ cwd: '/Users/me/Mgr', surface: 'terminal', isInteractive: true })
+      await settled()
+      let pane = await $.ui.mount(PANE)
+      await pane.press({ key })
+      await settled()
+      await pane.unmount()
+      expect(runs.filter(one => one.argv[0] === 'osascript').map(one => one.argv)).toEqual([
+        ['osascript', '-e', 'POSIX path of (choose folder with prompt "Where should new task folders go? (each task gets <this folder>\\\\<task id>)")'],
+      ])
+      expect(JSON.parse(files.get('/Users/me/.claude/dispatch.json') ?? '{}').taskRoot).toBe(root)
+      expect(fills).toEqual(key === 'new-task' && root !== undefined ? ['New task: '] : [])
+      pane = await $.ui.mount(PANE)
+      expect(await pane.findAll({ type: 'Text', text: /No folder window could be opened here: use \/dispatch taskroot/ })).toHaveLength(note ? 1 : 0)
+      await pane.unmount()
+    })
+  }
+}
+
+for (const one of [
+  { on: 'macOS', home: '/Users/me', manager: '/Users/me/Mgr', root: '/Users/me/tasks', repos: ['/Users/me/my repos/v1. be', "/Users/me/wt/it's-fe"], sep: '/' },
+  { on: 'Windows', home: 'C:\\Home', manager: 'C:\\Mgr', root: 'E:\\Tasks', repos: ['E:\\my repos\\v1. be', "E:\\wt\\it's-fe"], sep: '\\' },
+]) {
+  for (const way of ['start', 'wake'] as const) {
+    test(`${one.on}: a ${way} refused for a repo given with --add-dir names that repo and open_trust_window opens there, one repo after another; with none named, the task root`, async ($, on) => {
+      const dir = [one.root, 'CA-graphmail'].join(one.sep)
+      const files: Files = new Map([
+        [[one.home, '.claude', 'dispatch.json'].join(one.sep), JSON.stringify({ folder: one.manager, taskRoot: one.root })],
+        [[one.manager, 'tasks.md'].join(one.sep), TASKS],
+        [[dir, 'brief.md'].join(one.sep), `# CA-graphmail\n\n- Repo / worktree: ${one.repos.join(', ')}\n- Branch: main\n${way === 'wake' ? `- Session: ${CA_SESSION}; conversations: ${CA_SESSION}\n` : ''}`],
+      ])
+      const options = { isTrusted: true, untrustedRepos: [...one.repos], listed: way === 'wake' ? [{ id: '1a2b3c4d', name: 'dispatch-CA-graphmail', sessionId: CA_SESSION }] : [] }
+      const { runs, sends } = sessionEngine(on, one.manager, files, options)
+      await $.session.start({ cwd: one.manager, surface: 'terminal', isInteractive: true })
+      await settled()
+      const call = async (tool: string, input: Record<string, unknown> = {}): Promise<string> => String((await $.tool.call({ tool: `mcp__dispatch__${tool}`, task: 'CA-graphmail', ...input } as never)).result ?? '')
+      const go = (): Promise<string> => call(way === 'start' ? 'start_executor' : 'send_executor', { message: '[#5] go' })
+      const opensAt = async (folder: string): Promise<void> => {
+        expect(await call('open_trust_window')).toContain(`A window opened in ${folder} running Claude`)
+        const argv = runs.at(-1)?.argv ?? []
+        if (one.on === 'macOS') expect([argv[0], argv.at(-1)]).toEqual(['osascript', folder])
+        else expect(argv.at(-1)).toContain(`-WorkingDirectory '${folder.replace(/'/g, "''")}' `)
+      }
+
+      for (const repo of one.repos) {
+        expect(await go()).toContain(`Claude does not trust ${repo} yet`)
+        await opensAt(repo)
+        // Claude names no added folder: the task root, not the repo named before.
+        options.isTrusted = false
+        expect(await go()).toContain(`Claude does not trust ${one.root} yet`)
+        await opensAt(one.root)
+        options.isTrusted = true
+        expect(await go()).toContain(`Claude does not trust ${repo} yet`)
+        options.untrustedRepos.shift()
+      }
+      expect(sends).toEqual([])
+      // All trusted: it runs, and nothing named before is kept.
+      expect(await go()).toContain(way === 'start' ? 'Started dispatch-CA-graphmail' : 'Delivered to dispatch-CA-graphmail')
+      await opensAt(one.root)
+    })
+  }
+}
