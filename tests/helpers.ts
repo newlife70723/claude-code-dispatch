@@ -84,8 +84,8 @@ export function mergedTextsOf(all: readonly { text?: string | null }[]): string[
   return out
 }
 
-/** The fixture's own path: on macOS and Linux the engine takes `C:\\…` as relative and puts the current folder before it; that is taken off. */
-export const winPath = <T extends string | undefined>(path: T): T => path?.replace(/^\/.*?\/(?=[A-Za-z]:\\)/, '') as T
+/** The fixture's own path: on macOS and Linux the engine takes `C:\\…` as relative and puts the current folder before it; that is taken off, and / made \\ as Windows does. */
+export const winPath = <T extends string | undefined>(path: T): T => path?.replace(/^(?:\/.*?\/)?([A-Za-z]:[\\/].*)$/, (_, own: string) => own.replace(/[\\/]+/g, '\\')) as T
 
 const sepOf = (path: string): string => (path.includes('\\') || /^[A-Za-z]:/.test(path) ? '\\' : '/')
 

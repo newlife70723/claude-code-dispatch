@@ -5,7 +5,7 @@ import { dirOf, isInManager, setTaskStatus, withoutMailOf } from './board'
 import { envFolder, readText } from './config'
 import { EXECUTOR_RULES_FILE, EXECUTOR_SETTINGS_FILE, MADE_BY_DISPATCH, REPO_MD_CHOICE, SESSION_LINE, SHARED_RULES, TOOL_PREFIX, here } from './constants'
 import { trustDirOf } from './delete'
-import { join, keyOf } from './util'
+import { isWindowsPath, join, keyOf } from './util'
 
 const EXECUTOR_MODES: readonly ExecutorMode[] = ['session', 'subagent']
 
@@ -288,7 +288,7 @@ async function pluginDirArgs($: EngineInterface): Promise<string[]> {
   const root: unknown = $.plugin.root
   if (typeof root !== 'string' || root === '') return []
 
-  return ['--plugin-dir', root.replace(/\//g, '\\')]
+  return ['--plugin-dir', isWindowsPath(root) ? root.replace(/\//g, '\\') : root]
 }
 
 /** The modes an executor may be started in; bypassPermissions is never passed on. */

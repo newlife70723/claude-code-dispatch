@@ -2311,9 +2311,10 @@ test('DISPATCH_FOLDER names the manager folder: dispatch.json is neither read no
   const bg = runs.find(run => run.argv.includes('--bg'))?.argv ?? []
   const at = bg.indexOf('--plugin-dir')
   expect(at).toBeGreaterThan(0)
-  // The mod's own folder, wherever this copy is (the worktree or the installed copy), written the Windows way.
-  expect(bg[at + 1]).toMatch(/^[A-Za-z]:\\./)
-  expect(bg[at + 1]).not.toContain('/')
+  // The mod's own folder, wherever this copy is (the worktree or the installed copy), written the way of the system it runs on.
+  const own = bg[at + 1] ?? ''
+  expect(own).toMatch(/^(?:[A-Za-z]:\\|\/)./)
+  expect(own).not.toContain(own.startsWith('/') ? '\\' : '/')
   expect(files.get('C:\\Home\\.claude\\dispatch.json')).toBe(dispatchJson)
 })
 
