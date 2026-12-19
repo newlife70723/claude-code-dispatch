@@ -4,7 +4,7 @@ import { centredOf, shortPathOf, wrapCellsOf } from '../core/draw'
 import { cellsOf, fit } from '../core/util'
 import { CALM, INK, TRACK } from '../core/constants'
 
-/** Every framed key's inside, in cells (README, Design: rows and width): ' + NEW TASK ', the longest label, with a cell each side. */
+/** Every framed key's inside, and a main key's whole width, in cells (README, Design: rows and width): ' + NEW TASK ' with a cell each side. */
 export const KEY_INNER = 12
 
 /** The components the engine gives a render: Box, Text, Button. */
@@ -25,11 +25,20 @@ export function designKitOf(ui: Ui) {
     )
     /**
      * A key, as the dashboard draws its HAND-OFF tab: a dim round frame, the
-     * label bold in its tint, no fill (#1079: no key has a background). The whole label is the press.
+     * label bold in its tint, no fill (a main key is a block: blockKeyOf). The whole label is the press.
      */
     const keyButton = (key: string, name: string, label: string, tint: string, press: () => void) => keyOf([{ key, name, text: label, press }], tint)
+    /**
+     * A main key (README, Design: main keys): a solid block of its tint, no frame, the label dark and bold on it, as a
+     * chip. One Text, so a press anywhere on the block is the key's, and the pointer turns all of it as it does a chip's.
+     */
+    const blockKeyOf = (key: string, name: string, label: string, tint: string, press: () => void) => (
+      <Button key={key} plain label={name} onPress={press}>
+        <Text backgroundColor={tint} color={INK} weight="bold">{label}</Text>
+      </Button>
+    )
     /** The cells inside the keys of one row (README, Design): the row's widest label and one cell each side, so it never touches the frame. */
-    /** A framed key's inside: one width for every framed key in the pane (KEY_INNER: the longest of + NEW TASK and ≡ RESTORE and a cell each side), wider only for a longer label. */
+    /** A framed key's inside: one width for every framed key in the pane (KEY_INNER), as wide as the main keys + NEW TASK and ≡ RESTORE; wider only for a longer label. */
     const keyCellsOf = (texts: string[]): number => Math.max(KEY_INNER, ...texts.map(text => text.trim().length + 2))
     /** A key's label in `cells` (README, Design): with a prefix (≡ opens, + creates, ▸ runs) left, one cell in; a plain label centred. */
     const labelIn = (text: string, cells: number): string => {
@@ -197,7 +206,7 @@ export function designKitOf(ui: Ui) {
       </Box>
     )
 
-    return { chip, keyButton, keyCellsOf, labelIn, keyOf, panelOf, groundPanelOf, actionRowOf, infoTableOf, panelLine }
+    return { chip, keyButton, blockKeyOf, keyCellsOf, labelIn, keyOf, panelOf, groundPanelOf, actionRowOf, infoTableOf, panelLine }
 }
 
 /** What designKitOf gives. */

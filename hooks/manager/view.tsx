@@ -45,7 +45,7 @@ export type ManagerView = { gate: RenderElement } | { body: () => RenderChildren
 
 export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: DesignKit, room: number): ManagerView {
     const { Box, Text, Button } = $.ui.resolve(e)
-    const { chip, keyButton, keyCellsOf, labelIn, keyOf, panelOf, groundPanelOf, actionRowOf, infoTableOf, panelLine } = kit
+    const { chip, keyButton, blockKeyOf, keyCellsOf, labelIn, keyOf, panelOf, groundPanelOf, actionRowOf, infoTableOf, panelLine } = kit
     /** The work: tiles, the strip, then `between` (the NEW TASK and RESTORE keys), the tasks, the one chosen. */
     const workView = (width = room, between?: ReturnType<typeof keyButton>) => {
       const { chosen, detail } = here.board
@@ -674,7 +674,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
       </Box>
     )
 
-    // NEW TASK and RESTORE: one width (the longer label and a cell each side), labels left-aligned one cell in (README, Design), no fill.
+    // NEW TASK and RESTORE: one width (the longer label and a cell each side), labels left-aligned one cell in, solid blocks with no frame (README, Design: main keys).
     const keyCellsAll = keyCellsOf([NEW_TASK, RESTORE_KEY])
     /**
      * NEW TASK and RESTORE, under the status strip and above the cards, whole,
@@ -743,7 +743,8 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
       </Box>
     )
     const workKeys = (
-      <Box flexDirection="column">
+      // One empty row above: the status strip is a block of colour too, and would run into the keys.
+      <Box key="work-keys" flexDirection="column" marginTop={1}>
         {keyRowsOf(
           (() => {
             const keys: { key: string; name: string; text: string; tint: string; press: () => void }[] = [
@@ -772,7 +773,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
             return keys.map(one => {
               const label = labelIn(one.text, keyCellsAll)
 
-              return { label, draw: () => keyButton(one.key, one.name, label, one.tint, one.press) }
+              return { label, draw: () => blockKeyOf(one.key, one.name, label, one.tint, one.press) }
             })
           })(),
           room - FRAME_CELLS,

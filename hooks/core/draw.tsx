@@ -49,14 +49,14 @@ export function shortPathOf(path: string, room: number): string {
 }
 
 /**
- * Framed keys packed into rows that fit `room` cells: each key takes its
- * label and a frame cell each side, one cell between keys; a key never splits.
+ * Main keys (blocks with no frame) packed into rows that fit `room` cells: each
+ * key takes its label's cells, one cell between keys; a key never splits.
  */
 export function keyRowsOf<T extends { label: string }>(keys: readonly T[], room: number): T[][] {
   const rows: T[][] = []
   let used = 0
   for (const key of keys) {
-    const width = key.label.length + 2
+    const width = key.label.length
     const row = rows.at(-1)
     if (row !== undefined && used + 1 + width <= room) {
       row.push(key)

@@ -2573,7 +2573,7 @@ test('snapshot of a task with no repo: "none" recorded, the old Repo line kept a
   expect(await run(`snapshot ${old} --no-repo`)).toContain('no repo of its own')
 })
 
-test('the panel top to bottom: the FOLDER panel (always shown, no ≡ FOLDER key), the counters, the status strip, then + NEW TASK and ≡ RESTORE, then the cards; one key width, labels left-aligned one cell in, no fill; no ≡ TASKS; whole keys wrap when narrower', async ($, on) => {
+test('the panel top to bottom: the FOLDER panel (always shown, no ≡ FOLDER key), the counters, the status strip, then + NEW TASK and ≡ RESTORE, then the cards; one width, labels left-aligned one cell in, solid blocks with no frame, the whole block the key; no ≡ TASKS; whole keys wrap when narrower', async ($, on) => {
   const files = sessionFiles()
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\manager-task' }))
   sessionEngine(on, 'C:\\Mgr', files)
@@ -2598,13 +2598,15 @@ test('the panel top to bottom: the FOLDER panel (always shown, no ≡ FOLDER key
   expect([lastOpen?.columns, lastOpen?.backgroundColor]).toEqual([53, 'transparent'])
   const narrow = await look(44)
   expect(narrow.order).toEqual(['folder', 'root', 'counters', 'strip', 'new', 'restore', 'card'])
-  // NEW TASK and RESTORE, 12 cells each (the longer label, a cell each side) and their frames, with the gap: one row at 44.
+  // NEW TASK and RESTORE, 12 cells each (the longer label, a cell each side) with no frame, and the gap: one row at 44.
   expect(narrow.rows).toBe(1)
   expect(narrow.labels.map(one => one.text)).toEqual([' + NEW TASK ', ' ≡ RESTORE  '])
-  expect(narrow.labels.map(one => one.backgroundColor)).toEqual([undefined, undefined])
-  // Narrower, whole keys go to the next row: inside the pane's gap (4 cells) both fit 33 columns (14 + 1 + 14 = 29), one a row at 32.
-  expect((await look(33)).rows).toBe(1)
-  expect((await look(32)).rows).toBe(2)
+  expect(narrow.labels.map(one => one.backgroundColor)).toEqual(['#4ec98a', '#7aa2f7'])
+  // Narrower, whole keys go to the next row: inside the pane's gap (4 cells) both fit 29 columns (12 + 1 + 12 = 25), one a row at 28.
+  expect((await look(29)).rows).toBe(1)
+  const least = await look(28)
+  expect(least.rows).toBe(2)
+  expect(least.labels.map(one => one.text)).toEqual([' + NEW TASK ', ' ≡ RESTORE  '])
 })
 
 test('the FOLDER panel is always shown: the manager folder and the task root, each with ✎ (tasks ✎ chooses the root); SNAPSHOT sits in the open card', async ($, on) => {
@@ -4578,8 +4580,8 @@ test('one grid, one-cell glyphs (#2056): no emoji and no text-default emoji draw
   expect(rows.map(row => cellsOf(row))).toEqual([49, 49, 49])
   expect(new Set(rows.map(row => cellsOf(row.slice(0, Math.max(row.lastIndexOf('▾'), row.lastIndexOf('▴'))))))).toEqual(new Set([47]))
   expect(rows.every(row => / [▾▴] $/.test(row))).toBe(true)
-  // Every framed key one width: + NEW TASK and ≡ RESTORE, 12 cells inside (≡ RESTORE only with snapshots).
-  const labels = all.filter(one => one.props.backgroundColor === undefined).map(one => (one.text ?? '').replace(/^│|│$/g, '')).filter(text => /^ *(\+ NEW TASK|≡ RESTORE) *$/.test(text))
+  // The main keys one width: + NEW TASK and ≡ RESTORE, blocks of 12 cells (≡ RESTORE only in session mode).
+  const labels = all.filter(one => one.props.backgroundColor !== undefined).map(one => one.text ?? '').filter(text => /^ *(\+ NEW TASK|≡ RESTORE) *$/.test(text))
   expect(labels.length).toBeGreaterThanOrEqual(1)
   expect(new Set(labels.map(text => text.length))).toEqual(new Set([12]))
   // The open card's actions are rows, not framed keys: their chips one width (SNAPSHOT and a cell each side), no frame.
@@ -4759,6 +4761,14 @@ for (const [system, root, env] of [
     const runs = parts.slice(0, -1).flatMap(one => (typeof one === 'string' ? [] : [[one.children?.[0], one.props?.color, one.props?.backgroundColor, one.props?.inverse]]))
     expect(runs).toEqual(pixelLinesOf(MANAGER_ICON).flat().map(run => [run.text, run.colour, run.background, run.isInverse]))
     expect(texts.some(one => one.text?.includes('\u2588') === true)).toBe(false)
+    // The main keys: each a block that is wholly the key (one Text, its ground on every cell), one empty row under the strip.
+    const blocks = await Promise.all(['new-task', 'restore'].map(async id => (await pane.find({ type: 'Button', key: id }))?.children as { type?: string; props?: Record<string, unknown>; children?: unknown[] }[]))
+    expect(blocks.map(inner => inner.map(one => [one.type, one.children?.[0], one.props?.backgroundColor, one.props?.color, one.props?.weight]))).toEqual([
+      [['Text', ' + NEW TASK ', '#4ec98a', '#1b1f27', 'bold']],
+      [['Text', ' ≡ RESTORE  ', '#7aa2f7', '#1b1f27', 'bold']],
+    ])
+    expect((await pane.find({ type: 'Box', key: 'work-keys' }))?.props.marginTop).toBe(1)
+    expect(texts.some(one => /[│╭╰].*(NEW TASK|RESTORE)|(NEW TASK|RESTORE).*│/.test(one.text ?? ''))).toBe(false)
     await pane.unmount()
   })
 }
