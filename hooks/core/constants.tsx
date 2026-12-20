@@ -331,11 +331,11 @@ export const TAB_GAP = 3
 /**
  * One step of a tab icon's busy snake: the pane is drawn again this often,
  * only while a tab's work runs (4 redraws a second; the engine takes up to
- * 30 for a shown pane). A lap of the clipboard's 24-pixel outline: 6 s.
+ * 30 for a shown pane). A lap of the secretary's 24-pixel outline: 6 s.
  */
 export const SNAKE_STEP_MS = 250
 
-/** The snake's lit pixels: a pale mint, bright on the green clipboard, never dimmed. */
+/** The snake's lit pixels: a pale mint, bright on the secretary, never dimmed. */
 export const SNAKE_COLOUR = '#c8f7dc'
 
 /** How long the outcome of a ✓ / ↑ press stays on the card. */

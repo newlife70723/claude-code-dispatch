@@ -20,22 +20,22 @@ const RED = '#e5534b'
 // the last log lines, and the batches in the trash.
 
 /**
- * The secretary tab's icon: a clipboard, its clip on top and two lines, in
- * green (9 × 8 pixels in half blocks: as wide as its label, so it sits in the
- * middle of its column, the same margin left and right).
+ * The Secretary's tab icon: a woman with short hair, head and shoulders, 9 × 8 pixels in half blocks (as wide as its
+ * label, so it sits in the middle of its column): hair (h), face (s), a green blouse (g) and a pale scarf (c). It
+ * belongs with the Manager's. The clipboard before is in git history up to e862ff4.
  */
-/** The Secretary's tab icon: a clipboard, two tones as the Manager's compass: the board (#), its clip and written lines light (c). Rows as before (its snake outline follows them); the one-colour drawing is in git history up to 6c474aa. */
 export const SECRETARY_ICON: PixelIcon = {
-  rows: ['...ccc...', '.##ccc##.', '.#.....#.', '.#.ccc.#.', '.#.....#.', '.#.ccc.#.', '.#.....#.', '.#######.'],
-  palette: { '#': '#2f9e6f', c: '#8fe3bd' },
+  rows: ['...hhh...', '..hhhhh..', '..hsssh..', '..sssss..', '...sss...', '.ggcscgg.', 'gggcccggg', 'ggggcgggg'],
+  palette: { h: '#8a5238', s: '#f3d3a6', g: '#2f9e6f', c: '#a9efd0' },
 }
 
-/** The clipboard's outline, clockwise from its top-left corner over the clip: where the busy snake runs. */
+/** Its outline, clockwise from the top of the hair, in at the neck, over the shoulder and back: where the busy snake runs (24 pixels, as the clipboard's). */
 export const SECRETARY_OUTLINE: readonly (readonly [number, number])[] = [
-  [1, 1], [2, 1], [3, 0], [4, 0], [5, 0], [6, 1], [7, 1],
-  [7, 2], [7, 3], [7, 4], [7, 5], [7, 6], [7, 7],
-  [6, 7], [5, 7], [4, 7], [3, 7], [2, 7], [1, 7],
-  [1, 6], [1, 5], [1, 4], [1, 3], [1, 2],
+  [3, 0], [4, 0], [5, 0], [6, 1], [6, 2], [6, 3],
+  [5, 4], [6, 5], [7, 5], [8, 6],
+  [7, 7], [6, 7], [5, 7], [4, 7], [3, 7], [2, 7], [1, 7],
+  [0, 6], [1, 5], [2, 5], [3, 4],
+  [2, 3], [2, 2], [2, 1],
 ]
 
 /**

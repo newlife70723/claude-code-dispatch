@@ -216,13 +216,13 @@ test('the secretary icon: a badge with the count of what waits for the person (r
   // None waiting: no badge; the icon's top row as drawn.
   let icon = await iconParts()
   expect(icon.badge).toEqual([])
-  expect(icon.rows[0]).toBe(' \u2584\u2584\u2588\u2588\u2588\u2584\u2584 ')
+  expect(icon.rows[0]).toBe('  ▄███▄  ')
   const idleRows = icon.rows
   // One waiting: "1" in amber, bold, in the top-right cell (the icon keeps its width); the key's label says it.
   files.set(`${dir}\\requests.jsonl`, `${waiting(1)}\n`)
   await look()
   icon = await iconParts()
-  expect(icon.rows[0]).toBe(' \u2584\u2584\u2588\u2588\u2588\u2584\u2584' + '1')
+  expect(icon.rows[0]).toBe('  ▄███▄ ' + '1')
   expect(icon.rows.map(row => row.length)).toEqual([9, 9, 9, 9])
   expect(icon.badge.map(one => [one.children?.[0], one.props?.color])).toEqual([['1', '#e0af4f']])
   expect(icon.label).toBe('Show the secretary tab (1 waiting)')
@@ -230,7 +230,7 @@ test('the secretary icon: a badge with the count of what waits for the person (r
   files.set(`${dir}\\requests.jsonl`, `${waiting(12)}\n`)
   await look()
   icon = await iconParts()
-  expect(icon.rows[0]).toBe(' \u2584\u2584\u2588\u2588\u2588\u2584' + '9+')
+  expect(icon.rows[0]).toBe('  ▄███▄' + '9+')
   // Not shown in the snake's colour while it is not working.
   expect(icon.colours).not.toContain('#c8f7dc')
   // A capability proposal waiting for Approve / Refuse counts too: alone "1", with a request "2"; a decided one does not.
@@ -249,14 +249,14 @@ test('the secretary icon: a badge with the count of what waits for the person (r
   await look()
   expect((await iconParts()).badge).toEqual([])
 
-  // At work (its listing busy): the snake's pale mint shows on the dimmed clipboard (the manager tab is chosen).
+  // At work (its listing busy): the snake's pale mint shows on the dimmed icon (the manager tab is chosen).
   files.set(`${dir}\\requests.jsonl`, '')
   files.set(`${dir}\\session.json`, JSON.stringify({ sessionId: 's1' }))
   listed.push({ id: 'sec1', name: 'dispatch-secretary', sessionId: 's1', pid: 5, status: 'busy', state: 'working', cwd: dir })
   await look()
   icon = await iconParts()
   expect(icon.colours).toContain('#c8f7dc')
-  // Its shape stays the clipboard's: the lit pixels are outline pixels.
+  // Its shape stays the icon's: the lit pixels are outline pixels.
   const cellsOf = (rows: string[]): string[] => rows.map(row => row.replace(/[^ ]/g, '#'))
   expect(cellsOf(icon.rows)).toEqual(cellsOf(idleRows))
   // Idle again: no snake.

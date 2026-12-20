@@ -826,15 +826,14 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
     }
 }
 
-/** The manager tab's icon: a compass, its ring and needle, in amber (8 × 8 pixels in half blocks). */
 /**
- * The Manager's tab icon: a compass, 12 × 8 pixels (4 rows of half blocks), two tones: the ring (a), the needle's north
- * half light (n) and its south half dark (d). Chosen from the three drawn in the look probe (#2056); the one before (a
- * one-colour 8 × 8 ring) is in git history up to 6c474aa.
+ * The Manager's tab icon: a person in a suit with a tie, head and shoulders, 12 × 8 pixels (4 rows of half blocks): hair
+ * (h), face (s), a blue suit (a), a white shirt (w) and an amber tie, wider near its end (t). It belongs with the
+ * Secretary's: the same face and height. Told apart by shape too: broader shoulders. The compass before is in git history up to e862ff4.
  */
 export const MANAGER_ICON: PixelIcon = {
-  rows: ['...aaaaaa...', '..a......a..', '.a...nn...a.', 'a...nnnn...a', 'a...dddd...a', '.a...dd...a.', '..a......a..', '...aaaaaa...'],
-  palette: { a: '#e0af68', n: '#f7ddb0', d: '#9c7440' },
+  rows: ['...hhhhhh...', '...hssssh...', '....ssss....', '.aawwttwwaa.', 'aaaawttwaaaa', 'aaaawttwaaaa', 'aaaattttaaaa', 'aaaaattaaaaa'],
+  palette: { h: '#8a6238', s: '#f3d3a6', a: '#5b7fd0', w: '#f4f6fb', t: '#e0af4f' },
 }
 
 /** The Manager's tab in the tab strip (its view: managerViewOf, drawn by the shell). */

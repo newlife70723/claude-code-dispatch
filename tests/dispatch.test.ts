@@ -1450,12 +1450,12 @@ test('hand-off found: the pane asks once; YES puts 🤝 before ✓ and ↑, pres
   const pane = await $.ui.mount(PANE)
   expect(await pane.find({ type: 'Text', text: ' Hand-off found ' })).toBeUndefined()
   // The order at the end of CA-graphmail's row: 🤝, ✓, ↑, then the chevron at the far right.
-  const texts = (await pane.findAll({ type: 'Text' })).map(one => one.text ?? '')
   expect(await rowTextOf(pane, 'CA-graphmail')).toMatch(/ » +✓ +↑ +▾ $/)
   // Pressable on every task with an executor: CA-graphmail (recorded in its brief), IUW-2011-secrets (a live one), hand-off-repos (done, recorded).
   const keys = (await pane.findAll({ type: 'Button' })).map(one => one.key ?? '').filter(key => key.startsWith('handoff-'))
   expect(keys).toEqual(['handoff-CA-graphmail', 'handoff-IUW-2011-secrets', 'handoff-hand-off-repos'])
-  expect(texts.filter(text => text === '    ').length).toBe(0)
+  // No empty key slot; four cells with a ground are a part of a tab's icon.
+  expect((await pane.findAll({ type: 'Text' })).filter(one => one.text === '    ' && one.props.backgroundColor === undefined)).toHaveLength(0)
   // Every card's chip is one width (the longest name, 12 cells at most, and a cell each side), its ground the task's colour; no square.
   const names = (await pane.findAll({ type: 'Text' })).filter(one => one.props.backgroundColor !== undefined && /^ (CA-graphmail|IUW-2011-|hand-off-)/.test(one.text ?? ''))
   expect(names.map(one => (one.text ?? '').length)).toEqual([14, 14, 14])
@@ -2609,13 +2609,13 @@ test('the panel top to bottom: the FOLDER panel (always shown, no ≡ FOLDER key
   expect(least.labels.map(one => one.text)).toEqual([' + NEW TASK ', ' ≡ RESTORE  '])
 })
 
-test('the status strip: one empty row above it and one below; the three counters together as wide as it, at every width', async ($, on) => {
+for (const [from, to] of [[28, 45], [46, 62], [63, 80]] as const) test(`the status strip, panes of ${from} to ${to} columns: one empty row above it and one below; the three counters together as wide as it`, async ($, on) => {
   const files = sessionFiles()
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\manager-task' }))
   sessionEngine(on, 'C:\\Mgr', files)
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
-  for (let columns = 28; columns <= 80; columns++) {
+  for (let columns = from; columns <= to; columns++) {
     const pane = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: columns } })
     const strip = await pane.find({ type: 'Box', key: 'strip' })
     const cells = [...(strip?.text ?? '')].length
@@ -4777,7 +4777,7 @@ for (const [system, root, env] of [
     const strip = texts.filter(one => /^ {9,}$/.test(one.text ?? '') && one.props.backgroundColor !== undefined && one.props.color === undefined)
     expect(strip.map(one => (one.text ?? '').length)).toEqual([16, 16, 17])
     expect(new Set(strip.map(one => one.props.backgroundColor)).size).toBe(3)
-    // The compass, run by run, as the icon's own drawing gives it.
+    // The manager's icon, run by run, as its own drawing gives it.
     const key = await pane.find({ type: 'Button', key: 'tab-manager' })
     type Part = { props?: Record<string, unknown>; children?: unknown[] }
     const parts = ((key?.children?.[0] as Part | undefined)?.children ?? []) as (Part | string)[]
