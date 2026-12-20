@@ -2609,6 +2609,29 @@ test('the panel top to bottom: the FOLDER panel (always shown, no ≡ FOLDER key
   expect(least.labels.map(one => one.text)).toEqual([' + NEW TASK ', ' ≡ RESTORE  '])
 })
 
+test('the status strip: one empty row above it and one below; the three counters together as wide as it, at every width', async ($, on) => {
+  const files = sessionFiles()
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\manager-task' }))
+  sessionEngine(on, 'C:\\Mgr', files)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  for (let columns = 28; columns <= 80; columns++) {
+    const pane = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: columns } })
+    const strip = await pane.find({ type: 'Box', key: 'strip' })
+    const cells = [...(strip?.text ?? '')].length
+    // Inside the pane's gap (4 cells).
+    expect([columns, cells]).toEqual([columns, columns - 4])
+    expect([strip?.props.marginTop, (await pane.find({ type: 'Box', key: 'work-keys' }))?.props.marginTop]).toEqual([1, 1])
+    const tiles = await Promise.all(['need you', 'working', 'done'].map(async word => Number((await pane.find({ type: 'Box', key: `tile-${word}` }))?.props.width)))
+    const gap = Number((await pane.find({ type: 'Box', key: 'tiles' }))?.props.columnGap)
+    expect([columns, tiles.reduce((sum, one) => sum + one, 0) + 2 * gap]).toEqual([columns, cells])
+    // Even from both sides: the outer two alike, the middle one a cell wider at most.
+    const [first = 0, middle = 0, last = 0] = tiles
+    expect([first === last, middle - first === 0 || middle - first === 1, gap === 1 || gap === 2]).toEqual([true, true, true])
+    await pane.unmount()
+  }
+})
+
 test('the FOLDER panel is always shown: the manager folder and the task root, each with ✎ (tasks ✎ chooses the root); SNAPSHOT sits in the open card', async ($, on) => {
   const files = sessionFiles()
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\some\\very\\long\\path\\to\\the\\manager-task' }))

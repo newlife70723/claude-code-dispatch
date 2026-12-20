@@ -56,7 +56,10 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
         { n: count('running') + count('blocked') + count('waiting'), word: 'working', color: GREEN },
         { n: count('done'), word: 'done', color: MUTED },
       ]
+      // The counters end where the strip under them ends: cells that do not divide by three go to the two gaps (two over) or to the middle box (one over).
       const tileCells = Math.floor((width - 2) / 3)
+      const cellsOver = Math.max(0, width - 2) % 3
+      const tileGap = cellsOver === 2 ? 2 : 1
       // One cell of the strip per share of the tasks, in their order.
       const stripCells = width
       const strip = tasks.length === 0 ? [] : tasks.map(one => ({ color: lookOf(one).color, cells: 0 }))
@@ -128,9 +131,9 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
 
       return (
         <Box flexDirection="column">
-          <Box flexDirection="row" columnGap={1}>
-            {tiles.map(tile => (
-              <Box key={`tile-${tile.word}`} borderStyle="round" borderColor={tile.n > 0 ? tile.color : TRACK} width={tileCells} flexDirection="column" alignItems="center">
+          <Box key="tiles" flexDirection="row" columnGap={tileGap}>
+            {tiles.map((tile, at) => (
+              <Box key={`tile-${tile.word}`} borderStyle="round" borderColor={tile.n > 0 ? tile.color : TRACK} width={tileCells + (at === 1 && cellsOver === 1 ? 1 : 0)} flexDirection="column" alignItems="center">
                 <Text color={tile.n > 0 ? tile.color : MUTED} weight="bold">
                   {String(tile.n)}
                 </Text>
@@ -139,11 +142,14 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
             ))}
           </Box>
           {strip.length > 0 && (
-            <Text>
-              {strip.map(piece => (
-                <Text backgroundColor={piece.color}>{' '.repeat(piece.cells)}</Text>
-              ))}
-            </Text>
+            // One empty row above it, as under it (workKeys).
+            <Box key="strip" marginTop={1}>
+              <Text>
+                {strip.map(piece => (
+                  <Text backgroundColor={piece.color}>{' '.repeat(piece.cells)}</Text>
+                ))}
+              </Text>
+            </Box>
           )}
           {between}
           {tasks.length === 0 && (
