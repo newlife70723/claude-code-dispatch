@@ -527,3 +527,85 @@ test('secretary session: secretary_delete moves only paths under E:\\ listed in 
   ])
   expect(log.some(one => one.event === 'moved to trash')).toBe(true)
 })
+
+test('secretary off: nothing of it in the rules; its session\'s reports wait (none given, none counted) and come whole once it is on again, routed by owner to it (its log says "reported"); a task\'s reports go on as before', async ($, on) => {
+  const files = sessionFiles()
+  const config = (isOn: boolean): void => {
+    files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', modules: { secretary: isOn } }))
+  }
+  config(false)
+  const { prompts } = sessionEngine(on, 'C:\\Mgr', files, { store: new Map() })
+  const look = async (): Promise<void> => {
+    await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+    await settled()
+  }
+  const row = (answer: string): string => `${JSON.stringify({ at: 'x', session: 's', answer })}\n`
+  files.set('C:\\Mgr\\secretary\\reports.jsonl', row('STATUS: DONE request r1\nRead.'))
+  files.set('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl', row('STATUS: DONE #4\nNEXT: none\nDone.'))
+  await look()
+  const fromSecretary = (): string[] => prompts.filter(one => one.text.startsWith('[dispatch] Report from secretary')).map(one => one.text)
+  expect(fromSecretary()).toEqual([])
+  expect(files.has('C:\\Mgr\\secretary\\reports-given.json')).toBe(false)
+  expect(files.get('C:\\Mgr\\secretary\\log.jsonl') ?? '').not.toContain('"reported"')
+  // A task's report: held behind its ✉, as always.
+  expect(prompts.filter(one => one.text.startsWith('[dispatch] CA-graphmail #4 DONE')).length).toBe(1)
+  const rules = (files.get('C:\\Mgr\\.dispatch\\manager.md') ?? '').toLowerCase()
+  expect(rules).not.toContain('secretary')
+  expect(rules).not.toContain('propose_capability')
+  // On again: the waiting report comes whole, its module told (the request is closed in its log), counted once.
+  config(true)
+  await look()
+  expect(fromSecretary()).toEqual(['[dispatch] Report from secretary (its executor session):\n\nSTATUS: DONE request r1\nRead.'])
+  expect(files.get('C:\\Mgr\\secretary\\log.jsonl') ?? '').toContain('"event":"reported","request":"r1","status":"DONE"')
+  expect(JSON.parse(files.get('C:\\Mgr\\secretary\\reports-given.json') ?? '{}')).toEqual({ count: 1 })
+  expect(files.get('C:\\Mgr\\.dispatch\\manager.md') ?? '').toContain('and every report of the secretary, comes to you whole at once.')
+  await look()
+  expect(fromSecretary().length).toBe(1)
+})
+
+test('the secretary session\'s own report is written in its folder (found by its folder when renamed), never in a task folder, with no brief made', async ($, on) => {
+  const files = sessionFiles()
+  const session = 'abcd0000-0000-0000-0000-000000000001'
+  const listed: Record<string, unknown>[] = [{ id: 'abcd0000', name: 'secretary-jira-comment-approval', sessionId: session, pid: 3, status: 'busy', cwd: 'C:\\Mgr\\secretary' }]
+  sessionEngine(on, 'C:\\Mgr\\secretary', files, { listed, sessionId: session })
+  await $.session.start({ cwd: 'C:\\Mgr\\secretary', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.turn.complete({ answer: 'STATUS: DONE request r1\nRead.', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer' } as never)
+  await settled()
+  expect(files.get('C:\\Mgr\\secretary\\reports.jsonl') ?? '').toContain('STATUS: DONE request r1')
+  expect([...files.keys()].filter(path => /\\tasks\\secretary\\/i.test(path))).toEqual([])
+})
+
+test('secretary: an approved request whose start throws (the mod cannot write the secretary\'s settings, as on 2026-12-16 and 12-18) is never dropped unseen: "not sent" with the reason in its log, the request failed, the answer and the tab\'s toast say why', async ($, on) => {
+  // The mod's write of the secretary's settings is refused (the fake disk throws for that one file).
+  class Refusing extends Map<string, string> {
+    override set(path: string, text: string): this {
+      if (path.toLowerCase() === 'c:\\mgr\\secretary\\.claude\\settings.local.json') throw new Error('EACCES: a settings file')
+
+      return super.set(path, text)
+    }
+  }
+  const files = new Refusing(sessionFiles())
+  const dir = 'C:\\Mgr\\secretary'
+  const toasts: string[] = []
+  const { runs } = sessionEngine(on, 'C:\\Mgr', files, { listed: [], isTrusted: true, toasts })
+  const request = { id: 'rread1', at: new Date().toISOString(), task: 'claude-tools', ref: '#2456', what: 'Read IUW-1941', commands: ['mcp__claude_ai_Atlassian_Rovo__getJiraIssue {"issueIdOrKey":"IUW-1941"}'], capability: 'jira-read', status: 'waiting' }
+  files.set(`${dir}\\requests.jsonl`, `${JSON.stringify(request)}\n`)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.command.run({ command: 'dispatch', args: 'tab secretary', ...RUN })
+  await settled()
+  // Allow once in the tab, as Eric pressed it.
+  const pane = await $.ui.mount(PANE)
+  await pane.press({ key: 'once-rread1' })
+  await settled()
+  await pane.unmount()
+  const log = (files.get(`${dir}\\log.jsonl`) ?? '').trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>)
+  expect(log.map(one => one.event)).toEqual(['granted once', 'approved', 'not sent'])
+  expect(String(log[2]?.why)).toMatch(/^not started: the mod could not ready it \(.+\)$/)
+  const last = (files.get(`${dir}\\requests.jsonl`) ?? '').trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>).at(-1)
+  expect(last?.status).toBe('failed')
+  expect(toasts.some(one => one.includes('did not come up (not started: the mod could not ready it'))).toBe(true)
+  // No claude was started with settings it could not write.
+  expect(runs.filter(one => one.argv.includes('--bg'))).toEqual([])
+})

@@ -61,3 +61,12 @@ export async function checkGit($: EngineInterface, force: boolean): Promise<void
     here.isCheckingGit = false
   }
 }
+
+/** One line of git's answer in `repo`, or undefined where git failed there. */
+export async function gitLine($: EngineInterface, repo: string, args: string[]): Promise<string | undefined> {
+  const ran = await $.process.run(['git', ...args], { cwd: repo, timeoutMs: 30_000 }).catch(() => undefined)
+  if (ran === undefined || ran.exitCode !== 0) return undefined
+  const line = ran.stdout.trim().split(/\r?\n/)[0]?.trim() ?? ''
+
+  return line === '' ? undefined : line
+}

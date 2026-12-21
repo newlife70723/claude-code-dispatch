@@ -1,11 +1,11 @@
 import type { EngineInterface } from 'claude-code'
-import type { Listed } from './types'
-import { TOOL_PREFIX, here } from './constants'
-import { readText } from './config'
-import { rulePathOf } from './permissions'
-import { claude, listSessions, liveOf, recentSessions, sessionNameOf } from './sessions'
-import { stampOf } from './refs'
-import { join, keyOf } from './util'
+import type { Listed } from '../../core/types'
+import { TOOL_PREFIX, here } from '../../core/constants'
+import { readText } from '../../core/config'
+import { rulePathOf } from '../../core/permissions'
+import { claude, conversationPathOf, homeOf, listSessions, liveOf, recentSessions, sessionNameOf } from '../../core/sessions'
+import { errorTextOf, stampOf } from '../../core/refs'
+import { join, keyOf } from '../../core/util'
 
 // ---- the secretary ---------------------------------------------------------
 //
@@ -277,14 +277,6 @@ export async function secretaryLive($: EngineInterface, folder: string): Promise
 /** The short id `claude --bg` names in its answer ("backgrounded · 1a2b3c4d · …"), or undefined. */
 export const backgroundedIdOf = (out: string): string | undefined => /backgrounded\s*·\s*([0-9a-f]{6,})/i.exec(out)?.[1]?.toLowerCase()
 
-/** The home folder (USERPROFILE, else HOME), where Claude keeps conversations and background jobs. */
-export async function homeOf($: EngineInterface): Promise<string | undefined> {
-  return (await $.env.get('USERPROFILE').catch(() => undefined)) ?? (await $.env.get('HOME').catch(() => undefined))
-}
-
-/** Where Claude keeps a session's conversation: <home>\.claude\projects\<its folder, each sign but letters and digits as ->\<id>.jsonl. */
-export const conversationPathOf = (home: string, dir: string, sessionId: string): string => join(home, '.claude', 'projects', dir.replace(/[^A-Za-z0-9]/g, '-'), `${sessionId.toLowerCase()}.jsonl`)
-
 /** Whether a session has a conversation file: one that never got a prompt has none (as e3177ebe on 2026-12-10). */
 async function hasConversation($: EngineInterface, dir: string, sessionId: string | undefined): Promise<boolean> {
   const home = await homeOf($)
@@ -410,7 +402,8 @@ async function sendPending($: EngineInterface, folder: string): Promise<Record<s
   const busy = inFlightOf(requests, now)
   if (busy !== undefined) return { [next.id]: `Approved; it is sent to the secretary after request ${busy.id}, which it works on now (one at a time).` }
   secretaryHere.triedAt = now
-  const ready = await readySecretary($, folder)
+  // A start that throws (a file the mod cannot write, say) is a start that failed: said and logged, never dropped unseen.
+  const ready = await readySecretary($, folder).catch((error: unknown) => `not started: the mod could not ready it (${errorTextOf(error)})`)
   if (ready.startsWith('not started')) {
     await logSecretary($, folder, { event: 'not sent', request: next.id, why: ready })
     // Not trusted yet: kept, and tried again once the person has trusted the folder.

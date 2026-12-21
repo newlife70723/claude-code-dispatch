@@ -2,8 +2,8 @@
 //
 // What the shell keeps for itself, apart from the Manager's `here`
 // (hooks/core/constants.tsx): which tab is chosen, which modules the settings
-// switch on or off, and each module's own settings. The Secretary keeps its
-// own in hooks/core/secretary.tsx (secretaryHere); Jira keeps none.
+// switch on or off, each module's own settings, and the modules' errors. A
+// module keeps its own state itself.
 
 /** The $.store key of the chosen tab. */
 export const TAB_CHOICE = 'pane-tab'
@@ -20,4 +20,6 @@ export const shell = {
   switches: {} as Record<string, boolean>,
   /** Each module's own settings (dispatch.json "settings": { "<module>": { ... } }), as last read; read through moduleSettingOf. */
   settings: {} as Record<string, Record<string, unknown>>,
+  /** The modules' hooks that threw or rejected (the newest 20): the registry left their part out and went on. */
+  moduleErrors: [] as { module: string; hook: string; error: string; at: string }[],
 }

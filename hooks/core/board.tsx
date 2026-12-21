@@ -5,7 +5,7 @@ import { AMBER, COMMIT_PLAN_FILE, CTX_FILE, EXECUTOR_MODELS, GREEN, MUTED, PUSH_
 import { lastCtxAtOf, lastCtxOf } from './context'
 import { readCommitPlans, readPushPlans } from './plans'
 import { keepExecutorFiles, managerRules, moduleRules } from './rules'
-import { MANAGER_ID, isModuleOn, moduleSettingOf } from '../shell/registry'
+import { MANAGER_ID, isModuleOn, moduleSessionOf, moduleSettingOf } from '../shell/registry'
 import { claude, reposOf, sessionOf } from './sessions'
 import { join, keyOf } from './util'
 
@@ -18,8 +18,6 @@ export const pushText = (id: string): string => `Push ${id}`
 
 /** What a task's name puts in front of the prompt, in the manager: the message after it is for that task. */
 export const taskPrefix = (id: string): string => `[${id}] `
-
-export const handoffText = (id: string): string => `Hand off ${id}`
 
 export const isExecutorModel = (word: unknown): word is ExecutorModel => typeof word === 'string' && (EXECUTOR_MODELS as readonly string[]).includes(word)
 
@@ -54,7 +52,7 @@ const BRIEF_MD = [
   '<what must be true when the task is done>',
   '',
   '## References',
-  '- <files, docs, hand-off notes to read first>',
+  '- <files, docs, notes to read first>',
   '',
   '## Constraints',
   "- <the person's decisions and rules for this task>",
@@ -341,8 +339,9 @@ export async function findTaskDir($: EngineInterface, folder: string, id: string
 
 /** A task's folder as the board last found it. */
 export function dirOf(id: string): string {
-  // The secretary is no task: its folder is in the manager folder.
-  if (id.toLowerCase() === 'secretary' && here.folder !== undefined) return join(here.folder, 'secretary')
+  // A module's own session is no task: its folder is its module's.
+  const session = moduleSessionOf(here.folder, id)
+  if (session !== undefined) return session.folder
   const found = here.board.dirs[id] ?? Object.entries(here.board.dirs).find(([key]) => key.toLowerCase() === id.toLowerCase())?.[1]
 
   return found ?? newTaskDirOf(here.folder ?? '', id)

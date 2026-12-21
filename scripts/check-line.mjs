@@ -12,27 +12,32 @@
 // Secretary's section or tools, and the core's tool code (hooks/core/reports.tsx)
 // holds no module's tool spec. State per module (step B2): the shell's files
 // take nothing from the Manager's `here`, `here` holds none of the shell's or
-// the Secretary's fields, and every $.store key the hooks use is declared once,
+// the Secretary's or Hand-off's fields, and every $.store key the hooks use is declared once,
 // in a manifest's `state` (the Manager's MANAGER_STORE_KEYS) or the shell's
 // SHELL_STORE_KEYS. Tests per module (step B5): the Secretary's and the
-// shell's tests stay in their own files (tests/secretary.test.ts,
-// tests/shell.test.ts), not in the Manager's (tests/dispatch.test.ts), and a
+// shell's and Hand-off's tests stay in their own files (tests/secretary.test.ts,
+// tests/shell.test.ts, tests/handoff.test.ts), not in the Manager's (tests/dispatch.test.ts), and a
 // test file takes shared parts only from tests/helpers.ts. (The plugin tests cannot read sources: a test
 // may import only the mod's own files and "claude-code".)
+// The module contract (hooks/shell/contract.tsx): only hooks/shell/bindings.tsx
+// imports a module's files, and a module imports no other module's; each case
+// in the bindings is a hook its module lists in `hooks`, and each hook a
+// module lists has its case; every module
+// (every file modules/<name>.tsx, each listed in boundModules) is not named in
+// the shell, the core, the Manager or register.tsx: not its id as a string,
+// not its `words`, not its tools' names.
 // Exit 0: the line holds; 1: it is crossed (each crossing listed).
 
 import { readFileSync, readdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const hooks = join(dirname(fileURLToPath(import.meta.url)), '..', 'hooks')
-const MANAGER_LOGIC = ['board', 'delete', 'git', 'handoff', 'manager', 'marks', 'plans', 'refresh', 'reports', 'sessions', 'snapshots', 'rules', 'secretary', 'context', 'permissions'].map(one => `../core/${one}`)
-const FROM_MANAGER = { 'shell/pane.tsx': ['managerViewOf'], 'shell/registry.tsx': ['managerModule'], 'shell/kit.tsx': [] }
-const VIEW_FROM_SHELL = ['DesignKit', 'PaneModule', 'CardKey', 'CardTab', 'MANAGER_ID', 'cardKeysOf', 'cardTabsOf', 'drawCardKey', 'drawCardTab']
-/** Text that belongs to a module's own rules, never to the Manager's (step B4). */
-const MODULE_RULES = { 'core/rules.tsx': ['## The secretary', 'request_secretary', 'propose_capability'] }
-/** Tool specs belong to the module that declares them in its manifest (step B1): the core's tool code names none. */
-const MODULE_TOOLS = { 'core/reports.tsx': ['start_executor', 'send_executor', 'stop_executor', 'open_trust_window', 'snapshot_task', 'request_secretary', 'propose_capability'].map(name => `name: '${name}'`) }
+const MANAGER_LOGIC = ['board', 'delete', 'git', 'manager', 'marks', 'plans', 'refresh', 'reports', 'sessions', 'rules', 'context', 'permissions'].map(one => `../core/${one}`)
+const FROM_MANAGER = { 'shell/pane.tsx': ['managerViewOf'], 'shell/registry.tsx': [], 'shell/bindings.tsx': ['managerModule'], 'shell/contract.tsx': [], 'shell/kit.tsx': [] }
+const VIEW_FROM_SHELL = ['DesignKit', 'ModuleContract', 'CardKey', 'CardTab', 'MANAGER_ID', 'cardKeysOf', 'cardTabsOf', 'drawCardKey', 'drawCardTab', 'drawModuleNotices', 'drawCardActions', 'moduleTopKeys', 'drawModuleTopLists', 'moduleCardActionLabels']
+/** The Manager's tool specs are its own (manager/tools.tsx): the core's tool code names none. (Every other module's tools are kept in it by the contract check below.) */
+const MODULE_TOOLS = { 'core/reports.tsx': ['start_executor', 'send_executor', 'stop_executor', 'open_trust_window'].map(name => `name: '${name}'`) }
 
 /** The names each import line takes, by the path it takes them from. */
 function importsOf(file) {
@@ -58,11 +63,6 @@ for (const [from, names] of Object.entries(importsOf('manager/view.tsx'))) {
   for (const name of names.filter(one => !VIEW_FROM_SHELL.includes(one))) crossings.push(`manager/view.tsx imports ${name} from ${from}; the Manager may take only ${VIEW_FROM_SHELL.join(', ')} from the shell`)
 }
 
-for (const [file, words] of Object.entries(MODULE_RULES)) {
-  const text = readFileSync(join(hooks, file), 'utf-8')
-  for (const word of words.filter(one => text.includes(one))) crossings.push(`${file} holds "${word}": that rule belongs to its module's ruleSections`)
-}
-
 for (const [file, words] of Object.entries(MODULE_TOOLS)) {
   const text = readFileSync(join(hooks, file), 'utf-8')
   for (const word of words.filter(one => text.includes(one))) crossings.push(`${file} holds the tool spec ${word}: it belongs to its module's manifest (tools)`)
@@ -74,7 +74,7 @@ for (const file of ['shell/pane.tsx', 'shell/registry.tsx', 'shell/kit.tsx', 'sh
 }
 const constants = readFileSync(join(hooks, 'core/constants.tsx'), 'utf-8')
 const hereBody = /export const here = \{([\s\S]*?)\n\}/.exec(constants)?.[1] ?? ''
-for (const field of ['tab', 'isTabRead', 'moduleSettings', 'secretaryRequest', 'secretaryTriedAt']) if (new RegExp(`^\\s*${field}:`, 'm').test(hereBody)) crossings.push(`core/constants.tsx: here holds ${field}, which is the shell's or the Secretary's`)
+for (const field of ['tab', 'isTabRead', 'moduleSettings', 'secretaryRequest', 'secretaryTriedAt', 'hasHandoff', 'handoffChoice', 'setupWatch', 'places', 'autoSaid', 'selfAutoSaid', 'restoreList', 'isRestoreOpen']) if (new RegExp(`^\\s*${field}:`, 'm').test(hereBody)) crossings.push(`core/constants.tsx: here holds ${field}, which is the shell's, the Secretary's or Hand-off's`)
 
 /** Every .tsx file under hooks/, relative. */
 function sourcesIn(folder) {
@@ -95,7 +95,8 @@ if (used.size === 0 || declared.length === 0) crossings.push('no store key found
 const tests = join(hooks, '..', 'tests')
 const OWN_TESTS = {
   'secretary.test.ts': [/^secretary\b/, /^the secretary\b/, /^a renamed secretary\b/],
-  'shell.test.ts': [/^tabs:/, /^modules:/, /^tools per module\b/, /^rules per module\b/, /^state and settings per module\b/, /^card extension points\b/],
+  'shell.test.ts': [/^module contract:/, /^tabs:/, /^modules:/, /^tools per module\b/, /^rules per module\b/, /^state and settings per module\b/, /^card extension points\b/],
+  'handoff.test.ts': [/^snapshot\b/, /^the open card: its panel first, with TASK and HAND-OFF\b/, /^after the setup key\b/, /^hand-off\b/i, /^NOT NOW keeps hand-off\b/, /^the manager relays "Hand off\b/, /^🤝 on a task whose repo\b/, /^a repo finds its hand-off entry\b/, /^auto hand-off:/, /^task root: 🤝 follows\b/, /^an executor session tells itself to hand off\b/, /^a session that is no executor gets no auto hand-off\b/],
 }
 const testFiles = readdirSync(tests).filter(name => name.endsWith('.test.ts'))
 for (const name of Object.keys(OWN_TESTS)) if (!testFiles.includes(name)) crossings.push(`tests/${name} is missing: its module's tests belong there`)
@@ -106,6 +107,68 @@ for (const file of testFiles) {
     if (owner !== undefined && owner !== file) crossings.push(`tests/${file} holds "${match[2].slice(0, 60)}…": it belongs in tests/${owner}`)
   }
   for (const match of text.matchAll(/^import [^\n]* from '(\.\/[^']+)'/gm)) if (match[1] !== './helpers') crossings.push(`tests/${file} imports ${match[1]}: a test file takes shared parts only from ./helpers`)
+}
+
+// The module contract.
+const BINDINGS = 'shell/bindings.tsx'
+const moduleFileOf = file => /^modules[\\/]([^\\/.]+)/.exec(file)?.[1]
+for (const file of sources) {
+  const own = moduleFileOf(file)
+  for (const from of Object.keys(importsOf(file))) {
+    // The module a relative import lands in (modules/<name>.tsx or modules/<name>/…), by the importing file's folder.
+    const resolved = from.startsWith('.') ? posix.normalize(posix.join(posix.dirname(file.replace(/\\/g, '/')), from)) : ''
+    const target = /^modules\/([^/.]+)/.exec(resolved)?.[1]
+    if (target === undefined) continue
+    if (own === undefined && file.replace(/\\/g, '/') !== BINDINGS) crossings.push(`${file} imports ${from}: only ${BINDINGS} names a module's files`)
+    if (own !== undefined && target !== own) crossings.push(`${file} imports ${from}: a module never imports another module's files`)
+  }
+}
+const bindingsText = texts[BINDINGS] ?? texts[BINDINGS.replace(/\//g, '\\')] ?? ''
+if (bindingsText === '') crossings.push(`${BINDINGS} is missing: the modules' hooks are called there`)
+// Which module file each imported name comes from.
+const fileOfName = {}
+for (const [from, names] of Object.entries(importsOf(BINDINGS))) {
+  const target = /\/modules\/([^/']+)$/.exec(from)?.[1]
+  if (target !== undefined) for (const name of names) fileOfName[name] = target
+}
+const hooksOf = target => {
+  const text = texts[`modules/${target}.tsx`] ?? texts[`modules\\${target}.tsx`] ?? ''
+  const list = /\bhooks:\s*\[([^\]]*)\]/.exec(text)?.[1] ?? ''
+
+  return [...list.matchAll(/'(\w+)'/g)].map(one => one[1])
+}
+const idOfFile = {}
+const bound = new Set()
+for (const match of bindingsText.matchAll(/export (?:async )?function bound(\w+)\([^]*?\n\}/g)) {
+  if (match[1] === 'Modules') continue
+  const hook = match[1][0].toLowerCase() + match[1].slice(1)
+  for (const block of match[0].matchAll(/case '([\w-]+)':\s*\n\s*return ([^\n]*)/g)) {
+    const calls = [...block[2].matchAll(/\b(\w+)\(\$/g)].map(one => one[1])
+    const targets = [...new Set(calls.map(name => fileOfName[name]).filter(one => one !== undefined))]
+    if (targets.length !== 1) { crossings.push(`${BINDINGS}: bound${match[1]} case '${block[1]}' calls no single module's function`); continue }
+    idOfFile[targets[0]] = block[1]
+    bound.add(`${targets[0]}:${hook}`)
+    if (!hooksOf(targets[0]).includes(hook)) crossings.push(`${BINDINGS}: bound${match[1]} calls modules/${targets[0]} for '${block[1]}', but its contract does not list the hook ${hook}`)
+  }
+}
+for (const target of new Set(Object.values(fileOfName))) for (const hook of hooksOf(target)) if (!bound.has(`${target}:${hook}`)) crossings.push(`modules/${target} lists the hook ${hook}, but ${BINDINGS} has no case for it`)
+// Every module follows the contract all the way: each file modules/<name>.tsx is one module, listed in boundModules.
+const moduleFiles = sources.map(file => /^modules[\\/]([^\\/.]+)\.tsx$/.exec(file)?.[1]).filter(one => one !== undefined)
+const shipped = [...(/export function boundModules\(\)[^{]*\{[^[]*\[([^\]]*)\]/.exec(bindingsText)?.[1] ?? '').matchAll(/(\w+)\(\)/g)].map(one => fileOfName[one[1]])
+for (const target of moduleFiles) if (!shipped.includes(target)) crossings.push(`modules/${target}.tsx is no module in ${BINDINGS}'s boundModules: every module is listed there`)
+if (moduleFiles.length === 0 || shipped.length === 0) crossings.push('no module found: the check cannot read the sources')
+// A module's id, words and tools' names stay in the module: never in the shell, the core, the Manager or register.tsx.
+const OUTSIDE = sources.filter(file => moduleFileOf(file) === undefined && file.replace(/\\/g, '/') !== BINDINGS)
+for (const target of moduleFiles) {
+  const id = idOfFile[target] ?? target
+  const text = texts[`modules/${target}.tsx`] ?? texts[`modules\\${target}.tsx`] ?? ''
+  const words = [...(/\bwords:\s*\[([^\]]*)\]/.exec(text)?.[1] ?? '').matchAll(/'([^']+)'/g)].map(one => one[1])
+  const tools = [...text.matchAll(/name: '(\w+)'/g)].map(one => one[1])
+  for (const file of OUTSIDE) {
+    const lower = texts[file].toLowerCase()
+    if (texts[file].includes(`'${id}'`)) crossings.push(`${file} names the module '${id}': it follows the contract, so only ${BINDINGS} names it`)
+    for (const word of [...words, ...tools].filter(one => lower.includes(one.toLowerCase()))) crossings.push(`${file} holds "${word}", which is the ${id} module's own`)
+  }
 }
 
 if (crossings.length === 0) {

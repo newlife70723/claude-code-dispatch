@@ -39,9 +39,20 @@ export function wrapCellsOf(text: string, cells: number): string[] {
   return lines
 }
 
+/**
+ * A path cut to `room` terminal cells from the left, its end kept: `…` and the last folders. A wide
+ * character (CJK, a full-width bracket) counts two cells, so a cut path never runs past `room`.
+ */
 export function shortPathOf(path: string, room: number): string {
-  if (path.length <= room) return path
-  const tail = path.slice(path.length - Math.max(1, room - 1))
+  if (cellsOf(path) <= room) return path
+  const chars = [...path]
+  let used = 0
+  let start = chars.length
+  while (start > 0 && used + cellsOf(chars[start - 1] ?? '') <= Math.max(1, room - 1)) {
+    start--
+    used += cellsOf(chars[start] ?? '')
+  }
+  const tail = chars.slice(start).join('')
   const cut = tail.search(/[\\/]/)
 
   // Cut at a folder boundary where one is near, so the end reads as whole folders.

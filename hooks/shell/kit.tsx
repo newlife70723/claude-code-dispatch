@@ -24,7 +24,7 @@ export function designKitOf(ui: Ui) {
       </Text>
     )
     /**
-     * A key, as the dashboard draws its HAND-OFF tab: a dim round frame, the
+     * A key, as the dashboard draws its tabs: a dim round frame, the
      * label bold in its tint, no fill (a main key is a block: blockKeyOf). The whole label is the press.
      */
     const keyButton = (key: string, name: string, label: string, tint: string, press: () => void) => keyOf([{ key, name, text: label, press }], tint)
@@ -164,20 +164,22 @@ export function designKitOf(ui: Ui) {
      * label's ground runs down beside all of them. A path is cut from the left to one line.
      * `cells`: the table's width.
      */
-    const infoTableOf = (key: string, rows: { name: string; value: string; isPath?: boolean; ink?: string }[], cells: number, look: { label: string; labelInk: string; bands: readonly string[]; ink: string; labelCells: number }) => {
+    const infoTableOf = (key: string, rows: { name: string; value: string; isPath?: boolean; ink?: string }[], cells: number, look: { labels: readonly string[]; labelInk: string; bands: readonly string[]; ink: string; labelCells: number }) => {
       const valueCells = Math.max(4, cells - look.labelCells)
 
       return (
         <Box key={key} flexDirection="column">
           {rows.map((row, at) => {
-            const ground = look.bands[at % look.bands.length] ?? look.label
+            // A checkerboard (README, Design: info tables): the row's label and value grounds, by row; a value of several lines keeps both.
+            const ground = look.bands[at % look.bands.length] ?? ''
+            const labelGround = look.labels[at % look.labels.length] ?? ground
             const lines = row.isPath === true ? [shortPathOf(row.value, valueCells - 2)] : wrapCellsOf(row.value, valueCells - 2)
 
             return (
               <Box key={`${key}-${row.name}`} flexDirection="column">
                 {lines.map((line, n) => (
                   <Box key={`${key}-${row.name}-${n}`} flexDirection="row">
-                    <Text backgroundColor={look.label} color={look.labelInk}>{(n === 0 ? ` ${row.name}` : '').padEnd(look.labelCells)}</Text>
+                    <Text backgroundColor={labelGround} color={look.labelInk}>{(n === 0 ? ` ${row.name}` : '').padEnd(look.labelCells)}</Text>
                     <Text backgroundColor={ground} color={row.ink ?? look.ink}>{` ${line}${' '.repeat(Math.max(0, valueCells - 1 - cellsOf(line)))}`}</Text>
                   </Box>
                 ))}

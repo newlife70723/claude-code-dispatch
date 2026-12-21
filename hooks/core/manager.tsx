@@ -2,10 +2,9 @@ import type { EngineInterface } from 'claude-code'
 import type { Board } from './types'
 import { isExecutorModel, keepRules, layOut } from './board'
 import { envFolder, readConfig, readText, rootOf, writeConfig } from './config'
-import { DEFAULT_MODEL, DISMISSED, EXECUTOR_MODELS, HANDOFF_CHOICE, MODEL_CHOICE, MODE_CHOICE, PANE, RULES_FILE, SNAKE_STEP_MS, TITLE, WIDTH, here } from './constants'
+import { DEFAULT_MODEL, DISMISSED, EXECUTOR_MODELS, MODEL_CHOICE, MODE_CHOICE, PANE, RULES_FILE, SNAKE_STEP_MS, TITLE, WIDTH, here } from './constants'
 import { shell } from '../shell/state'
 import { isAnyTabBusy } from '../shell/registry'
-import { findHandoff } from './handoff'
 import { refresh } from './refresh'
 import { registerTools } from './reports'
 import { executorPrompt, modelRule } from './rules'
@@ -168,15 +167,6 @@ export async function settle($: EngineInterface, isOpening: boolean): Promise<vo
     }
   }
   if (!here.isManager) return
-  const choice = await $.store.get(HANDOFF_CHOICE).catch(() => undefined)
-  here.handoffChoice = choice === 'on' || choice === 'off' ? choice : undefined
-  // The hand-off mod may register /handoff after this mod first looked: look now, and once more a moment later.
-  await findHandoff($).catch(() => undefined)
-  try {
-    $.clock.after(1000, () => void findHandoff($).catch(() => undefined))
-  } catch {
-    // no clock: the pane looks again at its next read
-  }
   await registerExecutor($, here.folder).catch(() => undefined)
   if (here.mode === 'session') await registerTools($).catch(() => undefined)
   if (isOpening) void openPane($)

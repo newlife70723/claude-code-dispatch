@@ -1,11 +1,11 @@
 import type { EngineInterface, RenderElement, RenderInput, ToolSpec } from 'claude-code'
 import type { PixelIcon } from '../core/draw'
 import type { ExecutorMode } from '../core/types'
-import type { PaneModule } from '../shell/registry'
-import type { Capability, Proposal, SecretaryRequest, Toggles } from '../core/secretary'
+import type { ModuleContract, SessionToolCall } from '../shell/registry'
+import type { Capability, Proposal, SecretaryRequest, Toggles } from './secretary/logic'
 import { AMBER, CALM, GREEN, MUTED, TOOL_PREFIX, TRACK, here } from '../core/constants'
 import { fitCells } from '../core/util'
-import { MID_ON_MS, activeOf, approveRequest, catalogOf, inFlightOf, decideProposal, keepSecretaryCurrent, readProposals, readRequests, readToggles, refuseRequest, secretaryDirOf, secretaryLive, setCapability } from '../core/secretary'
+import { MID_ON_MS, SECRETARY, logSecretary, proposeCapability, registerSecretaryTools, requestSecretary, secretaryDelete, secretaryHere, secretaryNoteOf, secretaryReported, activeOf, approveRequest, catalogOf, inFlightOf, decideProposal, keepSecretaryCurrent, readProposals, readRequests, readToggles, refuseRequest, secretaryDirOf, secretaryLive, setCapability } from './secretary/logic'
 import { join } from '../core/util'
 import { readText } from '../core/config'
 
@@ -315,7 +315,63 @@ export const SECRETARY_MANAGER_TOOLS: ToolSpec[] = [
   },
 ]
 
-export function secretaryModule(): PaneModule {
+/** The manager's call of one of its tools (request_secretary, propose_capability). */
+export async function secretaryTool($: EngineInterface, name: string, call: Record<string, unknown>): Promise<string | undefined> {
+  if (name === 'request_secretary') return requestSecretary($, call)
+  if (name === 'propose_capability') return proposeCapability($, call, 'manager')
+
+  return undefined
+}
+
+/** The secretary session started: its own tools. */
+export async function secretarySessionStarted($: EngineInterface, _session: string): Promise<void> {
+  await registerSecretaryTools($)
+}
+
+/** A prompt in the secretary session: which request it works on now (for its log), and what its model reads with every prompt. */
+export async function secretarySessionPrompt(_$: EngineInterface, _session: string, text: string): Promise<string[]> {
+  if (here.folder === undefined) return []
+  const asked = /\[secretary\] request (r[0-9a-z]+)/i.exec(text)?.[1]
+  if (asked !== undefined) secretaryHere.request = asked
+
+  return [secretaryNoteOf(here.folder)]
+}
+
+/** A tool call in the secretary session: its own tools answered here (secretary_delete, propose_capability); any other runs. */
+export async function secretarySessionTool($: EngineInterface, _session: string, tool: string, call: Record<string, unknown>): Promise<string | undefined> {
+  if (tool === `${TOOL_PREFIX}secretary_delete`) return secretaryDelete($, call).catch((error: unknown) => `dispatch: ${String(error)}`)
+  if (tool === `${TOOL_PREFIX}propose_capability`) return proposeCapability($, call, 'secretary').catch((error: unknown) => `dispatch: ${String(error)}`)
+
+  return undefined
+}
+
+/** Every tool call of the secretary session goes into its log (by the mod, not the model). */
+export async function secretarySessionToolDone($: EngineInterface, _session: string, done: SessionToolCall): Promise<void> {
+  if (here.folder === undefined) return
+  const input = JSON.stringify(Object.fromEntries(Object.entries(done.call).filter(([key]) => !['tool', 'agentId', 'toolUseId'].includes(key)))).slice(0, 400)
+  await logSecretary($, here.folder, { event: 'tool', request: secretaryHere.request ?? '-', tool: done.tool, input, denied: done.deny, result: done.result.slice(0, 300) })
+}
+
+/** A secretary report, routed here by owner: what the manager reads, whole (the secretary has no card to hold it on). */
+export async function secretarySessionReport(_$: EngineInterface, session: string, answer: string): Promise<string> {
+  return `[dispatch] Report from ${session} (its executor session):\n\n${answer.trim() === '' ? '(an empty final message)' : answer.trim()}`
+}
+
+/** A secretary report reached the manager: its request is done (or failed), and the next one goes. */
+export async function secretarySessionReported($: EngineInterface, _session: string, answer: string): Promise<void> {
+  if (here.folder !== undefined) await secretaryReported($, here.folder, answer)
+}
+
+/** The person was given a trust window for the secretary's folder: the secretary is tried again at the next look, not after the usual wait. */
+export async function secretaryTrustOpened(_$: EngineInterface, _session: string): Promise<void> {
+  secretaryHere.triedAt = 0
+}
+
+export function secretaryModule(): ModuleContract {
   // On by default. It needs the Manager: its requests come from the manager session (request_secretary), its reports go back to it.
-  return { id: 'secretary', icon: 'S', title: 'secretary', label: 'Secretary', pixels: SECRETARY_ICON, order: 1, isDefaultOn: true, requires: ['manager'], ruleSections: secretaryRuleSections, badge: waitingCountOf, outline: SECRETARY_OUTLINE, busy: isSecretaryBusy, tools: SECRETARY_MANAGER_TOOLS }
+  return { id: 'secretary', icon: 'S', title: 'secretary', label: 'Secretary', pixels: SECRETARY_ICON, order: 1, isDefaultOn: true, requires: ['manager'], ruleSections: secretaryRuleSections, badge: waitingCountOf, outline: SECRETARY_OUTLINE, busy: isSecretaryBusy, tools: SECRETARY_MANAGER_TOOLS,
+    hooks: ['refresh', 'draw', 'tool', 'sessionStarted', 'sessionPrompt', 'sessionTool', 'sessionToolDone', 'sessionReport', 'sessionReported', 'trustOpened'],
+    sessions: folder => [{ id: SECRETARY, folder: secretaryDirOf(folder), afterTrust: 'Then the mod starts the secretary and sends the waiting request by itself (within a few minutes).' }],
+    words: ['secretary', 'secretary_delete'],
+  }
 }

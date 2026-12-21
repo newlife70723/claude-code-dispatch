@@ -1,29 +1,68 @@
 import type { EngineInterface } from 'claude-code'
-import { dirOf, handoffText, isInManager, taskPrefix } from './board'
-import { readText } from './config'
-import { HANDOFF_CHOICE, HANDOFF_GLYPH, MADE_BY_DISPATCH, here } from './constants'
-import { fillOf } from './context'
-import { taskOfAgent } from './refs'
-import { join, keyOf } from './util'
+import { dirOf, isInManager, taskPrefix } from '../../core/board'
+import { readText } from '../../core/config'
+import { here } from '../../core/constants'
+import { fillOf } from '../../core/context'
+import { taskOfAgent } from '../../core/refs'
+import { join, keyOf } from '../../core/util'
+import { isModuleOn } from '../../shell/registry'
+import { HANDOFF_CHOICE, HANDOFF_GLYPH, MADE_BY_DISPATCH, handoffText } from './constants'
+
+// ---- the Hand-off module's logic --------------------------------------------------
+//
+// The Hand-off module (hooks/modules/handoff.tsx: no tab of its own) gives the
+// cards » and the open card's HAND-OFF tab, keeps the hand-off mod's places
+// file for task folders, tells an executor to hand off at its auto fill, and
+// adds the manager's "## Hand off" rules. Switched by dispatch.json
+// "modules": { "handoff": false } (on by default; it needs the Manager). On,
+// » shows only where the hand-off mod is installed and the person said YES.
+
+/** The Hand-off module's id. */
+export const HANDOFF_ID = 'handoff'
+
+/** The Hand-off module's own state (out of the Manager's `here`, step C2). */
+export const handoffState = {
+  /** The hand-off mod is installed: its /handoff is listed. */
+  hasHandoff: false,
+  /** The person's answer to "Use hand-off from DISPATCH?" (kept in $.store); undefined: not asked yet. */
+  choice: undefined as 'on' | 'off' | undefined,
+  /** The answer has been read from the store (once a run). */
+  isChoiceRead: false,
+  /** The setup key's watch on one repo's hand-off settings, while the popup may be open. */
+  setupWatch: undefined as { id: string; repo: string; before: string; until: number } | undefined,
+  /** The hand-off mod's places file as last read (only while hand-off is on), for the open card's HAND-OFF panel. */
+  places: '{}',
+  /** ≡ RESTORE pressed: the snapshot files listed to choose from (open while isRestoreOpen). */
+  restoreList: [] as string[],
+  isRestoreOpen: false,
+  /** Agents told to hand off at their auto fill, until their fill falls below it again. */
+  autoSaid: new Set<string>(),
+  /** This executor session was told to hand off at its auto fill, until its fill falls below it again. */
+  selfAutoSaid: false,
+}
+
+/** The Hand-off module is on (dispatch.json "modules", and the Manager it needs). */
+export const isHandoffModuleOn = (): boolean => isModuleOn(HANDOFF_ID)
 
 /** Looks whether the hand-off mod is there (as the dashboard mod does: its /handoff is listed); redraws where that changed. */
 export async function findHandoff($: EngineInterface): Promise<void> {
   const commands = await $.command.list().catch(() => [])
   const has = commands.some(one => one.name === 'handoff' || one.name.endsWith(':handoff'))
-  if (has === here.hasHandoff) return
-  here.hasHandoff = has
+  if (has === handoffState.hasHandoff) return
+  handoffState.hasHandoff = has
   $.ui.invalidate('ui.render')
 }
 
 /** Keeps the person's answer about hand-off, and redraws. */
 export async function chooseHandoff($: EngineInterface, choice: 'on' | 'off'): Promise<void> {
-  here.handoffChoice = choice
+  handoffState.choice = choice
+  handoffState.isChoiceRead = true
   $.ui.invalidate('ui.render')
   await $.store.set(HANDOFF_CHOICE, choice).catch(() => undefined)
 }
 
-/** The » key shows: the hand-off mod is there and the person said yes to it. */
-export const isHandoffOn = (): boolean => here.isManager && here.hasHandoff && here.handoffChoice === 'on'
+/** The » key shows: the module is on, the hand-off mod is there and the person said yes to it. */
+export const isHandoffOn = (): boolean => here.isManager && isHandoffModuleOn() && handoffState.hasHandoff && handoffState.choice === 'on'
 
 /**
  * Whether the hand-off mod has settings for `repo`: an entry of
@@ -118,9 +157,11 @@ export const autoHandoffNote = (fill: number, auto: number): string =>
  * task's hand-off place (its task folder in the task root, else its repo),
  * read from the places file on each call. Once per crossing, as autoNoteFor:
  * again only after the fill fell below it (a hand-off's /clear) and rose back.
- * Not gated on the pane's hand-off choice, which is the manager's.
+ * Not gated on the pane's hand-off choice, which is the manager's; only on
+ * the module being on (dispatch.json, read by every session).
  */
 export async function selfAutoNote($: EngineInterface, id: string): Promise<string | undefined> {
+  if (!isHandoffModuleOn()) return undefined
   const folder = handoffPlaceOf(id).folder
   if (folder === undefined) return undefined
   const auto = settingsPartsOf((await readPlaces($).catch(() => undefined)) ?? '{}', folder)?.auto
@@ -129,12 +170,12 @@ export async function selfAutoNote($: EngineInterface, id: string): Promise<stri
   if (fill === undefined || fill === null || !Number.isFinite(fill)) return undefined
   const rounded = Math.max(0, Math.min(100, Math.round(fill)))
   if (rounded < auto) {
-    here.selfAutoSaid = false
+    handoffState.selfAutoSaid = false
 
     return undefined
   }
-  if (here.selfAutoSaid) return undefined
-  here.selfAutoSaid = true
+  if (handoffState.selfAutoSaid) return undefined
+  handoffState.selfAutoSaid = true
 
   return autoHandoffNote(rounded, auto)
 }
@@ -156,16 +197,16 @@ export async function autoNoteFor($: EngineInterface, agentId: string): Promise<
   if (agent === undefined || agent.type !== 'dispatch:executor') return undefined
   const task = await taskOfAgent($, agent, agents)
   const repo = task === undefined ? undefined : here.board.repos[task.id]
-  const auto = repo === undefined ? undefined : settingsPartsOf(here.places, repo)?.auto
+  const auto = repo === undefined ? undefined : settingsPartsOf(handoffState.places, repo)?.auto
   const fill = auto === undefined ? undefined : await fillOf($, tokens, agentId)
   if (auto === undefined || fill === undefined) return undefined
   if (fill < auto) {
-    here.autoSaid.delete(agentId)
+    handoffState.autoSaid.delete(agentId)
 
     return undefined
   }
-  if (here.autoSaid.has(agentId)) return undefined
-  here.autoSaid.add(agentId)
+  if (handoffState.autoSaid.has(agentId)) return undefined
+  handoffState.autoSaid.add(agentId)
 
   return autoHandoffNote(fill, auto)
 }
@@ -174,8 +215,8 @@ export async function autoNoteFor($: EngineInterface, agentId: string): Promise<
 export async function checkPlaces($: EngineInterface): Promise<void> {
   if (!isHandoffOn()) return
   const places = (await readPlaces($).catch(() => undefined)) ?? '{}'
-  if (places === here.places) return
-  here.places = places
+  if (places === handoffState.places) return
+  handoffState.places = places
   $.ui.invalidate('ui.render')
 }
 
@@ -192,7 +233,7 @@ const SETUP_WATCH_MS = 10 * 60_000
  */
 export async function changeHandoffSettings($: EngineInterface, id: string, repo: string): Promise<void> {
   const before = placesEntryOf((await readPlaces($)) ?? '{}', repo)
-  here.setupWatch = { id, repo, before, until: Date.now() + SETUP_WATCH_MS }
+  handoffState.setupWatch = { id, repo, before, until: Date.now() + SETUP_WATCH_MS }
   await openHandoffSetup($, repo)
 }
 
@@ -202,17 +243,17 @@ export async function changeHandoffSettings($: EngineInterface, id: string, repo
  * watch ends. Unchanged past its time: the watch ends, nothing is said.
  */
 export async function checkSetupWatch($: EngineInterface): Promise<void> {
-  const watch = here.setupWatch
+  const watch = handoffState.setupWatch
   if (watch === undefined) return
   const places = (await readPlaces($).catch(() => undefined)) ?? '{}'
   if (placesEntryOf(places, watch.repo) !== watch.before) {
-    here.setupWatch = undefined
+    handoffState.setupWatch = undefined
     const summary = settingsSummaryOf(places, watch.repo) ?? 'removed'
     await $.prompt.fill({ text: settingsChangedText(watch.id, summary) }).catch(() => undefined)
 
     return
   }
-  if (Date.now() > watch.until) here.setupWatch = undefined
+  if (Date.now() > watch.until) handoffState.setupWatch = undefined
 }
 
 /** The hand-off mod's places file, read only; undefined where there is none (or no home folder). */
@@ -262,4 +303,98 @@ export async function pressHandoff($: EngineInterface, id: string): Promise<void
     }
   }
   await $.prompt.fill({ text: handoffText(id) })
+}
+
+/**
+ * The hand-off settings of a task folder, where it has none yet: those of
+ * its repo (else of the manager folder), with the notes in the task folder's
+ * hand-off folder. The hand-off mod in the executor's session reads them (its
+ * project is the task folder), its auto hand-off too. Only while the module is
+ * on and the hand-off mod is there (the shell calls it at an executor's start).
+ */
+export async function keepTaskHandoffPlace($: EngineInterface, dir: string, repo: string | undefined): Promise<void> {
+  if (!isHandoffModuleOn() || !handoffState.hasHandoff) return
+  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+  if (home === undefined) return
+  const path = join(home, '.claude', 'hand-off-places.json')
+  let places: Record<string, unknown> = {}
+  try {
+    const parsed: unknown = JSON.parse((await readText($, path)) ?? '{}')
+    if (parsed !== null && typeof parsed === 'object') places = parsed as Record<string, unknown>
+  } catch {
+    return
+  }
+  const entryOf = (folder: string | undefined): unknown => (folder === undefined ? undefined : Object.entries(places).find(([key]) => keyOf(key) === keyOf(folder))?.[1])
+  if (entryOf(dir) !== undefined) return
+  const base = entryOf(repo) ?? entryOf(here.folder)
+  const notes = join(dir, 'hand-off')
+  // Marked as made by the mod: the person has not set this task's own settings yet (hand-off's setup writes them without the mark).
+  places[dir.replace(/[\\/]+$/, '').toLowerCase()] = { ...(base !== null && typeof base === 'object' ? (base as Record<string, unknown>) : {}), folder: notes, madeBy: MADE_BY_DISPATCH }
+  await $.fs.write(path, `${JSON.stringify(places, null, 2)}\n`)
+}
+
+/**
+ * Takes out the hand-off entry the mod made for a task folder (one the person
+ * set stays), at DELETE and ARCHIVE. Also while the module is off: it only
+ * clears what the mod itself wrote.
+ */
+export async function forgetTaskHandoffPlace($: EngineInterface, dir: string): Promise<void> {
+  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+  if (home === undefined) return
+  const path = join(home, '.claude', 'hand-off-places.json')
+  let places: Record<string, unknown>
+  try {
+    places = JSON.parse((await readText($, path)) ?? '{}') as Record<string, unknown>
+  } catch {
+    return
+  }
+  const key = Object.keys(places).find(one => keyOf(one) === keyOf(dir))
+  const entry = key === undefined ? undefined : places[key]
+  if (key === undefined || entry === null || typeof entry !== 'object' || (entry as { madeBy?: unknown }).madeBy !== MADE_BY_DISPATCH) return
+  delete places[key]
+  await $.fs.write(path, `${JSON.stringify(places, null, 2)}\n`)
+}
+
+/**
+ * The module's look on the pane's tick and at /dispatch (manager session
+ * only): the person's answer read from the store once a run, whether the
+ * hand-off mod is there (once more a moment after the first look: it may
+ * register /handoff later), the setup key's watch, the places file.
+ */
+export async function refreshHandoff($: EngineInterface): Promise<void> {
+  if (!here.isManager) return
+  if (!handoffState.isChoiceRead) {
+    handoffState.isChoiceRead = true
+    const choice = await $.store.get(HANDOFF_CHOICE).catch(() => undefined)
+    handoffState.choice = choice === 'on' || choice === 'off' ? choice : undefined
+    try {
+      $.clock.after(1000, () => void findHandoff($).catch(() => undefined))
+    } catch {
+      // no clock: the pane looks again at its next read
+    }
+  }
+  await findHandoff($).catch(() => undefined)
+  await checkSetupWatch($).catch(() => undefined)
+  await checkPlaces($).catch(() => undefined)
+}
+
+/** The id of the hand-off mod's setup popup (its pane), as that mod opens it. */
+export const HANDOFF_SETUP_PANE = 'hand-off-setup'
+
+/** Hand-off's setup popup closed: saved (its file is written before it closes) or cancelled; look once now. */
+export async function setupClosed($: EngineInterface): Promise<void> {
+  if (handoffState.setupWatch === undefined) return
+  handoffState.setupWatch.until = 0
+  await checkSetupWatch($).catch(() => undefined)
+}
+
+/** /dispatch handoff [on|off]: the person's answer, or what it is now; the module off says so. */
+export async function handoffCommand($: EngineInterface, word: string): Promise<string> {
+  if (!isHandoffModuleOn()) return 'The Hand-off module is off (dispatch.json "modules": { "handoff": false }): no hand-off in DISPATCH. Turn it on there, then /dispatch.'
+  if (word !== 'on' && word !== 'off') return `Hand-off in DISPATCH is ${handoffState.choice ?? 'not chosen yet'}. /dispatch handoff on|off changes it.`
+  await chooseHandoff($, word)
+  await findHandoff($).catch(() => undefined)
+  if (word === 'off') return `Hand-off in DISPATCH is off: no ${HANDOFF_GLYPH} key on the cards.`
+
+  return handoffState.hasHandoff ? `Hand-off in DISPATCH is on: ${HANDOFF_GLYPH} on each task card.` : `Hand-off in DISPATCH is on, but the hand-off mod is not installed: no ${HANDOFF_GLYPH} key until it is.`
 }

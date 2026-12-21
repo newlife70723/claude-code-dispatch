@@ -1,5 +1,4 @@
 import { drawPane, drawableOf } from './shell/pane'
-import { SECRETARY, logSecretary, proposeCapability, registerSecretaryTools, secretaryDelete, secretaryHere, secretaryNoteOf } from './core/secretary'
 
 // dispatch: one folder is the "manager" of a person's work. A Claude session
 // started there hands each task to an executor (an agent type this mod
@@ -17,14 +16,13 @@ import { SECRETARY, logSecretary, proposeCapability, registerSecretaryTools, sec
 // The code lives in hooks/core/* (the engine-facing pieces) and hooks/modules/* (what the pane shows); this file registers the hooks.
 import type { Register } from 'claude-code'
 import type { Look, Note } from './core/types'
-import { commitText, dirOf, handoffText, isDone, isGitReady, lookOf, needsPerson, pushText, rankOf, readBoard, taskPrefix } from './core/board'
+import { commitText, isDone, isGitReady, lookOf, needsPerson, pushText, rankOf, readBoard, taskPrefix } from './core/board'
 import { rootOf } from './core/config'
-import { AMBER, DISMISSED, GREEN, HANDOFF_GLYPH, MUTED, PANE, PIN_GLYPH, REPO_MD_CHOICE, REPO_MD_ENV, RETRY_MS, SENT_REF_NUMBER, SNAPSHOTS, TITLE, TOOL_PREFIX, WIDTH, here } from './core/constants'
+import { AMBER, DISMISSED, GREEN, MUTED, PANE, PIN_GLYPH, REPO_MD_CHOICE, REPO_MD_ENV, RETRY_MS, SENT_REF_NUMBER, TITLE, TOOL_PREFIX, WIDTH, here } from './core/constants'
 import { checkContext, contextTokensOf, keepLastCtx } from './core/context'
 import { deleteRefusalOf, deleteTask } from './core/delete'
 import { centredOf, keyRowsOf, shortPathOf } from './core/draw'
 import { checkGit, readGit } from './core/git'
-import { autoNoteFor, changeHandoffSettings, checkPlaces, checkSetupWatch, chooseHandoff, findHandoff, handoffPlaceOf, isHandoffOn, isHandoffSetFor, pressHandoff, selfAutoNote, settingsPartsOf } from './core/handoff'
 import { assign, browseTaskRoot, chooseMode, chooseModel, chooseTaskRoot, listText, openPane, pickFolder, readModuleSettings, settle } from './core/manager'
 import { edgeColourOf, publishMarks } from './core/marks'
 import { commitByPlan, pushByPlan } from './core/plans'
@@ -33,23 +31,21 @@ import { agentTaskOf, countOf, errorTextOf, keepAgent, keepSent, nextRef, noteRe
 import { checkSessions, deliverReports, keepSelfCtx, selfNoteOf, selfReport, selfTask, serveTool, sessionStateOf } from './core/reports'
 import { keepExecutorFiles } from './core/rules'
 import { taskFolderOf } from './core/sessions'
-import { chooseSnapshot, folderNameOf, isFullPath, openRestoreList, packSnapshot, restoreSnapshot, snapshotArgsOf, snapshotText } from './core/snapshots'
+import { moduleCommand, moduleCommandHelps, modulePaneClosed, moduleSessionOf, moduleSessionPrompt, moduleSessionStarted, moduleSessionTool, moduleSessionToolDone, moduleToolNotes } from './shell/registry'
 import { cellsOf, fit, fitCells, join } from './core/util'
 import { addNote, changeNote, readNotes } from './manager/notes'
 import { chooseTab, refreshModules } from './core/tabs'
-
-/** The id of the hand-off mod's setup popup (its pane), as that mod opens it. */
-const HANDOFF_SETUP_PANE = 'hand-off-setup'
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command
-      .register({ name: 'dispatch', description: "The manager folder: its tasks; setup [folder] chooses it, show <id> opens a task, handoff on|off the » key, model [opus|sonnet|haiku|fable|inherit] the executors' model, executors [session|subagent] how they run, taskroot [folder] where new task folders go, repomd on|off whether executors read their repos' CLAUDE.md" })
+      .register({ name: 'dispatch', description: `The manager folder: its tasks; setup [folder] chooses it, show <id> opens a task, ${moduleCommandHelps().map(help => `${help}, `).join('')}model [opus|sonnet|haiku|fable|inherit] the executors' model, executors [session|subagent] how they run, taskroot [folder] where new task folders go, repomd on|off whether executors read their repos' CLAUDE.md` })
       .catch(() => undefined)
     await settle($, true).catch(() => undefined)
-    // The secretary session: its own tools.
-    if (!here.isManager && (await selfTask($).catch(() => '')) === SECRETARY) await registerSecretaryTools($).catch(() => undefined)
+    // A module's own session: its module's start (its own tools).
+    const session = here.isManager ? undefined : moduleSessionOf(here.folder, await selfTask($).catch(() => ''))
+    if (session !== undefined) await moduleSessionStarted($, session)
 
     return started
   })
@@ -88,22 +84,9 @@ export const register: Register = on => {
 
       return { text: 'No manager folder yet: choose one in the DISPATCH pane.' }
     }
-    const handoff = /^handoff\b\s*(.*)$/i.exec(args)
-    if (handoff !== null) {
-      const word = (handoff[1] ?? '').trim().toLowerCase()
-      if (word !== 'on' && word !== 'off') return { text: `Hand-off in DISPATCH is ${here.handoffChoice ?? 'not chosen yet'}. /dispatch handoff on|off changes it.` }
-      await chooseHandoff($, word)
-      await findHandoff($).catch(() => undefined)
-
-      return {
-        text:
-          word === 'off'
-            ? `Hand-off in DISPATCH is off: no ${HANDOFF_GLYPH} key on the cards.`
-            : here.hasHandoff
-              ? `Hand-off in DISPATCH is on: ${HANDOFF_GLYPH} on each task card.`
-              : `Hand-off in DISPATCH is on, but the hand-off mod is not installed: no ${HANDOFF_GLYPH} key until it is.`,
-      }
-    }
+    // A word a module declares (its contract's commands): the module's answer, or that it is off.
+    const moduleSaid = await moduleCommand($, args)
+    if (moduleSaid !== undefined) return { text: moduleSaid }
     const model = /^model\b\s*(.*)$/i.exec(args)
     if (model !== null) return chooseModel($, (model[1] ?? '').trim().toLowerCase())
     const executors = /^executors\b\s*(.*)$/i.exec(args)
@@ -125,40 +108,9 @@ export const register: Register = on => {
 
       return { text: `Executor sessions read their repos' CLAUDE.md: ${word} (from the next start of each; ${REPO_MD_ENV} in executor-settings.json).` }
     }
-    const snapshot = /^snapshot\b\s*(.*)$/i.exec(args)
-    if (snapshot !== null) {
-      const asked = snapshotArgsOf(snapshot[1] ?? '')
-      if (asked.target === '') return { text: 'Usage: /dispatch snapshot <task id | task folder> [hand-off note] [--repo <full path> | --no-repo]' }
-      here.board = await readBoard($, here.folder, here.chosen)
-      const known = here.board.tasks.find(task => task.id.toLowerCase() === asked.target.toLowerCase())
-      const dir = isFullPath(asked.target) ? asked.target : known !== undefined ? dirOf(known.id) : asked.target
-      const packed = await packSnapshot($, dir, {
-        ...(known === undefined ? {} : { id: known.id }),
-        ...(asked.note === undefined ? {} : { note: asked.note }),
-        ...(asked.repo === undefined ? {} : { repo: asked.repo }),
-        ...(asked.isNoRepo === true ? { isNoRepo: true } : {}),
-      })
-
-      return { text: packed.text }
-    }
-    const restore = /^restore\b\s*(.*)$/i.exec(args)
-    if (restore !== null) {
-      const words = [...(restore[1] ?? '').matchAll(/"([^"]*)"|(\S+)/g)].map(match => match[1] ?? match[2] ?? '')
-      const isAnyway = words.at(-1)?.toLowerCase() === 'anyway'
-      const path = (isAnyway ? words.slice(0, -1) : words).join(' ').trim()
-      if (path === '') {
-        await openRestoreList($)
-        await openPane($)
-
-        return { text: here.restoreList.length === 0 ? `No snapshots in ${here.taskRoot === undefined ? '<task root>' : join(here.taskRoot, SNAPSHOTS)} yet.` : 'Choose a snapshot in the DISPATCH pane.' }
-      }
-      here.board = await readBoard($, here.folder, here.chosen)
-
-      return { text: await restoreSnapshot($, path, isAnyway) }
-    }
     const show = /^show\s+(.+)$/i.exec(args)
     if (show !== null) here.chosen = (show[1] ?? '').trim()
-    // /dispatch tab <id>: shows that tab of the pane (manager, jira, …).
+    // /dispatch tab <id>: shows that tab of the pane (a module's id).
     const tabbed = /^tab\s+(\S+)$/i.exec(args)
     if (tabbed !== null) return { text: await chooseTab($, tabbed[1] ?? '') }
     // /dispatch note [<id>] <text>: a note at the end of notes.md.
@@ -171,12 +123,9 @@ export const register: Register = on => {
     here.board = await readBoard($, here.folder, here.chosen)
     await readNotes($).catch(() => undefined)
     await refreshModules($).catch(() => undefined)
-    // /dispatch reads git, the executors' context and whether hand-off is there again too.
+    // /dispatch reads git, the executors' context and the modules' state again too.
     await checkContext($).catch(() => undefined)
     await publishMarks($).catch(() => undefined)
-    if (here.isManager) await findHandoff($).catch(() => undefined)
-    await checkSetupWatch($).catch(() => undefined)
-    await checkPlaces($).catch(() => undefined)
     if (here.isManager && here.mode === 'session') await checkSessions($).catch(() => undefined)
     await deliverReports($).catch(() => undefined)
     await checkGit($, true).catch(() => undefined)
@@ -217,17 +166,13 @@ export const register: Register = on => {
   // hook attached to one was ever seen there (the executor's STATUS line
   // carries the number instead). Any failure lets the prompt through as it was.
   on('prompt.submit', async ($, e, next) => {
-    // An executor session: every prompt (the manager's message, a hand-off's fresh start) says whose task it is, and that nobody is there.
+    // An executor session: every prompt (the manager's message, a fresh start after a restart) says whose task it is, and that nobody is there.
     if (!here.isManager && e.command === undefined) {
       const task = await selfTask($).catch(() => '')
       if (task === '') return next(e)
-      if (task === SECRETARY && here.folder !== undefined) {
-        // Which request it works on now, for its log.
-        const asked = /\[secretary\] request (r[0-9a-z]+)/i.exec(e.text)?.[1]
-        if (asked !== undefined) secretaryHere.request = asked
-
-        return next({ ...e, context: [...(e.context ?? []), secretaryNoteOf(here.folder)] })
-      }
+      // A module's own session: what its module adds (who it is, what it works on).
+      const session = moduleSessionOf(here.folder, task)
+      if (session !== undefined) return next({ ...e, context: [...(e.context ?? []), ...(await moduleSessionPrompt($, session, e.text))] })
 
       return next({ ...e, context: [...(e.context ?? []), selfNoteOf(task, taskFolderOf(task))] })
     }
@@ -250,7 +195,7 @@ export const register: Register = on => {
   // SendMessage to one) carries "[#<n>] " the manager wrote; the mod keeps
   // which number went to which task, writes refs.md, and tells the manager
   // the next number with the result.
-  // An executor whose context reached its task's auto hand-off fill reads a note after its next tool result: once per crossing, never for any other agent or the manager's main loop (a subagent's fill is measured here; an executor session measures its own).
+  // After a tool result, the modules on may add a note (to a subagent executor in the manager, or in an executor's own session); never to the manager's main loop.
   on('tool.call', async ($, e, next) => {
     // The manager's own tools (session mode): answered here.
     if (here.isManager && e.agentId === undefined && e.tool.startsWith(TOOL_PREFIX)) {
@@ -261,30 +206,28 @@ export const register: Register = on => {
     if (here.isManager && e.agentId !== undefined) {
       const done = await next(e)
       if (done.deny !== undefined) return done
-      const note = await autoNoteFor($, e.agentId).catch(() => undefined)
+      const notes = await moduleToolNotes($, { agentId: e.agentId })
 
-      return note === undefined ? done : { ...done, context: [...(done.context ?? []), note] }
+      return notes.length === 0 ? done : { ...done, context: [...(done.context ?? []), ...notes] }
     }
-    // The secretary session: its own tools answered here; every tool call goes into its log (by the mod, not the model).
-    if (!here.isManager && e.agentId === undefined && here.self?.task === SECRETARY && here.folder !== undefined) {
-      const folder = here.folder
+    // A module's own session: its module answers its own tools, and is told every call's result (its log, by the mod, not the model).
+    const session = !here.isManager && e.agentId === undefined && here.self !== undefined ? moduleSessionOf(here.folder, here.self.task) : undefined
+    if (session !== undefined) {
       const call = e as unknown as Record<string, unknown>
-      const tool = String(e.tool)
-      const own = tool === `${TOOL_PREFIX}secretary_delete` ? await secretaryDelete($, call).catch((error: unknown) => `dispatch: ${String(error)}`) : tool === `${TOOL_PREFIX}propose_capability` ? await proposeCapability($, call, 'secretary').catch((error: unknown) => `dispatch: ${String(error)}`) : undefined
+      const own = await moduleSessionTool($, session, String(e.tool), call)
       const done = own === undefined ? await next(e) : { result: own }
-      const input = JSON.stringify(Object.fromEntries(Object.entries(call).filter(([key]) => !['tool', 'agentId', 'toolUseId'].includes(key)))).slice(0, 400)
-      await logSecretary($, folder, { event: 'tool', request: secretaryHere.request ?? '-', tool: e.tool, input, denied: done.deny ?? undefined, result: String(done.result ?? '').slice(0, 300) }).catch(() => undefined)
+      await moduleSessionToolDone($, session, { tool: String(e.tool), call, result: String(done.result ?? ''), deny: done.deny ?? undefined })
 
       return done
     }
-    // An executor running as its own session: its own fill against its task's auto hand-off fill.
+    // An executor running as its own session: the modules' notes after its own tool calls.
     if (!here.isManager && e.agentId === undefined) {
       const done = await next(e)
       if (done.deny !== undefined) return done
       const task = await selfTask($).catch(() => '')
-      const note = task === '' ? undefined : await selfAutoNote($, task).catch(() => undefined)
+      const notes = task === '' ? [] : await moduleToolNotes($, { task })
 
-      return note === undefined ? done : { ...done, context: [...(done.context ?? []), note] }
+      return notes.length === 0 ? done : { ...done, context: [...(done.context ?? []), ...notes] }
     }
     if (!here.isManager || e.agentId !== undefined || (e.tool !== 'Agent' && e.tool !== 'SendMessage')) return next(e)
     const call = e as unknown as Record<string, unknown>
@@ -333,11 +276,10 @@ export const register: Register = on => {
     if (e.id === PANE && e.origin.kind === 'person' && here.folder === undefined) await $.store.set(DISMISSED, true).catch(() => undefined)
     // Closed while moving an assigned manager: the folder stays, and the pane shows the tasks again.
     if (e.id === PANE && here.folder !== undefined) here.isChoosing = false
-    // Hand-off's setup popup closed: saved (its file is written before it closes) or cancelled; look once now.
-    if (e.id === HANDOFF_SETUP_PANE && here.setupWatch !== undefined) {
+    // Another pane closed (a module's popup): the modules look whether it was theirs.
+    if (e.id !== PANE) {
       const closed = await next(e)
-      here.setupWatch.until = 0
-      await checkSetupWatch($).catch(() => undefined)
+      await modulePaneClosed($, e.id)
 
       return closed
     }

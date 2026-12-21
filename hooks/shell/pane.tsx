@@ -4,7 +4,7 @@ import { shell } from './state'
 import { errorTextOf } from '../core/refs'
 import { CALM, FRAME_CELLS, TRACK } from '../core/constants'
 import { chooseTab } from '../core/tabs'
-import { MANAGER_ID, drawModule, isModuleOn, moduleStatesOf, paneModules } from './registry'
+import { MANAGER_ID, allModules, drawModule, isModuleOn, moduleStatesOf, tabModules } from './registry'
 import { PANE_DIM, SNAKE_COLOUR, SNAKE_STEP_MS, TAB_GAP } from '../core/constants'
 import { LIT, badgeTextOf, litOf, pixelCellsOf, pixelLinesOf, snakeAtOf, trimRunsOf } from '../core/draw'
 import { designKitOf } from './kit'
@@ -60,6 +60,13 @@ export function drawableOf<T>(node: T, depth = 0): T {
   return (isChanged ? { ...element, ...(props === undefined ? {} : { props }), ...(children === undefined ? {} : { children }) } : node) as T
 }
 
+/** The pane's line for the module hooks that threw (none: undefined): how many, and the newest. */
+export function moduleErrorLineOf(errors: readonly { module: string; hook: string; error: string }[]): string | undefined {
+  const newest = errors.at(-1)
+
+  return newest === undefined ? undefined : `⚠ ${errors.length} module error${errors.length === 1 ? '' : 's'}; newest: ${newest.module} ${newest.hook}: ${newest.error}`
+}
+
 export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElement {
     const ui = $.ui.resolve(e)
     const { Box, Text, Button } = ui
@@ -72,19 +79,25 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
     const blockedLines = blocked.map(one => (
       <Text key={`blocked-${one.module.id}`} color={TRACK} wrap="wrap">{`◌ ${one.reason}`}</Text>
     ))
+    // A module hook that threw (its part was left out): one line, how many and the newest, until Claude restarts.
+    const errorText = moduleErrorLineOf(shell.moduleErrors)
+    const errorLine = errorText === undefined ? undefined : (
+      <Text key="module-errors" color={AMBER} wrap="truncate">{errorText}</Text>
+    )
 
     /**
      * The tab row at the top of the frame: one round key per module, the
      * chosen one bright, then the chosen tab's name. A module other than the
      * manager draws everything under it (a throw there is said in one line).
      */
-    const modules = paneModules()
+    // Only the modules with a tab (a module with hasTab false adds its parts to the Manager's cards).
+    const modules = tabModules()
     // No module on: what to do, and why any is off.
     if (modules.length === 0) {
       return (
         <Box key="pane-frame" flexDirection="column" paddingX={2} paddingY={1}>
           <Text color={AMBER} weight="bold">No module is on.</Text>
-          <Text color={MUTED} wrap="wrap">{'Turn one on in dispatch.json: "modules": { "manager": true } (or "jira", "secretary"), then /dispatch.'}</Text>
+          <Text color={MUTED} wrap="wrap">{`Turn one on in dispatch.json: "modules": { "manager": true } (or ${allModules().filter(one => one.id !== MANAGER_ID).map(one => `"${one.id}"`).join(', ')}), then /dispatch.`}</Text>
           {blockedLines}
         </Box>
       )
@@ -148,6 +161,7 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
           })}
         </Box>
         {blockedLines}
+        {errorLine}
         <Text color={MUTED}>{`── ${chosen?.title ?? 'manager'} `.padEnd(room - FRAME_CELLS, '─')}</Text>
       </Box>
     )

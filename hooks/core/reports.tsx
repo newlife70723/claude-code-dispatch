@@ -1,5 +1,4 @@
 import type { EngineInterface } from 'claude-code'
-import { SECRETARY, conversationPathOf, homeOf, proposeCapability, requestSecretary, secretaryDirOf, secretaryReported } from './secretary'
 import type { Growth, Listed, Task } from './types'
 import { dirOf, isRunningRow, nextOf, personNamesOf, rowOfNext, setTaskStatus, STALE_MS, withMailOf, withoutMailOf } from './board'
 import { readText } from './config'
@@ -7,11 +6,10 @@ import { CTX_FILE, DELIVERED, GIVEN_FILE, HELD, HELD_CAP, MAIL_GLYPH, RETRY_MS, 
 import { openTrustWindow } from './delete'
 import { firstLineOf } from './plans'
 import { countOf, inRefTurn, keepSent, refLineOf, reportNumberOf, seeRef, sendNote, sentRefs, writeRefLine } from './refs'
-import { givenCountOf, givenFileCountOf, keepConversation, listSessions, liveOf, recentSessions, sendExecutor, sessionNameOf, startExecutor, stopExecutor, taskFolderOf } from './sessions'
-import { isFullPath, packSnapshot } from './snapshots'
-import { join, keyOf } from './util'
-import type { ModuleManifest } from '../shell/registry'
-import { allModules, isModuleOn, paneModules } from '../shell/registry'
+import { conversationPathOf, givenCountOf, givenFileCountOf, homeOf, keepConversation, listSessions, liveOf, recentSessions, sendExecutor, sessionNameOf, startExecutor, stopExecutor, taskFolderOf } from './sessions'
+import { isFullPath, join, keyOf } from './util'
+import type { ModuleContract } from '../shell/registry'
+import { MANAGER_ID, allModules, isModuleOn, moduleOwnReport, unclashedModules, moduleReportStatuses, moduleSessionOf, moduleSessionReport, moduleSessionReported, moduleSessionsOf, moduleTool, paneModules } from '../shell/registry'
 
 /** Each report of a task's executor session, one JSON line each, appended by the session. */
 const REPORTS_FILE = 'reports.jsonl'
@@ -31,28 +29,21 @@ export async function registerTools($: EngineInterface): Promise<void> {
 }
 
 /** The module (on or off) whose manifest declares a tool. */
-const toolOwnerOf = (tool: string): ModuleManifest | undefined => allModules().find(one => (one.tools ?? []).some(spec => spec.name === tool))
+const toolOwnerOf = (tool: string): ModuleContract | undefined => allModules().find(one => (one.tools ?? []).some(spec => spec.name === tool))
 
 /** A manager's call of one of the tools: the reference number kept, the work done, the answer with the next number. */
 export async function serveTool($: EngineInterface, tool: string, call: Record<string, unknown>): Promise<string> {
   const owner = toolOwnerOf(tool)
   if (owner === undefined) return `No dispatch tool ${tool}.`
   if (!isModuleOn(owner.id)) return `${tool}: the ${owner.label} module is off.`
-  if (tool === 'request_secretary') return requestSecretary($, call)
-  if (tool === 'propose_capability') return proposeCapability($, call, 'manager')
+  // A module's own tool: its answer.
+  if (owner.id !== MANAGER_ID) return (await moduleTool($, owner, tool, call)) ?? `No dispatch tool ${tool}.`
   const asked = typeof call.task === 'string' ? call.task.trim() : ''
   const id = here.board.tasks.find(task => task.id.toLowerCase() === asked.toLowerCase())?.id ?? asked
   if (id === '' || !/^[\w.-]+$/.test(id)) return 'Name the task by its id.'
   const message = typeof call.message === 'string' ? call.message : ''
   if (tool === 'stop_executor') return stopExecutor($, id)
   if (tool === 'open_trust_window') return openTrustWindow($, id)
-  if (tool === 'snapshot_task') {
-    const word = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined)
-    const note = word(call.note)
-    const repo = word(call.repo)
-
-    return (await packSnapshot($, dirOf(id), { id, ...(note === undefined ? {} : { note }), ...(repo === undefined ? {} : { repo }), ...(call.noRepo === true ? { isNoRepo: true } : {}) })).text
-  }
   if (tool !== 'start_executor' && tool !== 'send_executor') return `No dispatch tool ${tool}.`
   if (message.trim() === '') return 'The message is empty.'
   // A task with reports held on its card: nothing reaches its executor until the person presses ● (the report inbox) (the card is locked too).
@@ -85,12 +76,12 @@ export async function selfTask($: EngineInterface): Promise<string> {
   const mine = listed.find(one => (one.sessionId ?? '').toLowerCase() === sessionId)
   const name = (mine?.name ?? '').trim()
   const prefix = sessionNameOf('')
-  // The secretary is known by its folder too: a renamed secretary session is still the secretary.
-  const isSecretaryDir = mine?.cwd !== undefined && keyOf(mine.cwd) === keyOf(secretaryDirOf(here.folder))
-  const asked = name.toLowerCase().startsWith(prefix) ? name.slice(prefix.length) : isSecretaryDir ? SECRETARY : ''
+  // A module's own session is known by its folder too: renamed, it is still that session.
+  const bySession = mine?.cwd === undefined ? undefined : moduleSessionsOf(here.folder, unclashedModules()).find(one => keyOf(one.folder) === keyOf(mine.cwd ?? ''))
+  const asked = name.toLowerCase().startsWith(prefix) ? name.slice(prefix.length) : (bySession?.id ?? '')
   const task = asked === '' ? '' : (here.board.tasks.find(one => one.id.toLowerCase() === asked.toLowerCase())?.id ?? asked)
   here.self = { sessionId, task }
-  if (task !== '' && task !== SECRETARY) await keepConversation($, task, sessionId).catch(() => undefined)
+  if (task !== '' && moduleSessionOf(here.folder, task) === undefined) await keepConversation($, task, sessionId).catch(() => undefined)
 
   return task
 }
@@ -109,18 +100,10 @@ export async function keepSelfCtx($: EngineInterface, id: string): Promise<void>
   await $.fs.write(join(taskFolderOf(id), CTX_FILE), `${JSON.stringify({ ctx: rounded, at: new Date().toISOString() })}\n`)
 }
 
-/** The note path a HANDED_OFF report names. */
-export function handedOffNoteOf(answer: string): string | undefined {
-  if (!/^\s*STATUS:\s*HANDED_OFF\b/m.test(answer)) return undefined
-
-  return /([A-Za-z]:[\\/][^\s`"'<>|]*?\.md|\/[^\s`"'<>|]*?\.md)/.exec(answer)?.[1]
-}
-
 /**
  * An executor session's turn ended: its answer goes to the task's
- * reports.jsonl (the manager is given it), its fill to ctx.json. After a
- * HANDED_OFF report the session clears its conversation and goes on from the
- * note, as the manager does.
+ * reports.jsonl (the manager is given it), its fill to ctx.json; then the
+ * modules on do their part (one may restart the session from what it wrote).
  */
 export async function selfReport($: EngineInterface, answer: string): Promise<void> {
   const id = await selfTask($)
@@ -130,14 +113,7 @@ export async function selfReport($: EngineInterface, answer: string): Promise<vo
   const before = (await readText($, path)) ?? ''
   const row = JSON.stringify({ at: new Date().toISOString(), session: here.self?.sessionId ?? '', answer })
   await $.fs.write(path, `${before}${before === '' || before.endsWith('\n') ? '' : '\n'}${row}\n`)
-  const note = handedOffNoteOf(answer)
-  if (note === undefined) return
-  $.clock.after(500, () => {
-    void (async () => {
-      await $.command.run({ command: 'clear' })
-      await $.prompt.submit({ text: `Continue task ${id} from the hand-off note ${note} (task folder ${taskFolderOf(id)}): read it, brief.md and progress.md, and go on with the work.` })
-    })().catch(() => undefined)
-  })
+  await moduleOwnReport($, id, answer)
 }
 
 /** The reports in a reports.jsonl, oldest first. */
@@ -162,7 +138,7 @@ export const reportTextOf = (id: string, answer: string, lastSent?: number, prob
   const number = reportNumberOf(answer)
   const older = number !== undefined && lastSent !== undefined && number < lastSent ? ` for #${number} (older: #${lastSent} was sent to it since; its answer comes in a report of its own)` : ''
   // A task's report without a NEXT line (an executor on older rules): the mod could not write the row, so the manager does.
-  const isNextMissing = id !== SECRETARY && /^\s*STATUS:\s*(?:DONE|NEEDS_INPUT|BLOCKED)\b/m.test(answer) && nextOf(answer) === undefined
+  const isNextMissing = /^\s*STATUS:\s*(?:DONE|NEEDS_INPUT|BLOCKED)\b/m.test(answer) && nextOf(answer) === undefined
   const noNext = isNextMissing ? "\n\n[dispatch] No NEXT line in this report: the mod left the row's status; write it and its Waiting on yourself." : ''
 
   return `[dispatch] Report from ${id} (its executor session)${older}${problem === undefined ? '' : ` (${problem})`}:\n\n${answer.trim() === '' ? '(an empty final message)' : answer.trim()}${noNext}`
@@ -225,10 +201,9 @@ export function detailsPathOf(answer: string): string | undefined {
 /**
  * Where a report names a Details file that is not there: "details file
  * missing: <path>" (a relative path is the task folder's); else undefined (no
- * Details line, as in a HANDED_OFF report or one under older rules, is fine).
+ * Details line, as in a report a module's STATUS word names, or one under older rules, is fine).
  */
 export async function detailsProblemOf($: EngineInterface, id: string, answer: string): Promise<string | undefined> {
-  if (id === SECRETARY) return undefined
   const named = detailsPathOf(answer)
   if (named === undefined) return undefined
   const path = isFullPath(named) ? named : join(taskFolderOf(id), named)
@@ -274,14 +249,14 @@ export async function releaseHeld($: EngineInterface, id: string): Promise<void>
  * look. A task's report is held on its card (the ✉ key): the manager is given
  * one line for it ("[dispatch] <id> #<n> <STATUS> — report held (✉)") with its
  * "from" line in refs.md, and the report itself only when the person presses
- * ✉ (then it is no longer held). A HANDED_OFF report while nothing is held for
- * the task, and every report of the secretary, is given whole at once, as
- * before. At most HELD_CAP are held per task: a newer one drops the oldest
+ * ✉ (then it is no longer held). A report of a quiet STATUS word (a module's
+ * ReportStatus) while nothing is held for the task, and every report of a
+ * module's own session (ModuleSession), is given whole at once, as before. At most HELD_CAP are held per task: a newer one drops the oldest
  * (it stays in reports.jsonl). Each prompt waits while a turn runs. A report
  * written while the manager was closed is passed in at its next start.
  *
  * A report counts as given (its line, or its whole text) only once the prompt
- * entered: a prompt a hook drops (the hand-off setup holds the keys, say) or a
+ * entered: a prompt a hook drops (a module's popup holds the keys, say) or a
  * submit that fails stops the pass, nothing counted, and the next pass (the
  * refresh tick, a start, /dispatch) tries again from that report, after
  * RETRY_MS (a ✉ press tries at once). What waits is counted per task for the cards.
@@ -307,9 +282,11 @@ export async function deliverReports($: EngineInterface): Promise<void> {
     const now = typeof told === 'number' && Number.isFinite(told) ? told : Date.now()
     let isStopped = now < here.retryAt
     let isAllGiven = true
-    // The tasks, and the secretary (no task, a folder of its own in the manager folder).
-    for (const task of [...here.board.tasks, { id: SECRETARY }]) {
-      const folder = task.id === SECRETARY ? secretaryDirOf(here.folder) : taskFolderOf(task.id)
+    // The tasks, and the sessions the modules on run of their own (no task, a folder of their own).
+    const sessions = moduleSessionsOf(here.folder)
+    for (const task of [...here.board.tasks, ...sessions]) {
+      const session = sessions.find(one => one === task)
+      const folder = session?.folder ?? taskFolderOf(task.id)
       const key = task.id.toLowerCase()
       const isReleasing = here.releasing.delete(key)
       const text = await readText($, join(folder, REPORTS_FILE))
@@ -340,7 +317,7 @@ export async function deliverReports($: EngineInterface): Promise<void> {
       }
       if (stored !== count || kept !== count || JSON.stringify(heldFile ?? []) !== JSON.stringify(held)) await keep()
       // ✉ pressed: the held reports, whole, oldest first; each one given leaves the list.
-      if (isReleasing && task.id !== SECRETARY) {
+      if (isReleasing && session === undefined) {
         let given: string | undefined
         while (held.length > 0) {
           const line = held[0] ?? 0
@@ -365,10 +342,13 @@ export async function deliverReports($: EngineInterface): Promise<void> {
       for (const [at, report] of isStopped ? [] : [...reports.entries()].slice(count)) {
         const status = /^\s*STATUS:\s*([A-Z_]+)/m.exec(report.answer)?.[1]
         const number = reportNumberOf(report.answer) ?? (await sentRefs($))[key]
-        // Held: a task's report; a HANDED_OFF one only behind others held (the order stays); the secretary's never.
-        const isHeld = task.id !== SECRETARY && (status !== 'HANDED_OFF' || held.length > 0)
-        const missing = await detailsProblemOf($, task.id, report.answer)
-        const problem = await handOver($, isHeld ? heldNoticeOf(task.id, report.answer, number, missing) : reportTextOf(task.id, report.answer, (await sentRefs($))[key], missing))
+        // Held: a task's report; one of a quiet STATUS word (a module's) only behind others held (the order stays); a module session's never.
+        const kind = moduleReportStatuses().find(one => one.word === status)
+        const isHeld = session === undefined && (kind?.isQuiet !== true || held.length > 0)
+        // Routed by its owner: a task's report as below; a module session's goes to the module that owns it, which gives what the manager reads.
+        const missing = session === undefined ? await detailsProblemOf($, task.id, report.answer) : undefined
+        const text = session !== undefined ? await moduleSessionReport($, session, report.answer) : isHeld ? heldNoticeOf(task.id, report.answer, number, missing) : reportTextOf(task.id, report.answer, (await sentRefs($))[key], missing)
+        const problem = await handOver($, text)
         if (problem !== undefined) {
           // Not given: not counted. Nothing more this pass (the order stays); the next pass after RETRY_MS tries this report again.
           here.deliveryProblem = problem
@@ -381,10 +361,10 @@ export async function deliverReports($: EngineInterface): Promise<void> {
         if (isHeld) held = [...held, at].slice(-HELD_CAP)
         // A held report: the mod sets the row to needs you, "✉ <STATUS> #<n>" ("⚠ ✉ …" with a warning) in front of Waiting on: the NEXT line's text, else what the row said.
         if (isHeld) await setTaskStatus($, task.id, 'needs you', heldWaitingOf(report.answer, status, number)).catch(() => undefined)
-        // A hand-off restarts the session (it clears and goes on from the note): no stale alarm while it does.
-        if (status === 'HANDED_OFF') here.sentAt[task.id] = Date.now()
+        // A STATUS word after which the session restarts (a module's): no stale alarm while it does.
+        if (kind?.restarts === true) here.sentAt[task.id] = Date.now()
         await keep()
-        if (task.id === SECRETARY) await secretaryReported($, here.folder, report.answer).catch(() => undefined)
+        if (session !== undefined) await moduleSessionReported($, session, report.answer)
         if (status !== undefined && number !== undefined) await inRefTurn(() => writeRefLine($, refLineOf(number, new Date(), `from ${task.id}`, `report ${status}`))).catch(() => undefined)
       }
       if (reports.length > count) {
@@ -515,8 +495,8 @@ export async function stuckCheck($: EngineInterface, tasks: readonly Task[], liv
  * not listed ('stopped'), or listed and idle ('idle'). Working, or waiting on
  * a question in its own session: not stale. The quiet time counts from when
  * it was first seen not working, and never from before the mod last gave it a
- * message (here.sentAt), so a message just sent, a session being woken or a
- * hand-off clearing its conversation is no alarm; a report written ends the
+ * message (here.sentAt), so a message just sent, a session being woken or
+ * one restarting after its report is no alarm; a report written ends the
  * row's running (needs you) within a 5 s look, long before STALE_MS.
  */
 export function staleOf(tasks: readonly Task[], live: Readonly<Record<string, Listed>>, now: number): Record<string, 'stopped' | 'idle'> {

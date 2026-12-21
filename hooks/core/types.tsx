@@ -54,8 +54,8 @@ export type GitState = { changes: boolean; ahead: boolean }
 // stops it through this mod's tools; the session's own copy of this mod finds
 // which task it is (by its name in `claude agents --json`), passes each report
 // to the manager through the task folder (reports.jsonl), keeps its ctx.json
-// and the brief's "- Session:" line, and after a HANDED_OFF report clears its
-// conversation and goes on from the note. It outlives the manager's /clear and
+// and the brief's "- Session:" line, and a module may restart it after its
+// report (clear the conversation and go on). It outlives the manager's /clear and
 // restart: the brief keeps the id it is woken by (`claude --bg --resume`).
 
 export type ExecutorMode = 'session' | 'subagent'
@@ -67,22 +67,6 @@ export type Growth = { size: number; mtimeMs: number; since: number; inTool?: bo
 export type Listed = { id?: string; name?: string; sessionId?: string; status?: string; state?: string; pid?: number; cwd?: string }
 
 export type Note = { date: string; task?: string; text: string; isPinned: boolean; line: string }
-
-export type Snapshot = {
-  id: string
-  taken: string
-  from: string
-  repo: string
-  branch: string
-  head: string
-  note: string
-  row: string
-  questions: string[]
-  /** brief.md, progress.md, hand-off/<note> and the task folder's other files, as they are written back. */
-  files: { name: string; text: string }[]
-  /** The task folder's files left out, each with why (said in the head; nothing to restore). */
-  skipped?: string[]
-}
 
 /** hashes: each changed file's content as planned (git hash-object), null for a file deleted. */
 export type CommitPlan = { repo: string; branch: string; head: string; files: string[]; hashes: Record<string, string | null>; message: string; author: { name: string; email: string }; checks?: string[]; checksTimeoutS?: number }

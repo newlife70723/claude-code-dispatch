@@ -1,7 +1,7 @@
 import type { EngineInterface } from 'claude-code'
 import { here } from './constants'
 import { TAB_CHOICE, shell } from '../shell/state'
-import { paneModules, refreshModule } from '../shell/registry'
+import { paneModules, refreshModule, tabModules } from '../shell/registry'
 
 // ---- the tabs of the manager's pane ----------------------------------------------
 
@@ -9,7 +9,7 @@ import { paneModules, refreshModule } from '../shell/registry'
 export function tabOf(id: unknown): string {
   const wanted = typeof id === 'string' ? id.trim().toLowerCase() : ''
 
-  return paneModules().find(one => one.id === wanted)?.id ?? 'manager'
+  return tabModules().find(one => one.id === wanted)?.id ?? 'manager'
 }
 
 /** Reads the chosen tab from the store, once a run. */
@@ -31,7 +31,7 @@ export async function chooseTab($: EngineInterface, id: string): Promise<string>
   $.ui.invalidate('ui.render')
   void refreshModule($, tab).catch(() => undefined)
 
-  return tab === id.trim().toLowerCase() ? `Tab: ${tab}` : `No tab "${id.trim()}"; the tabs are ${paneModules().map(one => one.id).join(', ')}. Showing ${tab}.`
+  return tab === id.trim().toLowerCase() ? `Tab: ${tab}` : `No tab "${id.trim()}"; the tabs are ${tabModules().map(one => one.id).join(', ')}. Showing ${tab}.`
 }
 
 /** Each module reads what it shows (on the pane's tick and on /dispatch): the chosen tab's, and once each at start. */

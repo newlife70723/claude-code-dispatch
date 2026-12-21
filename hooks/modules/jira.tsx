@@ -1,6 +1,6 @@
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 import type { PixelIcon } from '../core/draw'
-import type { PaneModule } from '../shell/registry'
+import type { ModuleContract } from '../shell/registry'
 import { AMBER, MUTED, here } from '../core/constants'
 import { readText } from '../core/config'
 import { fitCells, join } from '../core/util'
@@ -107,7 +107,7 @@ export const JIRA_ICON: PixelIcon = {
 }
 
 /** The jira module: the tab, its refresh, and the manager's rule for filling it. */
-export function jiraModule(): PaneModule {
+export function jiraModule(): ModuleContract {
   return {
     id: 'jira',
     icon: 'J',
@@ -121,6 +121,8 @@ export function jiraModule(): PaneModule {
       { id: 'tickets', title: 'list and refresh tickets', requires: [] },
       { id: 'task-from-ticket', title: 'make a task from a ticket', requires: ['manager'] },
     ],
+    hooks: ['refresh', 'draw'],
+    words: ['jira tab', 'tickets.json'],
     rules: folder => [
       `- The DISPATCH pane's jira tab shows ${jiraFileOf(folder)}. When the person asks to refresh jira (or about their tickets), read Jira with your Atlassian connector (a JQL the person agrees, e.g. their open tickets) and write that file as {"at": "<ISO time>", "query": "<the JQL>", "tickets": [{"key", "summary", "status", "assignee", "updated", "url"}]} (key, summary and status needed). Never put a token or password in it.`,
     ],

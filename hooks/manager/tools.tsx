@@ -33,22 +33,7 @@ export const MANAGER_TOOLS: ToolSpec[] = [
   },
   {
     name: 'open_trust_window',
-    description: "Opens a terminal window in a task's repo (or, for task \"secretary\", the secretary's folder) running Claude, so the person answers Claude's own folder-trust question. Only after the person said yes.",
-    inputSchema: { type: 'object', properties: { task: { type: 'string', description: 'The task id, or "secretary".' } }, required: ['task'] },
-  },
-  {
-    name: 'snapshot_task',
-    description:
-      'Packs a task into one snapshot file under <task root>\\_snapshots: brief.md (with an exact Repo / worktree line), progress.md, the hand-off note, repo, branch, HEAD, its tasks.md row and open questions. Refuses where anything looks like a secret, and says what and where.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        task: { type: 'string', description: 'The task id.' },
-        note: { type: 'string', description: "The hand-off note's full path (from the executor's HANDED_OFF report). Left out: the newest note in the task folder's hand-off folder." },
-        repo: { type: 'string', description: 'The repo\'s full path, only where the brief\'s "Repo / worktree:" line is not one exact path (the tool says so).' },
-        noRepo: { type: 'boolean', description: 'True for a task with no repo of its own (a brief whose Repo line says none counts as that already).' },
-      },
-      required: ['task'],
-    },
+    description: "Opens a terminal window in a task's repo (or, for a module's own session, the id it gives, that session's folder) running Claude, so the person answers Claude's own folder-trust question. Only after the person said yes.",
+    inputSchema: { type: 'object', properties: { task: { type: 'string', description: 'The task id, or the id of a module\'s own session.' } }, required: ['task'] },
   },
 ]

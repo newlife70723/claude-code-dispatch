@@ -3,7 +3,6 @@ import { needsPerson, readBoard } from './board'
 import { here } from './constants'
 import { checkContext } from './context'
 import { checkGit } from './git'
-import { checkPlaces, checkSetupWatch, findHandoff } from './handoff'
 import { keepColours, publishMarks } from './marks'
 import { checkSessions, deliverReports } from './reports'
 import { keepRootRules } from './sessions'
@@ -34,9 +33,6 @@ export async function refresh($: EngineInterface): Promise<void> {
   if (here.isManager && here.mode === 'session') await checkSessions($).catch(() => undefined)
   await checkContext($).catch(() => undefined)
   await publishMarks($).catch(() => undefined)
-  if (here.isManager) await findHandoff($).catch(() => undefined)
-  await checkSetupWatch($).catch(() => undefined)
-  await checkPlaces($).catch(() => undefined)
   await deliverReports($).catch(() => undefined)
   await readNotes($).catch(() => undefined)
   await refreshModules($).catch(() => undefined)

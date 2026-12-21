@@ -2,24 +2,30 @@ import type { EngineInterface } from 'claude-code'
 import type { Listed } from './types'
 import { findTaskDir, readBoard } from './board'
 import { readText } from './config'
-import { DELIVERED, HELD, MADE_BY_DISPATCH, REF_SENT, here } from './constants'
+import { DELIVERED, HELD, REF_SENT, here } from './constants'
 import { readGit } from './git'
 import { firstLineOf, personSaysYes } from './plans'
 import { stampOf } from './refs'
 import { sessionStateOf } from './reports'
-import { SECRETARY, secretaryDirOf, secretaryHere } from './secretary'
 import { claude, listSessions, liveOf, placeOf, sessionNameOf } from './sessions'
-import { isWindowsPath, join, keyOf } from './util'
+import { isWindowsPath, join, keyOf, listOf } from './util'
+import { moduleSessionOf, moduleTaskGone, moduleTaskGoneClears, moduleTaskGoneKeeps, moduleTrustOpened } from '../shell/registry'
 
 // ---- deleting a task ---------------------------------------------------------
 //
 // DELETE in an open card (once 🗑 on its row), for a discarded task: the task's record goes, recoverably. Its executor session is
 // stopped, its folder moved to <parent>\_trash\<id>-<yyyy-MM-dd-HHmm>, its row
-// taken out of tasks.md, the hand-off entry the mod made for its folder and its
-// counts in the store cleared. The repo, worktree and branches, refs.md and
-// the snapshots are never touched; git is only read, for the warning.
+// taken out of tasks.md, its counts in the store cleared, and each module
+// clears what it made for it (moduleTaskGone). The repo, worktree and
+// branches and refs.md are never touched; git is only read, for the warning.
 
 const TRASH = '_trash'
+
+/** What DELETE and ARCHIVE say they clear and never touch: the core's, and the modules'. */
+const goneLinesOf = (): string[] => [
+  `- Its row leaves tasks.md; ${listOf(['its counts', ...moduleTaskGoneClears()])} are cleared.`,
+  `- Never touched: ${['the repo, worktree and branches', 'refs.md', ...moduleTaskGoneKeeps()].join(', ')}.`,
+]
 
 /** tasks.md without the row whose first cell is `id` (case ignored); every other line as written. */
 export function withoutRow(text: string, id: string): string {
@@ -65,24 +71,6 @@ async function forgetIn($: EngineInterface, key: string, id: string): Promise<vo
   await $.store.set(key, kept).catch(() => undefined)
 }
 
-/** Takes out the hand-off entry the mod made for a task folder (one the person set stays). */
-async function forgetTaskHandoffPlace($: EngineInterface, dir: string): Promise<void> {
-  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
-  if (home === undefined) return
-  const path = join(home, '.claude', 'hand-off-places.json')
-  let places: Record<string, unknown>
-  try {
-    places = JSON.parse((await readText($, path)) ?? '{}') as Record<string, unknown>
-  } catch {
-    return
-  }
-  const key = Object.keys(places).find(one => keyOf(one) === keyOf(dir))
-  const entry = key === undefined ? undefined : places[key]
-  if (key === undefined || entry === null || typeof entry !== 'object' || (entry as { madeBy?: unknown }).madeBy !== MADE_BY_DISPATCH) return
-  delete places[key]
-  await $.fs.write(path, `${JSON.stringify(places, null, 2)}\n`)
-}
-
 /**
  * 🗑 pressed: refused (a toast) while the executor works or waits, a plan
  * waits or reports are unsent; else one question names what happens and
@@ -113,8 +101,7 @@ export async function deleteTask($: EngineInterface, id: string): Promise<string
     '',
     ...(live?.id !== undefined ? [`- Its executor session (${sessionNameOf(id)}) is stopped.`] : []),
     hasDir ? `- Its folder moves to ${trash} (move it back to restore it).` : `- It has no folder (${dir}).`,
-    '- Its row leaves tasks.md; its counts and the hand-off entry the mod made for its folder are cleared.',
-    '- Never touched: the repo, worktree and branches, refs.md, the snapshots.',
+    ...goneLinesOf(),
     ...(warnings.length > 0 ? ['', 'The repo stays as it is:', ...warnings] : []),
   ].join('\n')
   if (!(await personSaysYes($, question, 'Delete', 'Delete'))) return `${id}: not deleted (your answer)`
@@ -128,7 +115,7 @@ export async function deleteTask($: EngineInterface, id: string): Promise<string
   }
   const tasksPath = join(here.folder, 'tasks.md')
   await $.fs.write(tasksPath, withoutRow((await readText($, tasksPath)) ?? '', id))
-  await forgetTaskHandoffPlace($, dir).catch(() => undefined)
+  await moduleTaskGone($, dir).catch(() => undefined)
   await forgetIn($, DELIVERED, id)
   await forgetIn($, HELD, id)
   await forgetIn($, REF_SENT, id)
@@ -148,16 +135,19 @@ export async function deleteTask($: EngineInterface, id: string): Promise<string
 //
 // ARCHIVE in an open card, for a finished (done) task: as delete, but the
 // folder goes to <parent>\_archive\<id>-<yyyy-MM-dd-HHmm> and a row is added
-// to archive.md in the manager folder (id, closed, Jira, branch, outcome,
+// to archive.md in the manager folder (id, closed, ticket, branch, outcome,
 // folder). 🗑 / DELETE stays for discarded tasks (_trash).
 
 const ARCHIVE = '_archive'
+
+/** The other name of the brief's ticket line, as briefs write it now ("- Jira: <key or URL>"); "- Ticket:" is read first. */
+const TICKET_LINE_OTHER = 'Jira'
 
 /** The manager folder's list of archived tasks. */
 export const ARCHIVE_FILE = 'archive.md'
 
 /** The head of a new archive.md. */
-const ARCHIVE_HEAD = '# Archive\n\nTasks archived from the dispatch pane (ARCHIVE), oldest first. Their folders are in `_archive` beside the task folders.\n\n| Id | Closed | Jira | Branch | Outcome | Folder |\n|---|---|---|---|---|---|\n'
+const ARCHIVE_HEAD = '# Archive\n\nTasks archived from the dispatch pane (ARCHIVE), oldest first. Their folders are in `_archive` beside the task folders.\n\n| Id | Closed | Ticket | Branch | Outcome | Folder |\n|---|---|---|---|---|---|\n'
 
 /** Where a task folder goes when its task is archived: `_archive` beside it, the id and the local time as its name. */
 export function archivePathOf(dir: string, id: string, at: Date): string {
@@ -207,14 +197,14 @@ export function outcomeOf(brief: string, progress: string, waiting: string): str
   return oneLineOf(briefValueOf(brief, 'Outcome') ?? nowFirstLineOf(progress) ?? (waiting.trim() === '' ? '-' : waiting))
 }
 
-/** The archive.md row for a task: id, closed, Jira (a link where it is a URL), branch, outcome, folder. */
+/** The archive.md row for a task: id, closed, ticket (the brief's "- Ticket:" line, or its older name; a link where it is a URL), branch, outcome, folder. */
 export function archiveRowOf(id: string, closed: string, brief: string, outcome: string, folder: string): string {
-  const jira = briefValueOf(brief, 'Jira')
-  const jiraCell = jira === undefined || /^none$/i.test(jira) ? '-' : /^https?:\/\//i.test(jira) ? `[${jira.replace(/.*\//, '')}](${jira})` : oneLineOf(jira, 60)
+  const ticket = briefValueOf(brief, 'Ticket') ?? briefValueOf(brief, TICKET_LINE_OTHER)
+  const ticketCell = ticket === undefined || /^none$/i.test(ticket) ? '-' : /^https?:\/\//i.test(ticket) ? `[${ticket.replace(/.*\//, '')}](${ticket})` : oneLineOf(ticket, 60)
   // The branch name alone: the first token of the brief's "- Branch:" line, before any space or "(" (notes such as "(merged into …)" left out).
   const branch = briefValueOf(brief, 'Branch')?.trim().split(/[\s(]/)[0] ?? ''
 
-  return `| ${id} | ${closed} | ${jiraCell} | ${branch === '' ? '-' : oneLineOf(branch, 80)} | ${outcome} | ${folder} |`
+  return `| ${id} | ${closed} | ${ticketCell} | ${branch === '' ? '-' : oneLineOf(branch, 80)} | ${outcome} | ${folder} |`
 }
 
 /** Moves a task folder, the parent made first (PowerShell Move-Item for a Windows path, else mkdir and mv); undefined when done, else why not. */
@@ -271,8 +261,7 @@ export async function archiveTask($: EngineInterface, id: string): Promise<strin
     hasDir ? `- Its folder moves to ${to}.` : `- It has no folder (${dir}).`,
     `- This row is added to ${join(here.folder, ARCHIVE_FILE)}:`,
     `  ${row}`,
-    '- Its row leaves tasks.md; its counts and the hand-off entry the mod made for its folder are cleared.',
-    '- Never touched: the repo, worktree and branches, refs.md, the snapshots.',
+    ...goneLinesOf(),
     ...(warnings.length > 0 ? ['', 'The repo stays as it is:', ...warnings] : []),
   ].join('\n')
   if (!(await personSaysYes($, question, 'Archive', 'Archive'))) return `${id}: not archived (your answer)`
@@ -289,7 +278,7 @@ export async function archiveTask($: EngineInterface, id: string): Promise<strin
   await $.fs.write(archivePath, `${before}${before.endsWith('\n') ? '' : '\n'}${row}\n`)
   const tasksPath = join(here.folder, 'tasks.md')
   await $.fs.write(tasksPath, withoutRow((await readText($, tasksPath)) ?? '', id))
-  await forgetTaskHandoffPlace($, dir).catch(() => undefined)
+  await moduleTaskGone($, dir).catch(() => undefined)
   await forgetIn($, DELIVERED, id)
   await forgetIn($, HELD, id)
   await forgetIn($, REF_SENT, id)
@@ -324,19 +313,19 @@ const TERMINAL_SCRIPT = [
 
 /** open_trust_window: a window (PowerShell on Windows, Terminal on macOS) running claude in the folder to trust, so the person answers Claude's own trust question. */
 export async function openTrustWindow($: EngineInterface, id: string): Promise<string> {
-  // Task "secretary": the secretary's own folder.
-  const isSecretary = id.toLowerCase() === SECRETARY && here.folder !== undefined
-  const place = isSecretary ? { cwd: secretaryDirOf(here.folder as string) } : await placeOf($, id)
+  // A module's own session (no task): its own folder.
+  const session = moduleSessionOf(here.folder, id)
+  const place = session !== undefined ? { cwd: session.folder } : await placeOf($, id)
   if (place === undefined) return `${id}'s brief.md names no repo.`
-  const cwd = isSecretary ? place.cwd : (here.untrusted[id.toLowerCase()] ?? trustDirOf(place.cwd))
+  const cwd = session !== undefined ? place.cwd : (here.untrusted[id.toLowerCase()] ?? trustDirOf(place.cwd))
   const argv = isWindowsPath(cwd)
     ? ['powershell.exe', '-NoProfile', '-Command', `Start-Process powershell.exe -WorkingDirectory '${cwd.replace(/'/g, "''")}' -ArgumentList '-NoExit','-Command','claude'`]
     : ['osascript', ...TERMINAL_SCRIPT, cwd]
   // macOS asks the person once whether Terminal may be controlled: time to answer.
   const ran = await $.process.run(argv, { timeoutMs: isWindowsPath(cwd) ? 30_000 : 120_000 }).catch(() => undefined)
-  // The secretary is tried again at the next look, not after the usual wait.
-  if (isSecretary) secretaryHere.triedAt = 0
+  // Its module is told (it may try the session again at once).
+  if (session !== undefined) await moduleTrustOpened($, session)
   if (ran === undefined || ran.exitCode !== 0) return `No window could be opened. The person can run claude in ${cwd} themselves and accept its trust question.`
 
-  return `A window opened in ${cwd} running Claude. The person accepts its trust question there, then types /exit. ${isSecretary ? 'Then the mod starts the secretary and sends the waiting request by itself (within a few minutes).' : 'Then start the executor again.'}`
+  return `A window opened in ${cwd} running Claude. The person accepts its trust question there, then types /exit. ${session?.afterTrust ?? 'Then start the executor again.'}`
 }

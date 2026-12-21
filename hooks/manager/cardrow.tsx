@@ -130,23 +130,24 @@ export const faintOf = (bar: string): string => mix(bar, BASE, 1 - FAINT_SHARE)
 export const PANEL_MUTED = '#a0a7b8'
 
 /**
- * The open card's info table (README, Design: info tables): the label column on 24 % of the task's colour,
- * its words a light grey (4.5:1 there on every pool colour, not bold: quieter than an action chip's dark
- * bold ink on the full tint); the values in the light ink on bands alternating 14 % and 19 % by row
- * (7:1 at least), so each row stands apart without a line (#2212 C: a terminal underline takes the
- * text's colour, so a faint line cannot be drawn). INFO_BANDED false: every value on 14 %.
+ * The open card's info table (README, Design: info tables): a checkerboard of two grounds of the task's
+ * colour, deep (24 %) and light (14 %) (#2279): in a row the label and its value take one each, the next
+ * row the other way round (the first row: label deep, value light), so each row and each column stands
+ * apart without a line (a terminal underline takes the text's colour, so a faint line cannot be drawn).
+ * The labels' words a light grey, not bold (quieter than an action chip's dark bold ink on the full tint;
+ * 4.5:1 on both grounds on every pool colour); the values in the light ink (6.1:1 at least). A value of
+ * several lines keeps its row's two grounds. INFO_BANDED false: every row as the first.
  */
-export const INFO_LABEL_SHARE = 0.24
-export const INFO_BAND_SHARES = [0.14, 0.19] as const
+export const INFO_DEEP_SHARE = 0.24
+export const INFO_LIGHT_SHARE = 0.14
 export const INFO_LABEL_INK = '#bac1cd'
 export const INFO_BANDED = true
-export const infoLookOf = (colour: string, isBanded = INFO_BANDED) => ({
-  label: mix(colour, BASE, 1 - INFO_LABEL_SHARE),
-  labelInk: INFO_LABEL_INK,
-  bands: (isBanded ? INFO_BAND_SHARES : INFO_BAND_SHARES.slice(0, 1)).map(share => mix(colour, BASE, 1 - share)),
-  ink: INK,
-  labelCells: 9,
-})
+export const infoLookOf = (colour: string, isBanded = INFO_BANDED) => {
+  const deep = mix(colour, BASE, 1 - INFO_DEEP_SHARE)
+  const light = mix(colour, BASE, 1 - INFO_LIGHT_SHARE)
+
+  return { labels: isBanded ? [deep, light] : [deep], labelInk: INFO_LABEL_INK, bands: isBanded ? [light, deep] : [light], ink: INK, labelCells: 9 }
+}
 
 /** What the box says and how its ground fills. */
 export type BoxInput = {

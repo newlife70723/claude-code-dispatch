@@ -3,9 +3,10 @@ import { writePreset } from './permissions'
 import type { ExecutorMode, Listed } from './types'
 import { dirOf, isInManager, setTaskStatus, withoutMailOf } from './board'
 import { envFolder, readText } from './config'
-import { EXECUTOR_RULES_FILE, EXECUTOR_SETTINGS_FILE, MADE_BY_DISPATCH, REPO_MD_CHOICE, SESSION_LINE, SHARED_RULES, TOOL_PREFIX, here } from './constants'
+import { EXECUTOR_RULES_FILE, EXECUTOR_SETTINGS_FILE, REPO_MD_CHOICE, SESSION_LINE, SHARED_RULES, TOOL_PREFIX, here } from './constants'
 import { trustDirOf } from './delete'
-import { isWindowsPath, join, keyOf } from './util'
+import { moduleRestartAdvice, moduleTaskFirstReads, moduleTaskFolderHolds, moduleTaskStarted } from '../shell/registry'
+import { isWindowsPath, join, listOf } from './util'
 
 const EXECUTOR_MODES: readonly ExecutorMode[] = ['session', 'subagent']
 
@@ -85,7 +86,7 @@ const LIST_REUSE_MS = 2_000
 /**
  * The running sessions, read once per look (a refresh, /dispatch, a tab
  * chosen, each of which clears the shared list first) and shared by what it
- * shows: the cards' sessions and the secretary tab; never older than
+ * shows: the cards' sessions and the modules' tabs; never older than
  * LIST_REUSE_MS. Starting, waking and stopping read the list fresh
  * (listSessions), and any other claude command clears the shared one.
  */
@@ -125,7 +126,7 @@ export async function waitListed($: EngineInterface, isIt: (one: Listed) => bool
 
 /**
  * A brief's "- Session:" line: the id the session is woken by (its first
- * conversation's), then its conversations, the newest first (a hand-off in
+ * conversation's), then its conversations, the newest first (a restart in
  * place starts a new one). Undefined where the line names none.
  */
 export function sessionOf(brief: string): { resume: string; conversations: string[] } | undefined {
@@ -162,6 +163,14 @@ export function withSessionLine(brief: string, line: string): string {
 
   return `${brief.replace(/\n*$/, '')}\n${line}\n`
 }
+
+/** The home folder (USERPROFILE, else HOME), where Claude keeps conversations and background jobs. */
+export async function homeOf($: EngineInterface): Promise<string | undefined> {
+  return (await $.env.get('USERPROFILE').catch(() => undefined)) ?? (await $.env.get('HOME').catch(() => undefined))
+}
+
+/** Where Claude keeps a session's conversation: <home>\.claude\projects\<its folder, each sign but letters and digits as ->\<id>.jsonl. */
+export const conversationPathOf = (home: string, dir: string, sessionId: string): string => join(home, '.claude', 'projects', dir.replace(/[^A-Za-z0-9]/g, '-'), `${sessionId.toLowerCase()}.jsonl`)
 
 export const taskFolderOf = (id: string): string => dirOf(id)
 
@@ -244,9 +253,9 @@ export function taskClaudeMdOf(id: string, repos: readonly string[], isRepoMdOn:
     '',
     '(Written by the dispatch mod each time the executor starts; changes here are not kept.)',
     '',
-    `You are the executor of task ${id}. This folder is its task folder: brief.md, progress.md, hand-off notes and reports.`,
+    `You are the executor of task ${id}. This folder is its task folder: ${listOf(['brief.md', 'progress.md', ...moduleTaskFolderHolds(), 'reports'])}.`,
     '',
-    'Before anything else, read brief.md and progress.md in this folder, and the newest note in hand-off\\ if there is one.',
+    `Before anything else, read brief.md and progress.md in this folder${moduleTaskFirstReads().map(one => `, and ${one}`).join('')}.`,
     ...(repos.length > 0 ? ['', `The task's repo${repos.length > 1 ? 's' : ''}, added to this session: ${repos.join(', ')}. Work there.`] : []),
     ...(repos.length > 0 && !isRepoMdOn ? [`Read the CLAUDE.md of ${repos.length > 1 ? 'each repo' : 'the repo'} too, where there is one.`] : []),
     '',
@@ -266,32 +275,6 @@ export async function keepRootRules($: EngineInterface): Promise<void> {
   const path = join(here.taskRoot, 'CLAUDE.md')
   const text = rootClaudeMdOf(rulesPath, rules)
   if ((await readText($, path)) !== text) await $.fs.write(path, text)
-}
-
-/**
- * The hand-off settings of a task folder, where it has none yet: those of
- * its repo (else of the manager folder), with the notes in the task folder's
- * hand-off folder. The hand-off mod in the executor's session reads them (its
- * project is the task folder), its auto hand-off too.
- */
-async function keepTaskHandoffPlace($: EngineInterface, dir: string, repo: string | undefined): Promise<void> {
-  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
-  if (home === undefined) return
-  const path = join(home, '.claude', 'hand-off-places.json')
-  let places: Record<string, unknown> = {}
-  try {
-    const parsed: unknown = JSON.parse((await readText($, path)) ?? '{}')
-    if (parsed !== null && typeof parsed === 'object') places = parsed as Record<string, unknown>
-  } catch {
-    return
-  }
-  const entryOf = (folder: string | undefined): unknown => (folder === undefined ? undefined : Object.entries(places).find(([key]) => keyOf(key) === keyOf(folder))?.[1])
-  if (entryOf(dir) !== undefined) return
-  const base = entryOf(repo) ?? entryOf(here.folder)
-  const notes = join(dir, 'hand-off')
-  // Marked as made by the mod: the person has not set this task's own settings yet (hand-off's setup writes them without the mark).
-  places[dir.replace(/[\\/]+$/, '').toLowerCase()] = { ...(base !== null && typeof base === 'object' ? (base as Record<string, unknown>) : {}), folder: notes, madeBy: MADE_BY_DISPATCH }
-  await $.fs.write(path, `${JSON.stringify(places, null, 2)}\n`)
 }
 
 /** With DISPATCH_FOLDER set (a manager run with --plugin-dir), executors load this same copy of the mod; else nothing. */
@@ -324,7 +307,7 @@ const modelArgs = (): string[] => (here.model === 'inherit' ? [] : ['--model', h
 
 /**
  * The options an executor session is started with, kept in its task folder
- * (hidden, so snapshots leave it out): a woken session keeps these (a wake
+ * (hidden, so a copy of the folder may leave it out): a woken session keeps these (a wake
  * passes no flag, or it would start a copy), so a wake compares them with
  * the options in force now.
  */
@@ -379,7 +362,8 @@ export async function startExecutor($: EngineInterface, id: string, message: str
   if (place.isTaskDir) {
     const isRepoMdOn = (await $.store.get(REPO_MD_CHOICE).catch(() => undefined)) !== 'off'
     await $.fs.write(join(cwd, 'CLAUDE.md'), taskClaudeMdOf(id, addDirs, isRepoMdOn)).catch(() => undefined)
-    if (here.hasHandoff) await keepTaskHandoffPlace($, cwd, addDirs[0]).catch(() => undefined)
+    // The modules on do their part for a task folder.
+    await moduleTaskStarted($, cwd, addDirs[0]).catch(() => undefined)
     await keepRootRules($).catch(() => undefined)
   }
   const ran = await claude(
@@ -446,7 +430,7 @@ export async function sendExecutor($: EngineInterface, id: string, message: stri
     woke = ' (woken from its saved session first)'
     const differs = startDifferenceOf(await keptStartOf($, id), await startOptionsOf($))
     if (differs !== '')
-      woke += `. It still runs with the options it was started with: ${differs}. A wake cannot change them; to use the new ones, have it hand off, stop it, and start a new executor from the note`
+      woke += `. It still runs with the options it was started with: ${differs}. A wake cannot change them; to use the new ones, ${moduleRestartAdvice() ?? 'stop it and start a new executor'}`
   }
   const sent = await $.session.send({ to: name, text: message }).catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
   if (sent.isDelivered) await markRunning($, id)

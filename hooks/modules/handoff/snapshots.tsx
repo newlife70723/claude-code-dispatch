@@ -1,11 +1,14 @@
 import type { EngineInterface } from 'claude-code'
-import type { Snapshot } from './types'
-import { progressOf, readBoard } from './board'
-import { readText } from './config'
-import { COMMIT_PLAN_FILE, DELIVERED, GIVEN_FILE, PUSH_PLAN_FILE, SNAPSHOTS, here } from './constants'
-import { stampOf } from './refs'
-import { reposOf } from './sessions'
-import { join } from './util'
+import { dirOf, progressOf, readBoard } from '../../core/board'
+import { readText } from '../../core/config'
+import { COMMIT_PLAN_FILE, DELIVERED, GIVEN_FILE, PUSH_PLAN_FILE, here } from '../../core/constants'
+import { gitLine } from '../../core/git'
+import { stampOf } from '../../core/refs'
+import { reposOf } from '../../core/sessions'
+import { folderNameOf, isFullPath, join } from '../../core/util'
+import type { Snapshot } from './constants'
+import { SNAPSHOTS } from './constants'
+import { handoffState } from './logic'
 
 /** What 📸 puts in the prompt: the manager has the executor hand off, then packs the task. */
 export const snapshotText = (id: string): string => `Snapshot ${id}`
@@ -207,19 +210,6 @@ export function exactRepoOf(brief: string): string | undefined {
   const rest = repos.reduce((left, one) => left.replace(one, ''), value).replace(/[\s,;\\/.]+/g, '')
 
   return repos.length > 0 && rest === '' ? repos[0] : undefined
-}
-
-export const isFullPath = (path: string): boolean => /^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(path)
-
-export const folderNameOf = (path: string): string => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? ''
-
-/** One line of git's answer in `repo`, or undefined where git failed there. */
-export async function gitLine($: EngineInterface, repo: string, args: string[]): Promise<string | undefined> {
-  const ran = await $.process.run(['git', ...args], { cwd: repo, timeoutMs: 30_000 }).catch(() => undefined)
-  if (ran === undefined || ran.exitCode !== 0) return undefined
-  const line = ran.stdout.trim().split(/\r?\n/)[0]?.trim() ?? ''
-
-  return line === '' ? undefined : line
 }
 
 /** The newest .md in `folder` (a task's hand-off folder), undefined where none. */
@@ -424,15 +414,15 @@ export async function restoreSnapshot($: EngineInterface, path: string, isAnyway
 
 /** ≡ RESTORE: the pane lists the snapshots to choose from. */
 export async function openRestoreList($: EngineInterface): Promise<void> {
-  here.restoreList = await listSnapshots($)
-  here.isRestoreOpen = true
-  here.note = here.taskRoot === undefined ? 'Choose where task folders go first (FOLDER › tasks ✎): snapshots are kept under it.' : here.restoreList.length === 0 ? `No snapshots in ${join(here.taskRoot, SNAPSHOTS)} yet.` : ''
+  handoffState.restoreList = await listSnapshots($)
+  handoffState.isRestoreOpen = true
+  here.note = here.taskRoot === undefined ? 'Choose where task folders go first (FOLDER › tasks ✎): snapshots are kept under it.' : handoffState.restoreList.length === 0 ? `No snapshots in ${join(here.taskRoot, SNAPSHOTS)} yet.` : ''
   $.ui.invalidate('ui.render')
 }
 
 /** A snapshot chosen in the list: restored, or why not, in the pane's note. */
 export async function chooseSnapshot($: EngineInterface, path: string): Promise<void> {
-  here.isRestoreOpen = false
+  handoffState.isRestoreOpen = false
   const said = await restoreSnapshot($, path, false)
   here.note = said
   $.ui.toast(said.split('\n')[0] ?? said)
@@ -450,4 +440,39 @@ export function snapshotArgsOf(args: string): { target: string; note?: string; r
   const [target = '', note] = rest
 
   return { target, ...(note === undefined ? {} : { note }), ...(repo === undefined ? {} : { repo }), ...(isNoRepo ? { isNoRepo } : {}) }
+}
+
+/** /dispatch snapshot <task id | task folder> [note] [--repo <path> | --no-repo]: the task packed (the Hand-off module's command). */
+export async function snapshotCommand($: EngineInterface, rest: string): Promise<string> {
+  const asked = snapshotArgsOf(rest)
+  if (asked.target === '') return 'Usage: /dispatch snapshot <task id | task folder> [hand-off note] [--repo <full path> | --no-repo]'
+  if (here.folder === undefined) return 'No manager folder yet: choose one in the DISPATCH pane.'
+  here.board = await readBoard($, here.folder, here.chosen)
+  const known = here.board.tasks.find(task => task.id.toLowerCase() === asked.target.toLowerCase())
+  const dir = isFullPath(asked.target) ? asked.target : known !== undefined ? dirOf(known.id) : asked.target
+  const packed = await packSnapshot($, dir, {
+    ...(known === undefined ? {} : { id: known.id }),
+    ...(asked.note === undefined ? {} : { note: asked.note }),
+    ...(asked.repo === undefined ? {} : { repo: asked.repo }),
+    ...(asked.isNoRepo === true ? { isNoRepo: true } : {}),
+  })
+
+  return packed.text
+}
+
+/** /dispatch restore [<snapshot> [anyway]]: no path lists the snapshots in the pane (open: whether the pane was opened for it). */
+export async function restoreCommand($: EngineInterface, rest: string, open: () => Promise<void>): Promise<string> {
+  const words = [...rest.matchAll(/"([^"]*)"|(\S+)/g)].map(match => match[1] ?? match[2] ?? '')
+  const isAnyway = words.at(-1)?.toLowerCase() === 'anyway'
+  const path = (isAnyway ? words.slice(0, -1) : words).join(' ').trim()
+  if (path === '') {
+    await openRestoreList($)
+    await open()
+
+    return handoffState.restoreList.length === 0 ? `No snapshots in ${here.taskRoot === undefined ? '<task root>' : join(here.taskRoot, SNAPSHOTS)} yet.` : 'Choose a snapshot in the DISPATCH pane.'
+  }
+  if (here.folder === undefined) return 'No manager folder yet: choose one in the DISPATCH pane.'
+  here.board = await readBoard($, here.folder, here.chosen)
+
+  return restoreSnapshot($, path, isAnyway)
 }

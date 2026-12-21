@@ -18,15 +18,6 @@ export const MUTED = '#8b93a5'
 export const WAITING = '#6f8db5'
 
 /**
- * The hand-off key on a task card, first of its keys (» ✓ ↑), where the hand-off mod is
- * installed and the person said yes to it: the task's executor writes a
- * hand-off note in its task folder and stops; the next executor goes on from
- * it. One cell (it was the emoji », which Windows Terminal draws at a width of
- * its own): its slot is ' » ', three cells, as every key on the row.
- */
-export const HANDOFF_GLYPH = '»'
-
-/**
  * The report inbox on a task card, left of » (its key draws MAIL_KEY_GLYPH: '●3 ', amber), shown only
  * while the task has reports held: an executor's report is kept on its card,
  * the manager gets one line; pressing it gives the manager the held reports.
@@ -52,9 +43,6 @@ export const MODE_CHOICE = 'executor-mode'
 export const REF_COUNTER = 'ref-counter'
 export const REF_AGENTS = 'ref-agents'
 
-/** The $.store key of the person's answer to "Use hand-off from DISPATCH?": 'on' or 'off'; unset, the pane asks. */
-export const HANDOFF_CHOICE = 'handoff'
-
 /** What `/dispatch model` takes: the Agent tool's aliases, or `inherit` (the manager's own model). */
 export const EXECUTOR_MODELS = ['opus', 'sonnet', 'haiku', 'fable', 'inherit'] as const
 
@@ -71,9 +59,6 @@ export const here = {
   isPicking: false,
   /** What the pane says under the choice: the folder window failed, and so on. */
   note: '',
-  /** ≡ RESTORE pressed: the snapshot files listed to choose from (open while isRestoreOpen). */
-  restoreList: [] as string[],
-  isRestoreOpen: false,
   /** The manager folder comes from DISPATCH_FOLDER for this session: manager ✎ cannot change it. */
   isPinned: false,
   board: { tasks: [], repos: {}, lastCtx: {}, executors: {}, agentIds: {}, sessions: {}, dirs: {} } as Board,
@@ -92,7 +77,7 @@ export const here = {
   growth: {} as Record<string, Growth>,
   /** Since when (ms) a running task's session was first seen not working, until it works again. */
   quietSince: {} as Record<string, number>,
-  /** When the mod last gave a task's executor a message (send/start) or a hand-off restarted it: the stale check waits STALE_MS from then. */
+  /** When the mod last gave a task's executor a message (send/start) or a report restarted it: the stale check waits STALE_MS from then. */
   sentAt: {} as Record<string, number>,
   /** This session as an executor: its task, for the session id it was found under; task '' where it is none. */
   self: undefined as { sessionId: string; task: string } | undefined,
@@ -131,7 +116,7 @@ export const here = {
   chosen: undefined as string | undefined,
   /** The task whose card is open (its chevron pressed); none at the start: every card shows its label and status only. */
   expanded: undefined as string | undefined,
-  /** The tab each card's panel shows (TASK or HAND-OFF), kept while the pane runs; none: TASK. */
+  /** The tab each card's panel shows (TASK or a module's), kept while the pane runs; none: TASK. */
   panelTabs: {} as Record<string, string>,
   /** The tab each card's progress panel shows (NOW, NEXT or ASK), kept while the pane runs; none: NOW. */
   progressTabs: {} as Record<string, 'now' | 'next' | 'ask'>,
@@ -156,18 +141,6 @@ export const here = {
   /** The executors that reported (their turn ended) and have not answered since: their number is the kept one, not live. */
   reported: new Set<string>(),
   needs: new Set<string>(),
-  /** The hand-off mod is installed: its /handoff is listed. */
-  hasHandoff: false,
-  /** The person's answer to "Use hand-off from DISPATCH?" (kept in $.store); undefined: not asked yet. */
-  handoffChoice: undefined as 'on' | 'off' | undefined,
-  /** The setup key's watch on one repo's hand-off settings, while the popup may be open. */
-  setupWatch: undefined as { id: string; repo: string; before: string; until: number } | undefined,
-  /** The hand-off mod's places file as last read (only while hand-off is on), for the open card's HAND-OFF panel. */
-  places: '{}',
-  /** The executors already told to hand off at this crossing of their repo's auto fill. */
-  autoSaid: new Set<string>(),
-  /** An executor session told itself to hand off at this crossing of its task's auto fill. */
-  selfAutoSaid: false,
 }
 
 /**
@@ -184,9 +157,6 @@ export const REF_SENT = 'ref-sent'
 
 /** The number the manager wrote in front of a message to an executor. */
 export const SENT_REF_NUMBER = /^\s*\[#(\d+)\]/
-
-/** The mark on a task folder's hand-off entry that the mod made by itself at the executor's start: not set by the person yet. */
-export const MADE_BY_DISPATCH = 'dispatch'
 
 /**
  * The file beside a task's progress.md that keeps its executor's context fill
@@ -242,15 +212,6 @@ export const PIN_GLYPH = '📌'
 export const PIN_KEY_GLYPH = '◆'
 export const UNPIN_KEY_GLYPH = '◇'
 
-// ---- snapshots ----------------------------------------------------------------
-//
-// A task packed into one readable file, <task root>\_snapshots\<id>-<date>-<time>.md:
-// its brief.md (with an exact "Repo / worktree:" line), progress.md and hand-off
-// note, the repo, branch and HEAD, its tasks.md row and its open questions.
-// /dispatch restore (or ≡ RESTORE) brings it back as <task root>\<id>.
-
-export const SNAPSHOTS = '_snapshots'
-
 // ---- commit and push, run by the mod on the person's press ----------------
 //
 // An executor never commits or pushes: on "Commit <id>" / "Push <id>" it
@@ -287,19 +248,10 @@ export const CHOOSING = ' CHOOSING… '
 
 export const NEW_TASK = ' + NEW TASK '
 
-export const HANDOFF_YES = ' YES '
-
-export const HANDOFF_NO = ' NOT NOW '
-
-/** The key in the open card's HAND-OFF tab: does what » does ("Hand off <id>" in the prompt). */
-export const HANDOFF_KEY = ' HAND-OFF '
-
-/** The open card's keys under its header: snapshot (once 📸 on the row), archive (a done task) and delete (once 🗑 on the row). */
-export const SNAPSHOT_KEY = ' SNAPSHOT '
+/** The open card's own action rows: archive (a done task) and delete (once 🗑 on the row); a module's rows come first. */
 export const ARCHIVE_KEY = ' ARCHIVE '
 export const DELETE_KEY = ' DELETE '
 /** The glyphs at the right end of the open card's action rows (README, Design: action rows): one cell each, text glyphs (no emoji form). */
-export const SNAPSHOT_GLYPH = '◎'
 export const ARCHIVE_GLYPH = '▤'
 export const DELETE_GLYPH = '✕'
 
@@ -319,8 +271,6 @@ export const PREFIX = /^\[[^\]\s]+\]\s*/
 
 /** What ＋ on the NOTES header puts in the prompt: the person types the note and sends it. */
 export const NOTE_COMMAND = '/dispatch note '
-
-export const RESTORE_KEY = ' ≡ RESTORE '
 
 /** What an icon of a tab not chosen is dimmed toward: the dark of the pane. */
 export const PANE_DIM = '#1a1b26'

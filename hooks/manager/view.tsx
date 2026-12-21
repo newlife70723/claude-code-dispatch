@@ -1,29 +1,27 @@
 import type { EngineInterface, RenderChildren, RenderElement, RenderInput } from 'claude-code'
 import type { Look, Note } from '../core/types'
-import { commitText, handoffText, isDone, isGitReady, lookOf, needsPerson, pushText, rankOf, readBoard, taskPrefix } from '../core/board'
-import { AMBER, DELIVERED, DISMISSED, GREEN, HANDOFF_CHOICE, HANDOFF_GLYPH, HELD, MAIL_GLYPH, MODEL_CHOICE, MODE_CHOICE, MUTED, PIN_GLYPH, REF_AGENTS, REF_COUNTER, REF_SENT, REPO_MD_CHOICE, RETRY_MS, here } from '../core/constants'
+import { commitText, isDone, isGitReady, lookOf, needsPerson, pushText, rankOf, readBoard, taskPrefix } from '../core/board'
+import { AMBER, DELIVERED, DISMISSED, GREEN, HELD, MAIL_GLYPH, MODEL_CHOICE, MODE_CHOICE, MUTED, PIN_GLYPH, REF_AGENTS, REF_COUNTER, REF_SENT, REPO_MD_CHOICE, RETRY_MS, here } from '../core/constants'
 import { archiveRefusalOf, archiveTask, deleteRefusalOf, deleteTask } from '../core/delete'
 import { keyRowsOf } from '../core/draw'
 import { readGit } from '../core/git'
-import { changeHandoffSettings, chooseHandoff, handoffPlaceOf, isHandoffOn, isHandoffSetFor, pressHandoff, settingsPartsOf } from '../core/handoff'
 import { assign, browseTaskRoot, pickFolder } from '../core/manager'
 import { edgeColourOf } from '../core/marks'
 import { commitByPlan, pushByPlan } from '../core/plans'
 import { refresh } from '../core/refresh'
 import { errorTextOf } from '../core/refs'
 import { heldCountOf, isHeldWarnedOf, releaseHeld, sessionStateOf } from '../core/reports'
-import { chooseSnapshot, folderNameOf, openRestoreList, snapshotText } from '../core/snapshots'
 import { cellsOf, fit, fitCells } from '../core/util'
 import { MAIL_KEY_GLYPH, PIN_KEY_GLYPH, UNPIN_KEY_GLYPH } from '../core/constants'
 import { boxCellsOf, chipCellsOf, chipGroundOf, chipTextOf, ageOf, barColourOf, BASE, faintOf, PANEL_MUTED, gaugeBoxOf, infoLookOf, mix, inkOn, isLoudKind, movedAtOf, statusOf } from './cardrow'
 import type { Run } from './cardrow'
 import { withoutMailOf } from '../core/board'
-import { CALM, CHOOSE, CHOOSING, COMMIT_GLYPH, FRAME_CELLS, HANDOFF_KEY, HANDOFF_NO, HANDOFF_YES, NEW_TASK, NEW_TASK_TEXT, NOTE_COMMAND, PREFIX, PUSH_GLYPH, RESTORE_KEY, TRACK, USE_THIS } from '../core/constants'
+import { CALM, CHOOSE, CHOOSING, COMMIT_GLYPH, FRAME_CELLS, NEW_TASK, NEW_TASK_TEXT, NOTE_COMMAND, PREFIX, PUSH_GLYPH, TRACK, USE_THIS } from '../core/constants'
 import { changeNote } from './notes'
 import type { PixelIcon } from '../core/draw'
-import type { CardKey, CardTab, PaneModule } from '../shell/registry'
-import { MANAGER_ID, cardKeysOf, cardTabsOf, drawCardKey, drawCardTab } from '../shell/registry'
-import { ARCHIVE_GLYPH, ARCHIVE_KEY, DELETE_GLYPH, DELETE_KEY, SNAPSHOT_GLYPH, SNAPSHOT_KEY } from '../core/constants'
+import type { CardKey, ModuleContract } from '../shell/registry'
+import { MANAGER_ID, cardKeysOf, cardTabsOf, drawCardActions, drawCardKey, drawCardTab, drawModuleNotices, drawModuleTopLists, moduleCardActionLabels, moduleTopKeys } from '../shell/registry'
+import { ARCHIVE_GLYPH, ARCHIVE_KEY, DELETE_GLYPH, DELETE_KEY } from '../core/constants'
 import { archivePathOf, trashPathOf } from '../core/delete'
 import { join } from '../core/util'
 import { RED } from '../core/board'
@@ -36,7 +34,7 @@ import { MANAGER_TOOLS } from './tools'
 /**
  * The Manager's view (the core's own tab, always there): the FOLDER panel
  * (manager folder, task root), NOTES, the counters and the status strip,
- * NEW TASK and RESTORE, the cards. Before the manager folder is chosen, or
+ * NEW TASK and the modules' top keys, the cards. Before the manager folder is chosen, or
  * in a session that is not the manager, it gives a "gate" view the shell
  * draws alone (no tab strip). It talks to the shell only through the design
  * kit and this answer; the shell never reaches into it.
@@ -46,7 +44,7 @@ export type ManagerView = { gate: RenderElement } | { body: () => RenderChildren
 export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: DesignKit, room: number): ManagerView {
     const { Box, Text, Button } = $.ui.resolve(e)
     const { chip, keyButton, blockKeyOf, keyCellsOf, labelIn, keyOf, panelOf, groundPanelOf, actionRowOf, infoTableOf, panelLine } = kit
-    /** The work: tiles, the strip, then `between` (the NEW TASK and RESTORE keys), the tasks, the one chosen. */
+    /** The work: tiles, the strip, then `between` (NEW TASK and the modules' top keys), the tasks, the one chosen. */
     const workView = (width = room, between?: ReturnType<typeof keyButton>) => {
       const { chosen, detail } = here.board
       const tasks = [...here.board.tasks].sort((a, b) => rankOf(a) - rankOf(b))
@@ -69,16 +67,12 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
       /**
        * A card is one row (README, Design: a card row): the chip (the name on the task's colour, one width
        * for all), the gauge box (its ground is the context fill; status word and age at its left, the % at its
-       * right end), then the keys: the modules' slots (the inbox, hand-off), ✓ and ↑, and the chevron ▾ at the far right.
+       * right end), then the keys: the modules' slots (the inbox among them), ✓ and ↑, and the chevron ▾ at the far right.
        * Every key is three cells, one glyph in the middle (the inbox its count), so the keys stand in fixed columns down
        * the list; a key a card has not, or cannot press now, keeps its cells (blank, or dim). No emoji on a row: one cell
        * each, as Windows Terminal draws them (README, Design: one-cell glyphs).
        */
       const keyCells = 3
-      /** SNAPSHOT in the open card (it was 📸 on the row): in a session-mode manager. */
-      const isSnapshotKey = here.isManager && here.mode === 'session'
-      /** The hand-off key after the chevron, before ✓ and ↑ (' » ', the emoji two cells wide): on every card while hand-off is on, none while off. */
-      const handoffCells = MANAGER_CARD_KEYS.find(one => one.id === 'handoff')?.cells() ?? 0
       /**
        * The report inbox key before » (' ✉ n ', amber) on a card with reports held; its slot is kept blank on every
        * card of a session-mode manager, so no row shifts when ✉ comes or goes. While it shows, the card is locked:
@@ -87,7 +81,9 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
       const mailCells = MANAGER_CARD_KEYS.find(one => one.id === 'mail')?.cells() ?? 0
       /** ARCHIVE and DELETE in the open card (delete was 🗑 on the row): in the manager. The row keeps only », ✓ and ↑. */
       const isDeleteKey = here.isManager
-      // The modules' card keys (the Manager's own ✉ and » among them), each slot kept on every card.
+      // The action rows' chip: the longest label (the modules' action rows' and ARCHIVE and DELETE) and a cell each side; a module's other rows take the same.
+      const ACTION_CHIP_CELLS = Math.max(...[...moduleCardActionLabels(), ARCHIVE_KEY, DELETE_KEY].map(text => text.trim().length)) + 2
+      // The modules' card keys (the Manager's own ✉ among them), each slot kept on every card.
       const slots = cardKeysOf()
       const slotCells = slots.reduce((sum, one) => sum + one.key.cells(), 0)
       // A note about a task: 📝 at the end of its name, inside the chip.
@@ -277,24 +273,8 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                 )
               }
 
-              /**
-               * The hand-off key. Pressable where the task has an executor (one
-               * recorded in its brief, or one live), done tasks too: it puts
-               * "Hand off <id>" in the prompt for the person to send. Else a
-               * blank of its size, as an emoji cannot be drawn dim.
-               */
-              const handoffKey = () => {
-                if (!isHandoffOn()) return null
-                const hasExecutor = here.board.executors[one.id] !== undefined || here.board.sessions[one.id] !== undefined || here.ctx[one.id] !== undefined || here.live.has(one.id)
-                // No executor, or the card locked: the key dim in its cell, no press (» is a plain glyph, so it can be drawn dim).
-                if (!hasExecutor || isLocked) return <Text color={TRACK}>{` ${HANDOFF_GLYPH} `.padEnd(handoffCells)}</Text>
-
-                return (
-                  <Button key={`handoff-${one.id}`} plain label={handoffText(one.id)} onPress={() => void pressHandoff($, one.id).catch(() => undefined)}>
-                    <Text color={CALM} weight="bold">{` ${HANDOFF_GLYPH} `}</Text>
-                  </Button>
-                )
-              }
+              // Whether the task has an executor (one recorded in its brief, or one live): a module's key or tab is told.
+              const hasExecutor = here.board.executors[one.id] !== undefined || here.board.sessions[one.id] !== undefined || here.ctx[one.id] !== undefined || here.live.has(one.id)
 
               /**
                * The report inbox key: gives the held reports to the manager (whole, oldest first); then the card is unlocked.
@@ -329,9 +309,9 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                     {slots.map(({ module, key }) => {
                       if (key.cells() === 0) return null
                       if (isLocked && key.whenLocked === 'blank') return <Text key={`slot-${key.id}-${one.id}`}>{' '.repeat(key.cells())}</Text>
-                      if (module !== MANAGER_ID) return drawCardKey($, e, module, key.id, { id: one.id, isLocked }) ?? null
+                      if (module !== MANAGER_ID) return drawCardKey($, e, module, key.id, { id: one.id, isLocked, hasExecutor, cells: width, actionChipCells: ACTION_CHIP_CELLS }) ?? null
 
-                      return key.id === 'mail' ? mailKey() : key.id === 'handoff' ? handoffKey() : null
+                      return key.id === 'mail' ? mailKey() : null
                     })}
                     {gitKey('commit')}
                     {gitKey('push')}
@@ -345,24 +325,21 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                   {isOpen && (
                   <Box key={`card-open-${one.id}`} flexDirection="column">
                   {/*
-                    The card's panel, first in the open card (README, Design: a panel). While
-                    hand-off is on and the task names a repo, its title holds two tabs, TASK and
-                    HAND-OFF: the chosen one filled, the other plain and pressable; the choice is
-                    kept per card while the pane runs (here.panelTabs). TASK: where the task
-                    works, when it was updated, its executor's agent id (whole, to resume it by)
-                    and its session (the id to attach to, and whether it runs now); no ✎; then
-                    its actions SNAPSHOT ("Snapshot <id>" in the prompt), ARCHIVE (a done
-                    task, after a question) and DELETE (after a question). HAND-OFF: the repo's
-                    hand-off settings, each row with ✎ (the setup), or one row "settings  not set
-                    up yet" with its ✎; then its action row HAND-OFF (what » does). The TASK
-                    tab's actions are action rows (README, Design: action rows): a row each, the name as a
-                    chip in its tint (DELETE red, ARCHIVE green, SNAPSHOT CALM), the folder the task goes to,
-                    the glyph at the right end; the whole row one key, grey with no press where refused now.
+                    The card's panel, first in the open card (README, Design: a panel). Its
+                    title holds TASK and the tabs the modules show on this card: the chosen one
+                    filled, the others plain and pressable; the choice is kept per card while
+                    the pane runs (here.panelTabs). TASK: where the task works, when it was
+                    updated, its executor's agent id (whole, to resume it by) and its session
+                    (the id to attach to, and whether it runs now); no ✎; then the modules'
+                    action rows, ARCHIVE (a done task, after a question) and DELETE (after a
+                    question). A module's tab draws its own rows. The TASK tab's actions are
+                    action rows (README, Design: action rows): a row each, the name as a chip in
+                    its tint (DELETE red, ARCHIVE green), the folder the task goes to, the glyph
+                    at the right end; the whole row one key, grey with no press where refused now.
                   */}
                   {isOpen && (() => {
                     const inner = width
-                    const place = isHandoffOn() ? handoffPlaceOf(one.id) : undefined
-                    // The modules' tabs shown on this card, after TASK (the Manager's own: HAND-OFF).
+                    // The modules' tabs shown on this card, after TASK.
                     const extraTabs = cardTabsOf({ id: one.id, isLocked })
                     const chosen = extraTabs.find(each => each.tab.id === here.panelTabs[one.id])
                     const tab = chosen?.tab.id ?? 'task'
@@ -383,16 +360,15 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                     const taskRows = facts.length === 0 ? [] : [infoTableOf(`info-${one.id}`, facts, inner - 4, infoLookOf(edgeColourOf(one.id)))]
                     // A tab's actions: one width per row (its widest label and a cell each side), right-aligned rows, whole keys wrap.
                     const room = inner - 4
-                    // The action rows' chip: the longest name (SNAPSHOT) and a cell each side.
-                    const ACTION_CHIP_CELLS = Math.max(...[SNAPSHOT_KEY, ARCHIVE_KEY, DELETE_KEY].map(text => text.trim().length)) + 2
                     // The TASK tab's actions as rows (README, Design: action rows): the name as a chip, the folder the
-                    // task goes to (where its folder or snapshot lands, never the repo), the glyph at the right end.
+                    // task goes to (where its folder lands, never the repo), the glyph at the right end.
                     const dir = here.board.dirs[one.id] ?? ''
                     const placeOf = (full: string): string => full.replace(/[\\/][^\\/]+$/, '')
                     const actionRow = (key: string, name: string, label: string, tint: string, glyph: string, path: string, press: (() => void) | undefined) =>
                       actionRowOf({ key, name, label: label.trim(), tint, glyph, path, cells: room, chipCells: ACTION_CHIP_CELLS, ground: mix(tint, BASE, 0.82), dimGround: mix(TRACK, BASE, 0.6), ink: PANEL_MUTED, ...(press === undefined ? {} : { press }) })
                     const taskKeys = [
-                      ...(isSnapshotKey ? [actionRow(`snapshot-${one.id}`, snapshotText(one.id), SNAPSHOT_KEY, CALM, SNAPSHOT_GLYPH, here.taskRoot === undefined ? 'no task folder root yet' : join(here.taskRoot, '_snapshots'), isLocked ? undefined : () => void $.prompt.fill({ text: snapshotText(one.id) }).catch(() => undefined))] : []),
+                      // The modules' action rows first, then ARCHIVE and DELETE.
+                      ...drawCardActions($, e, { id: one.id, isLocked, hasExecutor, cells: inner, actionChipCells: ACTION_CHIP_CELLS }),
                       ...(isDeleteKey
                         ? [
                             actionRow(`archive-${one.id}`, `Archive ${one.id}`, ARCHIVE_KEY, GREEN, ARCHIVE_GLYPH, dir === '' ? '-' : placeOf(archivePathOf(dir, one.id, new Date())), archiveRefusalOf(one.id, one.status, here.sessionsLive[one.id]) === undefined ? () => void archiveTask($, one.id).then(said => $.ui.toast(said)).catch(() => undefined) : undefined),
@@ -401,24 +377,6 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                         : []),
                     ]
                     if (taskRows.length === 0 && taskKeys.length === 0 && extraTabs.length === 0) return null
-                    const target = place?.folder ?? ''
-                    // A task folder's entry made by the mod at the start counts as not set up yet: the person sets each task's own.
-                    const parts = place !== undefined && isHandoffSetFor(here.places, place) ? settingsPartsOf(here.places, target) : undefined
-                    const edit = (row: string) => ({ key: row === 'notes' ? `handoff-setup-${one.id}` : `handoff-setup-${one.id}-${row}`, label: `${parts === undefined ? 'Set up' : 'Change'} hand-off settings for ${target}`, press: () => void changeHandoffSettings($, one.id, target).catch(() => undefined) })
-                    // The HAND-OFF tab's action: HAND-OFF does what » does (dim, no press, where » is blank: no executor).
-                    const hasExecutor = here.board.executors[one.id] !== undefined || here.board.sessions[one.id] !== undefined || here.ctx[one.id] !== undefined || here.live.has(one.id)
-                    // The HAND-OFF tab's action as an action row: what » does; its strip the folder the note is written to (README, Design: action rows).
-                    const playKeys = [actionRow(`handoff-key-${one.id}`, handoffText(one.id), HANDOFF_KEY, CALM, HANDOFF_GLYPH, parts === undefined ? 'notes folder not set up yet' : parts.folder, hasExecutor && !isLocked ? () => void pressHandoff($, one.id).catch(() => undefined) : undefined)]
-                    const settingsRows =
-                      parts === undefined
-                        ? [panelLine('settings', 'not set up yet', inner, edit('notes'), AMBER)]
-                        : [
-                            panelLine('notes', parts.folder, inner, edit('notes'), PANEL_MUTED),
-                            panelLine('steps', parts.steps, inner, edit('steps'), PANEL_MUTED),
-                            panelLine('commits', parts.commits, inner, edit('commits'), PANEL_MUTED),
-                            panelLine('auto', parts.auto === undefined ? 'off' : `${parts.auto}%`, inner, edit('auto'), PANEL_MUTED),
-                          ]
-                    const handoffRows = [...settingsRows, ...playKeys]
                     const titles =
                       extraTabs.length > 0
                         ? [
@@ -430,10 +388,8 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                       chosen === undefined
                         ? [...taskRows, ...(taskRows.length > 0 && taskKeys.length > 0 ? [<Text key={`info-gap-${one.id}`}> </Text>] : []), ...taskKeys]
                         : chosen.module !== MANAGER_ID
-                          ? drawCardTab($, e, chosen.module, chosen.tab.id, { id: one.id, isLocked })
-                          : chosen.tab.id === 'handoff'
-                            ? handoffRows
-                            : []
+                          ? drawCardTab($, e, chosen.module, chosen.tab.id, { id: one.id, isLocked, hasExecutor, cells: inner, actionChipCells: ACTION_CHIP_CELLS })
+                          : []
 
                     return groundPanelOf(`task-panel-${one.id}`, titles, rows, groundOf(one, look), width)
                   })()}
@@ -657,34 +613,14 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
     /** One line of the FOLDER panel: its name, the path shortened to fit, its ✎ key. */
     const folderLine = (name: string, path: string, key: string, label: string, press: () => void, ink: string = MUTED) => panelLine(name, path, room - FRAME_CELLS, { key, label, press }, ink)
 
-    // Hand-off found and not asked yet: one card above the keys asks whether to use it here.
-    const isAsking = here.hasHandoff && here.handoffChoice === undefined
-    const askHandoff = isAsking && (
-      <Box flexDirection="column" marginBottom={1}>
-        <Box borderStyle="round" borderColor={CALM} flexDirection="column" paddingX={1}>
-          <Box flexDirection="row" justifyContent="space-between">
-            {chip('Hand-off found', CALM)}
-            <Text>{HANDOFF_GLYPH}</Text>
-          </Box>
-          <Box marginTop={1}>
-            <Text wrap="wrap">{`The hand-off mod is installed. Use it from DISPATCH? A ${HANDOFF_GLYPH} key on each task card asks its executor to write a hand-off note; the next executor goes on from it.`}</Text>
-          </Box>
-        </Box>
-        <Box flexDirection="row" columnGap={1}>
-          {keyButton('handoff-yes', 'Use hand-off', HANDOFF_YES, GREEN, () => void chooseHandoff($, 'on'))}
-          {keyButton('handoff-no', 'Not now', HANDOFF_NO, MUTED, () => void chooseHandoff($, 'off'))}
-        </Box>
-        <Box paddingLeft={1}>
-          <Text color={MUTED}>Change later: /dispatch handoff on|off</Text>
-        </Box>
-      </Box>
-    )
 
-    // NEW TASK and RESTORE: one width (the longer label and a cell each side), labels left-aligned one cell in, solid blocks with no frame (README, Design: main keys).
-    const keyCellsAll = keyCellsOf([NEW_TASK, RESTORE_KEY])
+    // NEW TASK and the modules' top keys (RESTORE is the hand-off module's): one width (the longest label and a cell each side), labels left-aligned one cell in, solid blocks with no frame (README, Design: main keys).
+    const topKeys = moduleTopKeys($)
+    const keyCellsAll = keyCellsOf([NEW_TASK, ...topKeys.map(one => one.text)])
     /**
-     * NEW TASK and RESTORE, under the status strip and above the cards, whole,
-     * in as many rows as the pane's width needs; then the snapshot list RESTORE opened.
+     * NEW TASK and the modules' top keys, under the status strip and above the
+     * cards, whole, in as many rows as the pane's width needs; then what a
+     * module's key opened.
      */
     /**
      * NOTES, above the cards: the header (its count, ▼ / ▲) opens and closes
@@ -755,25 +691,8 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
           (() => {
             const keys: { key: string; name: string; text: string; tint: string; press: () => void }[] = [
               { key: 'new-task', name: 'New task', text: NEW_TASK, tint: GREEN, press: newTask },
-              ...(here.mode === 'session'
-                ? [
-                    {
-                      key: 'restore',
-                      name: 'Restore a snapshot',
-                      text: RESTORE_KEY,
-                      tint: CALM,
-                      press: () => {
-                        if (here.isRestoreOpen) {
-                          here.isRestoreOpen = false
-                          $.ui.invalidate('ui.render')
-
-                          return
-                        }
-                        void openRestoreList($).catch(() => undefined)
-                      },
-                    },
-                  ]
-                : []),
+              // The modules' keys.
+              ...topKeys,
             ]
 
             return keys.map(one => {
@@ -788,27 +707,16 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
             {row.map(one => one.draw())}
           </Box>
         ))}
-        {/* ≡ RESTORE pressed: the snapshots under the task root, newest first; one pressed is restored. */}
-        {here.mode === 'session' && here.isRestoreOpen && here.restoreList.length > 0 && (
-          <Box flexDirection="column" borderStyle="round" borderColor={CALM} paddingX={1}>
-            <Text color={CALM} weight="bold">
-              RESTORE A SNAPSHOT
-            </Text>
-            {here.restoreList.map(path => (
-              <Button key={`restore-${folderNameOf(path)}`} plain label={`Restore ${path}`} onPress={() => void chooseSnapshot($, path).catch(() => undefined)}>
-                <Text color={GREEN} wrap="truncate-middle">{`▸ ${folderNameOf(path)}`}</Text>
-              </Button>
-            ))}
-          </Box>
-        )}
+        {/* What a module's key opened. */}
+        {drawModuleTopLists($, e)}
       </Box>
     )
-    // What the shell draws under the tab strip while the Manager's tab is chosen, top to bottom: the hand-off question,
+    // What the shell draws under the tab strip while the Manager's tab is chosen, top to bottom: the modules' notices,
     // the FOLDER panel (manager folder and task root, each with ✎), a note, NOTES, then the counters, the status strip,
-    // NEW TASK and RESTORE and the cards. A function, so nothing of it is drawn while another tab is chosen.
+    // NEW TASK and the modules' top keys, and the cards. A function, so nothing of it is drawn while another tab is chosen.
     return {
       body: () => [
-        askHandoff,
+        ...drawModuleNotices($, e),
         panelOf('folder-box', 'FOLDER', [
           folderLine('manager', here.folder ?? '', 'folder-manager-edit', 'Change the manager folder', editManager),
           here.mode === 'session' && folderLine('tasks', here.isPicking ? 'choosing…' : (here.taskRoot ?? 'not chosen yet'), 'folder-tasks-edit', 'Change where task folders go', tasksRoot, here.taskRoot === undefined && !here.isPicking ? AMBER : MUTED),
@@ -839,28 +747,20 @@ export const MANAGER_ICON: PixelIcon = {
 
 /** The Manager's tab in the tab strip (its view: managerViewOf, drawn by the shell). */
 /** The $.store keys the Manager keeps (its manifest's `state`). */
-const MANAGER_STORE_KEYS: readonly string[] = [MODEL_CHOICE, MODE_CHOICE, HANDOFF_CHOICE, DISMISSED, REF_SENT, REF_COUNTER, REF_AGENTS, DELIVERED, HELD, REPO_MD_CHOICE]
+const MANAGER_STORE_KEYS: readonly string[] = [MODEL_CHOICE, MODE_CHOICE, DISMISSED, REF_SENT, REF_COUNTER, REF_AGENTS, DELIVERED, HELD, REPO_MD_CHOICE]
 
 /**
- * The Manager's own card keys (step B3), drawn by its view: ✉, the report
+ * The Manager's own card key (step B3), drawn by its view: ✉, the report
  * inbox (a slot on every card of a session-mode manager; live while the card
- * is locked, as it is what unlocks it), then », hand off (a slot while
- * hand-off is on; blank while locked). They move to a Hand-off module later (C2), ✉ stays.
+ * is locked, as it is what unlocks it). The other modules' keys and tabs are
+ * theirs (their contracts' cardKeys and cardTabs).
  */
-const MANAGER_CARD_KEYS: readonly CardKey[] = [
-  { id: 'mail', order: 10, cells: () => (here.isManager && here.mode === 'session' ? 3 : 0), whenLocked: 'live' },
-  { id: 'handoff', order: 20, cells: () => (isHandoffOn() ? 3 : 0), whenLocked: 'live' },
-]
-
-/** The Manager's own card tab: HAND-OFF, the repo's hand-off settings and the HAND-OFF action row, while hand-off is on and the task has a place for its notes. */
-const MANAGER_CARD_TABS: readonly CardTab[] = [
-  { id: 'handoff', title: 'HAND-OFF', order: 10, name: id => `Show the hand-off settings of ${id}`, isShown: card => isHandoffOn() && handoffPlaceOf(card.id).folder !== undefined },
-]
+const MANAGER_CARD_KEYS: readonly CardKey[] = [{ id: 'mail', order: 10, cells: () => (here.isManager && here.mode === 'session' ? 3 : 0), whenLocked: 'live' }]
 
 /** The Manager's settings (dispatch.json "settings": { "manager": { ... } }): personNames, the names that count as the person on a report's NEXT line (besides the word "person"). */
 const MANAGER_SETTINGS: Record<string, unknown> = { personNames: [] }
 
-export function managerModule(): PaneModule {
+export function managerModule(): ModuleContract {
   // Shipped with the shell, on by default; can be switched off (dispatch.json "modules": { "manager": false }).
-  return { id: 'manager', icon: 'M', title: 'manager', label: 'Manager', pixels: MANAGER_ICON, order: 0, isDefaultOn: true, tools: MANAGER_TOOLS, state: MANAGER_STORE_KEYS, settings: MANAGER_SETTINGS, cardKeys: MANAGER_CARD_KEYS, cardTabs: MANAGER_CARD_TABS }
+  return { id: 'manager', icon: 'M', title: 'manager', label: 'Manager', pixels: MANAGER_ICON, order: 0, isDefaultOn: true, tools: MANAGER_TOOLS, state: MANAGER_STORE_KEYS, settings: MANAGER_SETTINGS, cardKeys: MANAGER_CARD_KEYS }
 }

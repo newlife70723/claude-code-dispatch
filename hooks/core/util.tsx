@@ -56,3 +56,12 @@ export function cappedOf(text: string, cap: number): string {
 
   return `${(at > cap / 2 ? cut.slice(0, at) : cut).trimEnd()} …`
 }
+
+/** Whether a path is full (a drive, a UNC share or a root), not relative. */
+export const isFullPath = (path: string): boolean => /^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(path)
+
+/** A path's last name (a trailing slash left out). */
+export const folderNameOf = (path: string): string => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? ''
+
+/** Words as a sentence lists them: `a`, `a and b`, `a, b and c`. */
+export const listOf = (words: readonly string[]): string => (words.length < 2 ? (words[0] ?? '') : `${words.slice(0, -1).join(', ')} and ${words.at(-1) ?? ''}`)

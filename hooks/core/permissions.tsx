@@ -45,6 +45,7 @@ export const NEVER_RULES = [
   'Bash(dotnet restore:*)',
   'Bash(kubectl:*)',
   'Bash(gh:*)',
+  // The connectors' tools that write outside (issue trackers, wiki pages, mail): back to the person through the manager.
   ...['createJiraIssue', 'editJiraIssue', 'addCommentToJiraIssue', 'transitionJiraIssue', 'addWorklogToJiraIssue', 'createIssueLink', 'createConfluencePage', 'updateConfluencePage'].flatMap(tool => [
     `mcp__claude_ai_Atlassian_Rovo__${tool}`,
     `mcp__claude_ai_Atlassian_Rovo_2__${tool}`,
