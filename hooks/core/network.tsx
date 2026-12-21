@@ -29,7 +29,7 @@ export type Link = { to: string; kind: LinkKind }
 export type SshWay = { address: string; user: string; key: string; knownHosts: string; os: 'windows' | 'mac' }
 
 /** One machine on the map; `note` is the line under its name; `services`: what runs on it (llama.cpp, ComfyUI), a line of its own; `host`: its host name, how a machine knows its own entry. */
-export type Machine = { id: string; name: string; kind: MachineKind; isHead: boolean; isCompany: boolean; host: string; note: string; services: string[]; links: Link[]; ssh?: SshWay }
+export type Machine = { id: string; name: string; kind: MachineKind; isHead: boolean; isCompany: boolean; host: string; note: string; services: string[]; links: Link[]; ssh?: SshWay; manager?: string }
 
 export type Network = { machines: Machine[]; companyRepos: string[]; isDefault: boolean }
 
@@ -79,7 +79,9 @@ export function networkOf(file: unknown, isWindows: boolean): Network {
     }
     const ssh = typeof one.ssh === 'object' && one.ssh !== null ? (one.ssh as Record<string, unknown>) : undefined
     const way: SshWay | undefined = ssh !== undefined && textOf(ssh.address) !== '' && textOf(ssh.user) !== '' ? { address: textOf(ssh.address), user: textOf(ssh.user), key: textOf(ssh.key), knownHosts: textOf(ssh.knownHosts), os: ssh.os === 'mac' ? 'mac' : 'windows' } : undefined
-    machines.push({ id, name: textOf(one.name) || id, kind, isHead: one.role === 'head', isCompany: one.company === true, host: textOf(one.host), note: textOf(one.note), services: (Array.isArray(one.services) ? one.services : []).map(textOf).filter(one => one !== ''), links, ...(way === undefined ? {} : { ssh: way }) })
+    // Its manager's background session name (claude --bg --name), for ⇄ SWITCH; only a plain one.
+    const manager = textOf(one.manager)
+    machines.push({ id, name: textOf(one.name) || id, kind, isHead: one.role === 'head', isCompany: one.company === true, host: textOf(one.host), note: textOf(one.note), services: (Array.isArray(one.services) ? one.services : []).map(textOf).filter(one => one !== ''), links, ...(way === undefined ? {} : { ssh: way }), ...(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(manager) ? { manager } : {}) })
   }
   const companyRepos = (Array.isArray(top.companyRepos) ? top.companyRepos : []).map(textOf).filter(one => one !== '')
   if (machines.length === 0) return { machines: [{ id: 'this', name: 'this machine', kind: isWindows ? 'desktop' : 'laptop', isHead: true, isCompany: false, host: '', note: '', services: [], links: [] }], companyRepos, isDefault: true }
@@ -153,6 +155,12 @@ export type Cell = { ch: string; colour?: string; background?: string; isBold?: 
 /** The least columns a machine takes in the row under the head. */
 export const SLOT_CELLS = 30
 
+/** The switch's key under a machine (README, Network map: Switch). */
+export const SWITCH_LABEL = ' ⇄ SWITCH '
+
+/** The rows under a machine's picture: its label and name, its note, then what it runs and ⇄ SWITCH. */
+const underOf = (machine: Machine, switchable: ReadonlySet<string>): number => 2 + (machine.services.length > 0 ? 1 : 0) + (switchable.has(machine.id) ? 1 : 0)
+
 /** The least columns the map is drawn in; narrower, it is a list (listLinesOf). */
 export const mapCellsOf = (net: Network): number => Math.max(SLOT_CELLS * Math.max(1, net.machines.length - 1), 60)
 
@@ -220,7 +228,7 @@ function linksOf(net: Network): { from: Machine; to: Machine; kind: LinkKind }[]
  * them under their names, and the line of the machine pressed (`shown`).
  * Undefined where it does not fit: the pane draws listLinesOf instead.
  */
-export function layoutOf(net: Network, width: number, shown?: string): Cell[][] | undefined {
+export function layoutOf(net: Network, width: number, shown?: string, switchable: ReadonlySet<string> = new Set()): Cell[][] | undefined {
   if (width < mapCellsOf(net)) return undefined
   const grid = new Grid(width)
   const links = linksOf(net)
@@ -261,6 +269,8 @@ export function layoutOf(net: Network, width: number, shown?: string): Cell[][] 
       if (company !== null) grid.put(left + company.index, top + lines.length + 1, company[0], { colour: VIOLET, isBold: true, press: machine.id })
     }
     if (machine.services.length > 0) grid.put(left, top + lines.length + 2, `runs ${machine.services.join(' · ')}`, { colour: GREEN, press: machine.id })
+    // ⇄ SWITCH: a window on its manager.
+    if (switchable.has(machine.id)) grid.put(left, top + lines.length + 2 + (machine.services.length > 0 ? 1 : 0), SWITCH_LABEL, { colour: INK, background: CALM, isBold: true, press: `switch:${machine.id}` })
     const spot = { machine, centre, top, rows: lines.length, left }
     spots.push(spot)
 
@@ -272,7 +282,7 @@ export function layoutOf(net: Network, width: number, shown?: string): Cell[][] 
   // The others in a row, each in its slot.
   const slot = Math.floor(width / others.length)
   // Under each picture three rows: its label and name, its note, what it runs.
-  const headBottom = headSpot.top + headSpot.rows + (head.services.length > 0 ? 3 : 2)
+  const headBottom = headSpot.top + headSpot.rows + underOf(head, switchable)
   const headKinds = kinds.filter(kind => links.some(link => link.kind === kind && link.from === head))
   const nodeTop = headBottom + headKinds.length + 3
   others.forEach((machine, at) => place(machine, slot * at + Math.floor(slot / 2), nodeTop, at))
@@ -317,12 +327,13 @@ export function layoutOf(net: Network, width: number, shown?: string): Cell[][] 
   }
 
   // The links between the others: each under the names, on a row of its own, down from one and up to the other.
-  let row = nodeTop + Math.max(...spots.slice(1).map(one => one.rows)) + 4
+  const nodeUnder = (spot: Spot): number => Math.max(3, underOf(spot.machine, switchable))
+  let row = nodeTop + Math.max(...spots.slice(1).map(one => one.rows + nodeUnder(one))) + 1
   for (const link of links.filter(one => one.from !== head)) {
     const style = LINK_STYLES[link.kind]
     const [a, b] = [spotOf(link.from), spotOf(link.to)]
     const [lo, hi] = [Math.min(a.centre, b.centre), Math.max(a.centre, b.centre)]
-    for (const spot of [a, b]) for (let y = spot.top + spot.rows + 3; y < row; y++) grid.line(spot.centre, y, style.down, style.colour)
+    for (const spot of [a, b]) for (let y = spot.top + spot.rows + nodeUnder(spot); y < row; y++) grid.line(spot.centre, y, style.down, style.colour)
     for (let cx = lo; cx <= hi; cx++) grid.line(cx, row, style.across, style.colour)
     grid.put(lo, row, style.corners[2], { colour: style.colour })
     grid.put(hi, row, style.corners[3], { colour: style.colour })
@@ -351,7 +362,7 @@ export function machineLineOf(net: Network, machine: Machine): string {
   const ways = (list: { from: Machine; to: Machine; kind: LinkKind }[], isFrom: boolean) => list.map(link => `${link.kind === 'ssh' ? 'SSH over Tailscale' : link.kind} ${isFrom ? 'to' : 'from'} ${(isFrom ? link.to : link.from).name}`)
   const parts = [...ways(all.filter(link => link.from === machine), true), ...ways(all.filter(link => link.to === machine), false)]
 
-  return [machine.name, machine.isHead ? HEAD_LABEL : NODE_LABEL, machine.note, machine.isCompany ? 'company' : '', machine.services.length > 0 ? `runs ${machine.services.join(', ')}` : '', ...parts].filter(one => one !== '').join(' · ')
+  return [machine.name, machine.isHead ? HEAD_LABEL : NODE_LABEL, machine.note, machine.isCompany ? 'company' : '', machine.services.length > 0 ? `runs ${machine.services.join(', ')}` : '', machine.manager === undefined ? '' : `manager ${machine.manager}`, ...parts].filter(one => one !== '').join(' · ')
 }
 
 /** The map where the terminal is too narrow for it: one line a machine. */

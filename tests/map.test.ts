@@ -3,7 +3,9 @@
 
 import { expect } from 'claude-code/testing'
 import { HEAD_LABEL, NODE_LABEL, freedOf, layoutOf, listLinesOf, machineLineOf, mapCellsOf, networkOf, rolesOf } from '../hooks/core/network'
-import { ACCEPT_KEY, SYNC_KEY, acceptRoles, base64Of, encodedCommandOf, isSelfCompany, readRoles, syncArgvOf, syncRoles } from '../hooks/core/roles'
+import { attachArgvOf, isManagerName, switchKeyOf, switchTo, switchableNow, windowArgvsOf } from '../hooks/core/switch'
+import { SWITCH_LABEL } from '../hooks/core/network'
+import { ACCEPT_KEY, SYNC_KEY, forgetHost, acceptRoles, base64Of, encodedCommandOf, isSelfCompany, readRoles, syncArgvOf, syncRoles } from '../hooks/core/roles'
 import { here } from '../hooks/core/constants'
 import { keyOf } from '../hooks/core/util'
 import type { Files } from './helpers'
@@ -93,7 +95,7 @@ const TALL = { ...SMALL_PANE, viewport: { columns: 160, rows: 200 }, props: { ..
 type Ran = { argv: string[]; stdin?: string }
 
 /** A manager on a Mac (/Mgr) or Windows (C:\Mgr, briefFiles), this machine's host name given, ssh answered by `ssh`. */
-function world($: Parameters<Parameters<typeof test>[1]>[0], on: Parameters<Parameters<typeof test>[1]>[1], options: { mac?: boolean; host: string; ssh?: (to: string) => { code: number; out: string; err?: string } }) {
+function world($: Parameters<Parameters<typeof test>[1]>[0], on: Parameters<Parameters<typeof test>[1]>[1], options: { mac?: boolean; host: string; ssh?: (to: string) => { code: number; out: string; err?: string }; other?: (argv: string[]) => { code: number; out: string; err?: string } | undefined }) {
   const files: Files = options.mac === true ? new Map([['/Users/me/.claude/dispatch.json', JSON.stringify({ folder: '/Mgr' })], ['/Mgr/tasks.md', '# Tasks\n\n| Id | Status | Where | Waiting on | Updated |\n|---|---|---|---|---|\n']]) : briefFiles()
   const store = new Map<string, unknown>()
   const opened: string[] = []
@@ -108,6 +110,9 @@ function world($: Parameters<Parameters<typeof test>[1]>[0], on: Parameters<Para
 
       return answer(said.code, said.out, said.err ?? '')
     }
+
+    const other = options.other?.([...e.argv])
+    if (other !== undefined) return answer(other.code, other.out, other.err ?? '')
 
     return answer(1, '', 'not a repo')
   })
@@ -304,4 +309,139 @@ test('ACCEPT and SYNC (pure): only the press of their own key does anything; no 
   expect(await syncRoles(fake, { element: SYNC_KEY } as never)).toBe(true)
   // This machine (EricChunag) is skipped; the home PC is dialled.
   expect(runs.filter(argv => argv[0] === 'ssh').map(argv => argv.find(part => part.includes('@')))).toEqual(['wei@100.109.9.36'])
+})
+
+/** The setup with each machine's manager session (#415): the Mac's here, the home and company PCs' over ssh. */
+const MANAGED = { ...SETUP, machines: SETUP.machines.map(one => ({ ...one, manager: `${one.id}-manager` })) }
+
+test('the switch (pure): network.json gives each machine its manager session name (plain only); the attach call is ssh -t with SYNC\'s fixed options less BatchMode, then claude attach <name> (a login zsh on a Mac); the window: Terminal by osascript on a Mac (the command its argument), Windows Terminal then start on Windows; ⇄ SWITCH under a machine given as switchable, the layout unchanged otherwise', () => {
+  const net = networkOf({ ...MANAGED, machines: [...MANAGED.machines, { id: 'odd', name: 'Odd', manager: 'a b; rm' }] }, false)
+  expect(net.machines.map(one => one.manager)).toEqual(['mac-manager', 'home-manager', 'company-manager', undefined])
+  for (const [name, ok] of [['company-manager', true], ['dispatch.v2_x', true], ['-x', false], ['a b', false], ["a'b", false], ['', false], ['x'.repeat(65), false]] as const) expect([name, isManagerName(name)]).toEqual([name, ok])
+  const way = SETUP.machines[2]?.ssh as { address: string; user: string; key: string; knownHosts: string; os: 'windows' }
+  const attach = attachArgvOf(way, 'company-manager') ?? []
+  expect(attach).toEqual(['ssh', '-t', '-i', '~/.ssh/company-pc', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=~/.ssh/known_hosts_company-pc', 'Eric@100.121.7.107', 'claude attach company-manager'])
+  expect(attach).not.toContain('BatchMode=yes')
+  expect(attachArgvOf({ ...way, os: 'mac' } as never, 'mac-manager')?.at(-1)).toBe("/bin/zsh -lc 'claude attach mac-manager'")
+  for (const bad of [{ address: '-oProxyCommand=sh' }, { user: 'a b' }, { key: '$(x)' }, { knownHosts: 'a%b' }]) expect(attachArgvOf({ ...way, ...bad }, 'company-manager')).toBeUndefined()
+  expect(attachArgvOf(way, 'x y')).toBeUndefined()
+  // A Mac: one way, Terminal; the command a single argument, each word a shell word.
+  const mac = windowArgvsOf(attach, 'Company PC manager', false)
+  expect(mac).toHaveLength(1)
+  expect(mac[0]?.slice(0, 12)).toEqual(['osascript', '-e', 'on run argv', '-e', 'tell application "Terminal"', '-e', 'activate', '-e', 'do script (item 1 of argv)', '-e', 'end tell', '-e'])
+  expect(mac[0]?.at(-1)).toBe("ssh -t -i ~/.ssh/company-pc -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts_company-pc Eric@100.121.7.107 'claude attach company-manager'")
+  // Windows: Windows Terminal in a new window, else a console window.
+  expect(windowArgvsOf(attach, 'Company PC manager', true)).toEqual([['wt.exe', '-w', 'new', '--title', 'Company PC manager', ...attach], ['cmd.exe', '/d', '/c', 'start', 'Company PC manager', ...attach]])
+  // The map: ⇄ SWITCH under the machines given, its cells their switch press; none given, none drawn.
+  const managed = networkOf(MANAGED, false)
+  expect(textOf(layoutOf(managed, 150) ?? [])).not.toContain('SWITCH')
+  const rows = layoutOf(managed, 150, undefined, new Set(['home', 'company'])) ?? []
+  const text = textOf(rows)
+  expect(text.split(SWITCH_LABEL.trim()).length - 1).toBe(2)
+  expect(new Set(rows.flat().map(cell => cell.press).filter(press => press?.startsWith('switch:')))).toEqual(new Set(['switch:home', 'switch:company']))
+  expect(text).not.toContain('┼')
+  // Under its services on the Home PC, under its note on the Company PC: no line runs through a key.
+  const at = (press: string) => rows.findIndex(row => row.some(cell => cell.press === press))
+  const runs = rows.findIndex(row => row.map(cell => cell.ch).join('').includes('runs llama.cpp'))
+  expect([at('switch:home') - runs, at('switch:company')]).toEqual([1, runs])
+  // The head switchable too (seen from another machine): its key under its note, the lines below it.
+  const fromHome = textOf(layoutOf(managed, 150, undefined, new Set(['mac'])) ?? [])
+  expect(fromHome.split(SWITCH_LABEL.trim()).length - 1).toBe(1)
+  expect(fromHome).not.toContain('┼')
+  // A machine's line names its manager.
+  expect(machineLineOf(managed, managed.machines[2] as never)).toContain('manager company-manager')
+  // A link between nodes still starts under a key.
+  const nas = layoutOf(networkOf({ machines: [...MANAGED.machines, { id: 'nas', name: 'NAS', kind: 'server', links: [{ to: 'company', kind: 'runs on' }] }] }, false), 150, undefined, new Set(['company'])) ?? []
+  expect(textOf(nas)).toContain(' NAS runs on Company PC ')
+  const key = nas.findIndex(row => row.some(cell => cell.press === 'switch:company'))
+  const centre = nas[key]?.findIndex(cell => cell.press === 'switch:company') ?? -1
+  expect(nas[key]?.[centre]?.ch).toBe(' ')
+})
+
+test('macOS head: ⇄ SWITCH under the Home and Company PCs (manager and ssh given), none under this Mac; pressed, a Terminal window opens on that manager (osascript; ssh is never run by the mod itself); nothing else opens one; a failure is said; no host name or no manager: no switch', async ($, on) => {
+  const ran: string[][] = []
+  const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro', other: argv => (argv[0] === 'osascript' ? (ran.push(argv), { code: ran.length > 1 ? 1 : 0, out: '', err: ran.length > 1 ? 'Not authorized to send Apple events to Terminal.' : '' }) : undefined) })
+  w.setRoles(MANAGED)
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
+  for (let turn = 0; turn < 20; turn++) await settled()
+  let pane = await $.ui.mount(MAP)
+  const keys = ((await pane.findAll({ type: 'Button' })) as { key?: string }[]).map(one => one.key ?? '')
+  expect(keys.filter(key => key.startsWith('map-switch-')).sort()).toEqual([switchKeyOf('company'), switchKeyOf('home')])
+  expect(await texts(pane)).toContain('⇄ SWITCH opens a terminal window here')
+  expect(ran).toHaveLength(0)
+  await pane.press({ key: switchKeyOf('company') })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+  expect(ran).toHaveLength(1)
+  expect(ran[0]?.at(-1)).toBe("ssh -t -i ~/.ssh/company-pc -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts_company-pc Eric@100.121.7.107 'claude attach company-manager'")
+  expect(w.ran.filter(one => one.argv[0] === 'ssh')).toHaveLength(0)
+  pane = await $.ui.mount(MAP)
+  expect(await texts(pane)).toContain('Company PC: a window opened on its manager (Eric@100.121.7.107, claude attach company-manager)')
+  // Refused (Terminal not allowed): said, in amber.
+  await pane.press({ key: switchKeyOf('home') })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+  pane = await $.ui.mount(MAP)
+  expect(await texts(pane)).toContain('Home PC: no window opened (Not authorized to send Apple events to Terminal.)')
+  // Narrow: the list, with a ⇄ SWITCH key for each.
+  await pane.unmount()
+  pane = await $.ui.mount({ ...MAP, props: { ...MAP.props, bodyColumns: 50 } })
+  expect(((await pane.findAll({ type: 'Button' })) as { key?: string }[]).map(one => one.key ?? '').filter(key => key.startsWith('map-switch-'))).toEqual([switchKeyOf('home'), switchKeyOf('company')])
+  await pane.unmount()
+  // No manager names: no switch.
+  w.setRoles(SETUP)
+  await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
+  for (let turn = 0; turn < 20; turn++) await settled()
+  pane = await $.ui.mount(MAP)
+  expect(((await pane.findAll({ type: 'Button' })) as { key?: string }[]).filter(one => (one.key ?? '').startsWith('map-switch-'))).toHaveLength(0)
+  await pane.unmount()
+})
+
+test('Windows, the company PC: no switch to itself; the Mac (manager and ssh given) gets one; pressed, Windows Terminal is tried first, then a console window by start; the attach on a Mac runs in a login zsh', async ($, on) => {
+  const ran: string[][] = []
+  const w = world($, on, { host: 'EricChunag', other: argv => (argv[0] === 'wt.exe' || argv[0] === 'cmd.exe' ? (ran.push(argv), argv[0] === 'wt.exe' ? { code: -1, out: '', err: 'wt.exe was not found' } : { code: 0, out: '' }) : undefined) })
+  const mac = { ...MANAGED.machines[0], ssh: { address: '100.64.0.1', user: 'wei', key: '~/.ssh/mac', knownHosts: '~/.ssh/known_hosts_mac', os: 'mac' } }
+  w.setRoles({ ...MANAGED, machines: [mac, ...MANAGED.machines.slice(1)] })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
+  for (let turn = 0; turn < 20; turn++) await settled()
+  let pane = await $.ui.mount(MAP)
+  expect(((await pane.findAll({ type: 'Button' })) as { key?: string }[]).map(one => one.key ?? '').filter(key => key.startsWith('map-switch-'))).toEqual([switchKeyOf('mac'), switchKeyOf('home')])
+  await pane.press({ key: switchKeyOf('mac') })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+  expect(ran.map(one => one[0])).toEqual(['wt.exe', 'cmd.exe'])
+  expect(ran[1]).toEqual(['cmd.exe', '/d', '/c', 'start', 'MacBook manager', 'ssh', '-t', '-i', '~/.ssh/mac', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=~/.ssh/known_hosts_mac', 'wei@100.64.0.1', "/bin/zsh -lc 'claude attach mac-manager'"])
+  pane = await $.ui.mount(MAP)
+  expect(await texts(pane)).toContain('MacBook: a window opened on its manager (wei@100.64.0.1, claude attach mac-manager)')
+  await pane.unmount()
+})
+
+test('⇄ SWITCH (pure): only its own key\'s press opens a window, for that machine only; never for this machine; with this machine\'s host name unknown, no switch at all', async () => {
+  const files = new Map<string, string>([['/Mgr/network.json', JSON.stringify(MANAGED)]])
+  const runs: string[][] = []
+  let host = 'Weis-MacBook-Pro\n'
+  const fake = {
+    env: { get: async (name: string) => (name === 'HOME' ? '/Users/me' : undefined) },
+    fs: { read: async (path: string) => { if (!files.has(path)) throw new Error('no such file'); return files.get(path) } },
+    store: { get: async () => undefined, set: async () => undefined },
+    process: { run: async (argv: string[]) => { runs.push(argv); return { exitCode: argv[0] === 'hostname' && host === '' ? 1 : 0, stdout: argv[0] === 'hostname' ? host : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } } },
+  } as never
+  here.folder = '/Mgr'
+  forgetHost()
+  await readRoles(fake, false)
+  expect([...switchableNow()].sort()).toEqual(['company', 'home'])
+  for (const [press, id] of [[undefined, 'company'], [{ element: 'map' }, 'company'], [{ element: switchKeyOf('home') }, 'company'], [{ element: SYNC_KEY }, 'home'], [{ element: switchKeyOf('mac') }, 'mac']] as const) expect(await switchTo(fake, press as never, id)).toBe(false)
+  expect(runs.filter(argv => argv[0] !== 'hostname')).toHaveLength(0)
+  expect(await switchTo(fake, { element: switchKeyOf('company') } as never, 'company')).toBe(true)
+  expect(runs.filter(argv => argv[0] !== 'hostname').map(argv => [argv[0], argv.at(-1)?.endsWith("'claude attach company-manager'")])).toEqual([['osascript', true]])
+  // The host name unknown: no machine counts as another, so none is offered.
+  host = ''
+  forgetHost()
+  await readRoles(fake, false)
+  expect(switchableNow().size).toBe(0)
+  expect(await switchTo(fake, { element: switchKeyOf('company') } as never, 'company')).toBe(false)
 })

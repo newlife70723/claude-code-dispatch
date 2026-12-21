@@ -4,10 +4,12 @@
 // placement 'full' and closeOnEscape: the engine gives it the whole terminal
 // (one row stays its own) and Escape closes it. It draws layoutOf's cells
 // (hooks/core/network.tsx), the machine pressed, and under the map the roles
-// file: where it is read, ACCEPT while a change waits, SYNC on the head.
+// file: where it is read, ACCEPT while a change waits, SYNC on the head. ⇄ SWITCH under
+// a machine opens a terminal window on its manager (hooks/core/switch.tsx).
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 import type { Cell } from '../core/network'
-import { layoutOf, listLinesOf } from '../core/network'
+import { SWITCH_LABEL, layoutOf, listLinesOf } from '../core/network'
+import { switchKeyOf, switchTo, switchableNow, switchedNow } from '../core/switch'
 import { ACCEPT_KEY, SYNC_KEY, acceptRoles, isSyncingNow, networkNow, readRoles, rolesFreedNow, rolesPathNow, syncRoles, syncedNow } from '../core/roles'
 import { isOldCompanyMachine } from '../core/proxy'
 import { AMBER, CALM, INK, MUTED, here } from '../core/constants'
@@ -37,13 +39,26 @@ export function drawMap($: EngineInterface, e: RenderInput<'Pane'>): RenderEleme
   // The body less the padding each side.
   const width = Math.max(20, e.props.bodyColumns - 2)
   const net = networkNow()
-  const cells = layoutOf(net, width, view.shown)
+  const switchable = switchableNow()
+  const cells = layoutOf(net, width, view.shown, switchable)
   const redraw = (): void => $.ui.invalidate('ui.render')
   const textOf = (run: Cell, text: string, key: string) => (
     <Text key={key} {...(run.colour === undefined ? {} : { color: run.colour })} {...(run.background === undefined ? {} : { backgroundColor: run.background })} {...(run.isBold === true ? { weight: 'bold' as const } : {})} {...(run.isInverse === true ? { inverse: true } : {})}>
       {text}
     </Text>
   )
+  /** ⇄ SWITCH of a machine: the person's press opens the window on its manager. */
+  const switchButtonOf = (id: string, inside: RenderElement) => {
+    const name = net.machines.find(one => one.id === id)?.name ?? id
+
+    return (
+      <Button key={switchKeyOf(id)} plain label={`Open a terminal window on ${name}'s manager (ssh, claude attach)`} onPress={press => {
+        void switchTo($, press, id).then(redraw)
+      }}>
+        {inside}
+      </Button>
+    )
+  }
   /** One row of cells as runs; a run of a machine's label is its press. */
   const rowOf = (row: Cell[], y: number) => {
     const runs: { cell: Cell; text: string }[] = []
@@ -59,6 +74,7 @@ export function drawMap($: EngineInterface, e: RenderInput<'Pane'>): RenderEleme
         {trimmed.map((run, x) => {
           const press = run.cell.press
           if (press === undefined) return textOf(run.cell, run.text, `map-${y}-${x}`)
+          if (press.startsWith('switch:')) return switchButtonOf(press.slice('switch:'.length), textOf(run.cell, run.text, `map-in-${y}-${x}`))
           const name = net.machines.find(one => one.id === press)?.name ?? press
 
           return (
@@ -86,6 +102,12 @@ export function drawMap($: EngineInterface, e: RenderInput<'Pane'>): RenderEleme
           <Text color={MUTED} wrap="wrap">{`Too narrow for the map (it needs ${Math.max(60, 30 * (net.machines.length - 1))} columns): one line a machine. Esc closes.`}</Text>
           {listLinesOf(net).map((line, at) => (
             <Text key={`map-list-${at}`} color={at === 0 ? AMBER : undefined} wrap="wrap">{`${at === 0 ? '★' : '·'} ${line}`}</Text>
+          ))}
+          {net.machines.filter(one => switchable.has(one.id)).map(one => (
+            <Box key={`map-list-switch-${one.id}`} flexDirection="row" columnGap={1}>
+              {switchButtonOf(one.id, <Text backgroundColor={CALM} color={INK} weight="bold">{SWITCH_LABEL}</Text>)}
+              <Text>{one.name}</Text>
+            </Box>
           ))}
         </Box>
       ) : (
@@ -116,6 +138,10 @@ export function drawMap($: EngineInterface, e: RenderInput<'Pane'>): RenderEleme
             <Text color={MUTED}>copies network.json to the other machines (ssh), as ~/.claude/dispatch-network.json</Text>
           </Box>
         )}
+        {switchable.size > 0 && <Text color={MUTED} wrap="wrap">{'⇄ SWITCH opens a terminal window here on that machine\'s manager session (ssh, claude attach); you press its keys there. Leaving: ← or ctrl+z, then close the window.'}</Text>}
+        {switchedNow().map((line, at) => (
+          <Text key={`map-switched-${at}`} color={/: a window opened/.test(line) ? MUTED : AMBER} wrap="wrap">{`  ${line}`}</Text>
+        ))}
         {syncedNow().map((line, at) => (
           <Text key={`map-synced-${at}`} color={/: copied$/.test(line) ? MUTED : AMBER} wrap="wrap">{`  ${line}`}</Text>
         ))}

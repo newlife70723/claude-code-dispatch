@@ -243,7 +243,7 @@ Unmarking a repo in the panel lasts for that switch-on only. A file can only mak
 - **HEAD** (amber, with a crown): the machine at the top, whose manager is over the others;
 - **NODE**: every other machine, in a row under it; a company machine is violet, with "company" under its name.
 
-The lines between them say how they are linked: **SSH over Tailscale** (solid blue), **relay** (dotted blue), **uses** and **runs on** (dashed grey). A machine's name pressed shows its role and its links on one line under the map. Narrower than the map needs (30 columns a machine), it is a list, one line a machine. The map shows no states and reads nothing remote.
+The lines between them say how they are linked: **SSH over Tailscale** (solid blue), **relay** (dotted blue), **uses** and **runs on** (dashed grey). A machine's name pressed shows its role and its links on one line under the map. Narrower than the map needs (30 columns a machine), it is a list, one line a machine. The map shows no states and reads nothing remote. **⇄ SWITCH** under a machine opens a terminal window on its manager (see Switch below).
 
 **The roles file.** The machines, their roles and the links come from `<manager folder>/network.json`, which you set:
 
@@ -254,7 +254,7 @@ The lines between them say how they are linked: **SSH over Tailscale** (solid bl
       "links": [ { "to": "home", "kind": "ssh" }, { "to": "home", "kind": "uses" }, { "to": "company", "kind": "ssh" }, { "to": "company", "kind": "relay" } ] },
     { "id": "home", "name": "Home PC", "kind": "desktop", "host": "desktop-dfkjb6o", "note": "desktop-dfkjb6o", "services": [ "llama.cpp", "ComfyUI" ],
       "ssh": { "address": "100.109.9.36", "user": "wei", "key": "~/.ssh/windows-pc", "knownHosts": "~/.ssh/known_hosts_windows-pc", "os": "windows" } },
-    { "id": "company", "name": "Company PC", "kind": "desktop", "host": "EricChunag", "company": true,
+    { "id": "company", "name": "Company PC", "kind": "desktop", "host": "EricChunag", "company": true, "manager": "company-manager",
       "ssh": { "address": "100.121.7.107", "user": "Eric", "key": "~/.ssh/company-pc", "knownHosts": "~/.ssh/known_hosts_company-pc", "os": "windows" } }
   ],
   "companyRepos": []
@@ -264,11 +264,14 @@ The lines between them say how they are linked: **SSH over Tailscale** (solid bl
 - `kind`: laptop, desktop or server. `role: "head"` on one machine (else the first is the head). `links`: `ssh`, `relay`, `uses` or `runs on`, to another machine's `id`.
 - `host` is how each machine finds its own entry: its host name (`hostname`; on Windows `COMPUTERNAME`), compared without case or domain.
 - `services`: what runs on the machine (a model server, say), drawn as `runs …` under its name; a program is not a machine of its own.
+- `manager`: the name of the machine's manager session, started in the background there (`claude --bg --name <name>`): letters, digits, `.`, `_` and `-`. It gives the machine ⇄ SWITCH.
 - `company: true` makes a machine a company machine; `companyRepos` lists repos that are company wherever they are.
 
 **Proxy mode goes by it.** A machine listed as company counts every repo as company; one listed without `company` does not, so a Windows machine is no longer company by itself. Where no roles file lists the machine, the old rule stands (a Windows manager folder is the company's).
 
 **ACCEPT.** A session could write `network.json`, so a change counts at once only where it adds company. A change that would take a company mark away (a machine or a repo no longer company, a machine left out, the file gone) or move the head waits. Until then the roles accepted before stand, and the map and the PROXY panel say what would change; **ACCEPT** in the map lets it count. What was accepted is kept in the mod's store, which only the mod writes.
+
+**Switch.** ⇄ SWITCH sits under each machine that has a `manager` and an `ssh` entry, except the machine you are on (found by its host name). Pressed, it opens a new terminal window here: Terminal on a Mac, Windows Terminal on Windows (a console window where Windows Terminal is missing). The window runs `ssh -t` to that machine with SYNC's fixed options, but without BatchMode, so a key's passphrase can be asked there. On the other machine it runs `claude attach <manager>` (on a Mac, in a login zsh). You are then in front of that manager and press its keys yourself; nothing is pressed or sent for you, and the mod never runs ssh itself for this. ← or ctrl+z leaves the attach; the session keeps running; close the window. A manager to switch to must run as a background session: on that machine, in its manager folder, `claude --bg --name <manager>`. The result (opened, or why not) shows under the map. Only the key's own press opens a window.
 
 **SYNC.** The other machines need the same roles. **SYNC** in the map (on the head, whose manager folder holds `network.json`) copies the file to each machine with an `ssh` entry, as `~/.claude/dispatch-network.json`. A machine whose manager folder has no `network.json` reads that copy. SYNC runs `ssh` itself with fixed options: no prompts (BatchMode), known hosts only, the entry's key alone. It sends the file on standard input to a fixed script (PowerShell on Windows, sh on a Mac). From the file it takes only the address, user and key, and refuses an entry with a space, a quote or a leading `-`. Each machine's result shows under the key. SYNC runs only from its own key in the map; no command starts it.
 
