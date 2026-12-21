@@ -1,0 +1,307 @@
+// The network map and the roles file's tests (README, Network map): the map's layout and labels, the full-screen pane,
+// network.json as proxy mode reads it (a change that frees waits for ACCEPT), SYNC over ssh. Helpers in helpers.ts.
+
+import { expect } from 'claude-code/testing'
+import { HEAD_LABEL, NODE_LABEL, freedOf, layoutOf, listLinesOf, machineLineOf, mapCellsOf, networkOf, rolesOf } from '../hooks/core/network'
+import { ACCEPT_KEY, SYNC_KEY, acceptRoles, base64Of, encodedCommandOf, isSelfCompany, readRoles, syncArgvOf, syncRoles } from '../hooks/core/roles'
+import { here } from '../hooks/core/constants'
+import { keyOf } from '../hooks/core/util'
+import type { Files } from './helpers'
+import { test, RUN, PANE as SMALL_PANE, engine, briefFiles, settled, lastOpen } from './helpers'
+
+/** The person's setup (#331), as network.json says it. */
+const SETUP = {
+  machines: [
+    { id: 'mac', name: 'MacBook', role: 'head', kind: 'laptop', host: 'Weis-MacBook-Pro', note: 'this machine', links: [{ to: 'home', kind: 'ssh' }, { to: 'home', kind: 'uses' }, { to: 'company', kind: 'ssh' }, { to: 'company', kind: 'relay' }] },
+    { id: 'home', name: 'Home PC', kind: 'desktop', host: 'desktop-dfkjb6o', note: 'desktop-dfkjb6o', services: ['llama.cpp', 'ComfyUI'], ssh: { address: '100.109.9.36', user: 'wei', key: '~/.ssh/windows-pc', knownHosts: '~/.ssh/known_hosts_windows-pc', os: 'windows' } },
+    { id: 'company', name: 'Company PC', kind: 'desktop', host: 'EricChunag', note: 'EricChunag', company: true, ssh: { address: '100.121.7.107', user: 'Eric', key: '~/.ssh/company-pc', knownHosts: '~/.ssh/known_hosts_company-pc', os: 'windows' } },
+  ],
+  companyRepos: [],
+}
+
+const textOf = (rows: { ch: string }[][]): string => rows.map(row => row.map(cell => cell.ch).join('').trimEnd()).join('\n')
+
+test('the map (pure): HEAD on top with a crown, NODE for the others, a name and role under each picture, what a machine runs on a line of its own (the model server is the Home PC\'s, no machine of its own); the links drawn SSH / relay / uses / runs on; English only; narrower than it needs: a list', () => {
+  const net = networkOf(SETUP, false)
+  expect(net.machines.map(one => [one.name, one.isHead])).toEqual([['MacBook', true], ['Home PC', false], ['Company PC', false]])
+  const rows = layoutOf(net, 150) ?? []
+  const text = textOf(rows)
+  expect(text.split(` ${HEAD_LABEL} `).length - 1).toBe(2) // the legend and the head
+  expect(text.split(` ${NODE_LABEL} `).length - 1).toBe(3) // the legend and two machines
+  for (const words of ['MacBook', 'Home PC', 'Company PC', 'runs llama.cpp · ComfyUI', 'head · this machine', 'EricChunag · company', 'SSH over Tailscale', 'SSH + uses', 'SSH + relay']) expect(text).toContain(words)
+  // No Chinese (nor any other wide character) anywhere on the map.
+  expect([...text].filter(char => char.charCodeAt(0) >= 0x2e80)).toEqual([])
+  for (const line of ['━', '┃', '┅', '┇', '╌', '╎']) expect(text).toContain(line)
+  // The head's lines are ordered so that none crosses another here.
+  expect(text).not.toContain('┼')
+  // The pictures are half blocks; the head's crown is amber.
+  expect(rows.flat().some(cell => cell.ch === '▄')).toBe(true)
+  expect(rows.slice(2, 4).flat().some(cell => cell.background === '#e0af4f' || cell.colour === '#e0af4f')).toBe(true)
+  // The labels under the pictures are the presses.
+  expect(new Set(rows.flat().map(cell => cell.press).filter(Boolean))).toEqual(new Set(['mac', 'home', 'company']))
+  expect(text).not.toContain('model server')
+  // The machine pressed: its line under the map.
+  expect(textOf(layoutOf(net, 150, 'company') ?? [])).toContain('▸ Company PC · NODE · EricChunag · company · SSH over Tailscale from MacBook · relay from MacBook')
+  expect(machineLineOf(net, net.machines[1] as never)).toBe('Home PC · NODE · desktop-dfkjb6o · runs llama.cpp, ComfyUI · SSH over Tailscale from MacBook · uses from MacBook')
+  // A link between two nodes (a machine that runs on another) runs under their names, labelled.
+  const nas = networkOf({ machines: [...SETUP.machines, { id: 'nas', name: 'NAS', kind: 'server', links: [{ to: 'home', kind: 'runs on' }] }] }, false)
+  const nasText = textOf(layoutOf(nas, 150) ?? [])
+  expect(nasText).toContain(' NAS runs on Home PC ')
+  expect(nasText).toContain('runs llama.cpp · ComfyUI')
+  // Too narrow: undefined (the pane draws the list).
+  expect(mapCellsOf(net)).toBe(60)
+  expect(layoutOf(net, 59)).toBeUndefined()
+  expect(layoutOf(net, 60)).toBeDefined()
+  expect(listLinesOf(net)[0]).toBe('MacBook · HEAD · this machine · SSH over Tailscale to Home PC · uses to Home PC · SSH over Tailscale to Company PC · relay to Company PC')
+  // No file: this machine alone, as HEAD (a laptop on a Mac, a desktop on Windows).
+  const alone = networkOf(undefined, true)
+  expect([alone.isDefault, alone.machines.length, alone.machines[0]?.isHead, alone.machines[0]?.kind]).toEqual([true, 1, true, 'desktop'])
+  expect(textOf(layoutOf(alone, 80) ?? [])).toContain('only this machine is known')
+  // Bad entries are left out: no id, a second of an id, a link to no machine; the first marked head wins, else the first.
+  const odd = networkOf({ machines: [{ name: 'x' }, { id: 'a', kind: 'toaster', links: [{ to: 'nowhere', kind: 'ssh' }, { to: 'b', kind: 'teleport' }, { to: 'b', kind: 'ssh' }] }, { id: 'A' }, { id: 'b', role: 'head' }, { id: 'c', role: 'head' }] }, false)
+  expect(odd.machines.map(one => [one.id, one.isHead, one.kind])).toEqual([['b', true, 'desktop'], ['a', false, 'desktop'], ['c', false, 'desktop']])
+  expect(odd.machines[1]?.links).toEqual([{ to: 'b', kind: 'ssh' }])
+})
+
+test('the roles (pure): by host name; a change that only adds company counts, one that takes a company mark away or moves the head is named (it waits for ACCEPT)', () => {
+  const roles = rolesOf(networkOf({ ...SETUP, companyRepos: ['E:\\wt\\IUW'] }, false), keyOf)
+  expect(roles).toEqual({ head: 'weis-macbook-pro', hosts: ['weis-macbook-pro', 'desktop-dfkjb6o', 'ericchunag'], company: ['ericchunag'], companyRepos: ['e:/wt/iuw'] })
+  const more = { ...roles, company: [...roles.company, 'desktop-dfkjb6o'], companyRepos: [...roles.companyRepos, 'c:/x'] }
+  expect(freedOf(roles, more)).toEqual([])
+  expect(freedOf(more, roles)).toEqual(['desktop-dfkjb6o would no longer be company', 'c:/x would no longer be a company repo'])
+  expect(freedOf(roles, { ...roles, head: 'ericchunag' })).toEqual(['the head would be ericchunag instead of weis-macbook-pro'])
+  // A machine left out of the file is no longer company either.
+  expect(freedOf(roles, rolesOf(networkOf({ machines: SETUP.machines.filter(one => one.id !== 'company') }, false), keyOf))).toEqual(['ericchunag would no longer be company', 'e:/wt/iuw would no longer be a company repo'])
+})
+
+test('SYNC (pure): fixed ssh options (no prompt, known hosts only, its key alone), the file gives only address, user and key; a value ssh could read as an option or a second word is refused; the script is UTF-16LE base64 as -EncodedCommand takes it', () => {
+  expect([base64Of(new TextEncoder().encode('Man')), base64Of(new TextEncoder().encode('Ma')), base64Of(new TextEncoder().encode('M'))]).toEqual(['TWFu', 'TWE=', 'TQ=='])
+  expect(encodedCommandOf('a')).toBe('YQA=')
+  const way = SETUP.machines[1]?.ssh as { address: string; user: string; key: string; knownHosts: string; os: 'windows' }
+  const argv = syncArgvOf(way) ?? []
+  expect(argv.slice(0, -1)).toEqual(['ssh', '-i', '~/.ssh/windows-pc', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=~/.ssh/known_hosts_windows-pc', 'wei@100.109.9.36'])
+  expect(argv.at(-1)).toMatch(/^powershell -NoProfile -EncodedCommand [A-Za-z0-9+/=]+$/)
+  expect(syncArgvOf({ ...way, os: 'mac' } as never)?.at(-1)).toBe('mkdir -p ~/.claude && base64 -d > ~/.claude/dispatch-network.json && echo written')
+  for (const bad of [{ address: '-oProxyCommand=sh' }, { address: '1.2.3.4 evil' }, { user: 'a;b' }, { key: '-F/tmp/x' }, { knownHosts: 'x"y' }, { address: '' }]) expect(syncArgvOf({ ...way, ...bad })).toBeUndefined()
+})
+
+/** The map's pane as the engine seats it: the whole terminal. */
+const MAP = { ...SMALL_PANE, requestId: 'dispatch-map', viewport: { columns: 160, rows: 60 }, props: { ...SMALL_PANE.props, title: 'NETWORK', bodyColumns: 158, placement: 'full', scroll: { offset: 0, bodyRows: 58 } } }
+/** The DISPATCH pane, tall enough for the PROXY panel. */
+const TALL = { ...SMALL_PANE, viewport: { columns: 160, rows: 200 }, props: { ...SMALL_PANE.props, scroll: { offset: 0, bodyRows: 200 } } }
+
+type Ran = { argv: string[]; stdin?: string }
+
+/** A manager on a Mac (/Mgr) or Windows (C:\Mgr, briefFiles), this machine's host name given, ssh answered by `ssh`. */
+function world($: Parameters<Parameters<typeof test>[1]>[0], on: Parameters<Parameters<typeof test>[1]>[1], options: { mac?: boolean; host: string; ssh?: (to: string) => { code: number; out: string; err?: string } }) {
+  const files: Files = options.mac === true ? new Map([['/Users/me/.claude/dispatch.json', JSON.stringify({ folder: '/Mgr' })], ['/Mgr/tasks.md', '# Tasks\n\n| Id | Status | Where | Waiting on | Updated |\n|---|---|---|---|---|\n']]) : briefFiles()
+  const store = new Map<string, unknown>()
+  const opened: string[] = []
+  engine(on, files, options.mac === true ? '/Mgr' : 'C:\\Mgr', [], store, opened, [], [], [], options.mac === true ? {} : { COMPUTERNAME: options.host })
+  const ran: Ran[] = []
+  on('process.run', (_, e) => {
+    ran.push({ argv: [...e.argv], ...(e.init?.stdin === undefined ? {} : { stdin: e.init.stdin }) })
+    const answer = (code: number, out: string, err = '') => ({ value: { exitCode: code, stdout: out, stderr: err, isStdoutTruncated: false, isStderrTruncated: false } })
+    if (e.argv[0] === 'hostname') return answer(0, `${options.host}.local\n`)
+    if (e.argv[0] === 'ssh') {
+      const said = options.ssh?.(e.argv.find(part => part.includes('@')) ?? '') ?? { code: 255, out: '' }
+
+      return answer(said.code, said.out, said.err ?? '')
+    }
+
+    return answer(1, '', 'not a repo')
+  })
+  const folder = options.mac === true ? '/Mgr' : 'C:\\Mgr'
+  const file = options.mac === true ? '/Mgr/network.json' : 'C:\\Mgr\\network.json'
+
+  return { files, store, opened, ran, folder, file, setRoles: (roles: unknown) => files.set(file, JSON.stringify(roles)) }
+}
+
+const texts = async (pane: { findAll: (query: { type: 'Text' }) => Promise<unknown> }): Promise<string> => ((await pane.findAll({ type: 'Text' })) as { text?: string }[]).map(one => one.text ?? '').join('\n')
+
+/** The DISPATCH pane after /dispatch, with the PROXY panel open: its text. */
+async function proxyPanelText($: Parameters<Parameters<typeof test>[1]>[0]): Promise<string> {
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  for (let turn = 0; turn < 40; turn++) await settled()
+  let pane = await $.ui.mount(TALL)
+  if ((await pane.findAll({ type: 'Button', key: 'proxy-start' }) as unknown[]).length === 0) {
+    await pane.press({ key: 'proxy' })
+    for (let turn = 0; turn < 10; turn++) await settled()
+    await pane.unmount()
+    pane = await $.ui.mount(TALL)
+  }
+  const text = await texts(pane)
+  await pane.unmount()
+
+  return text
+}
+
+test('macOS: /dispatch map and ≡ MAP open the map over the whole terminal (placement full, Escape closes it); it draws network.json\'s machines; a name pressed shows its line; too narrow, a list', async ($, on) => {
+  const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro' })
+  w.setRoles(SETUP)
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const said = await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
+  expect(said?.text).toBe('The network map fills the terminal; Esc closes it.')
+  expect(lastOpen).toMatchObject({ id: 'dispatch-map', placement: 'full', closeOnEscape: true })
+  let pane = await $.ui.mount(MAP)
+  const text = await texts(pane)
+  for (const words of ['MacBook', 'Home PC', 'Company PC', 'runs llama.cpp · ComfyUI', ' HEAD ', ' NODE ', 'Roles: /Mgr/network.json']) expect(text).toContain(words)
+  expect([...text].filter(char => char.charCodeAt(0) >= 0x2e80)).toEqual([])
+  const company = ((await pane.findAll({ type: 'Button' })) as { key?: string }[]).map(one => one.key ?? '').find(key => key.startsWith('map-machine-company-'))
+  expect(company).toBeDefined()
+  await pane.press({ key: company as string })
+  await pane.unmount()
+  pane = await $.ui.mount(MAP)
+  expect(await texts(pane)).toContain('▸ Company PC · NODE · EricChunag · company')
+  await pane.unmount()
+  // Narrow: one line a machine.
+  pane = await $.ui.mount({ ...MAP, props: { ...MAP.props, bodyColumns: 50 } })
+  expect(await texts(pane)).toContain('Too narrow for the map')
+  await pane.unmount()
+  // ≡ MAP in the DISPATCH pane opens it too.
+  w.opened.length = 0
+  pane = await $.ui.mount(TALL)
+  await pane.press({ key: 'map' })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+  expect(w.opened).toContain('dispatch-map')
+})
+
+test('Windows, the company PC: network.json says which machine is the company\'s (by host name), not "any Windows"; a change that takes the mark away waits for the person\'s ACCEPT in the map (no command, no file, no other press accepts); one that adds counts at once', async ($, on) => {
+  const w = world($, on, { host: 'EricChunag' })
+  w.setRoles(SETUP)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  expect(await proxyPanelText($)).toContain('this machine counts as the company PC')
+  expect(await proxyPanelText($)).toContain('roles: C:\\Mgr\\network.json')
+  // A session writes the file: the company PC no longer company. It waits: still company, the panel and the map say why.
+  w.setRoles({ ...SETUP, machines: SETUP.machines.map(one => (one.id === 'company' ? { ...one, company: false } : one)) })
+  let text = await proxyPanelText($)
+  expect(text).toContain('this machine counts as the company PC')
+  expect(text).toContain('network.json would make proxy mode freer (ericchunag would no longer be company)')
+  // Not by a command, nor by the store's key written with anything else.
+  await $.command.run({ command: 'dispatch', args: 'accept', ...RUN })
+  await $.command.run({ command: 'dispatch', args: 'map accept', ...RUN })
+  expect(await proxyPanelText($)).toContain('this machine counts as the company PC')
+  // ACCEPT, pressed in the map: the file counts.
+  let pane = await $.ui.mount(MAP)
+  expect(await texts(pane)).toContain('The roles file changed and would make proxy mode freer')
+  await pane.press({ key: 'map-accept' })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+  text = await proxyPanelText($)
+  expect(text).not.toContain('this machine counts as the company PC')
+  expect(text).not.toContain('would make proxy mode freer')
+  expect(w.store.get('network-roles')).toMatchObject({ company: [] })
+  // Adding the mark again counts at once, with no ACCEPT.
+  w.setRoles(SETUP)
+  expect(await proxyPanelText($)).toContain('this machine counts as the company PC')
+  pane = await $.ui.mount(MAP)
+  expect(await pane.findAll({ type: 'Button', key: 'map-accept' })).toHaveLength(0)
+  await pane.unmount()
+})
+
+test('Windows, the home PC (not company in network.json): the old rule made every Windows machine company, so the file\'s "not company" waits for ACCEPT; a file gone after that waits too; with no file at all the old rule stands', async ($, on) => {
+  const w = world($, on, { host: 'DESKTOP-DFKJB6O' })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  // No file: the old rule (a Windows manager folder is the company's).
+  let text = await proxyPanelText($)
+  expect(text).toContain('this machine counts as the company PC')
+  expect(text).toContain('roles: no network.json in the manager folder')
+  expect(w.ran.filter(one => one.argv[0] === 'hostname')).toHaveLength(0)
+  w.setRoles(SETUP)
+  text = await proxyPanelText($)
+  expect(text).toContain('this machine counts as the company PC')
+  expect(text).toContain('desktop-dfkjb6o would no longer be company')
+  let pane = await $.ui.mount(MAP)
+  await pane.press({ key: 'map-accept' })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+  expect(await proxyPanelText($)).not.toContain('this machine counts as the company PC')
+  // The company PC's mark is kept from the file; taking the file away would free it: it waits.
+  w.files.delete(w.file)
+  text = await proxyPanelText($)
+  expect(text).toContain('the roles file is gone or empty')
+  // Until ACCEPT the roles accepted stand (this machine not company); after it, the old rule again.
+  expect(text).not.toContain('this machine counts as the company PC')
+  pane = await $.ui.mount(MAP)
+  expect(await pane.findAll({ type: 'Button', key: 'map-accept' })).toHaveLength(1)
+  await pane.press({ key: 'map-accept' })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+  text = await proxyPanelText($)
+  expect(text).toContain('this machine counts as the company PC')
+  expect(text).not.toContain('the roles file is gone or empty')
+})
+
+test('macOS head: SYNC, pressed in the map, copies network.json to each other machine with an ssh entry (base64 on standard input, fixed options), says which were copied; nothing else starts it; a machine whose entry ssh would misread is not dialled', async ($, on) => {
+  const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro', ssh: to => (to.startsWith('wei@') ? { code: 0, out: 'written\r\n' } : { code: 255, out: '', err: 'ssh: connect to host 100.121.7.107 port 22: Operation timed out\nmore' }) })
+  const roles = { ...SETUP, machines: [...SETUP.machines, { id: 'odd', name: 'Odd PC', ssh: { address: '-oProxyCommand=sh', user: 'x' } }] }
+  w.setRoles(roles)
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
+  await $.command.run({ command: 'dispatch', args: 'map sync', ...RUN })
+  for (let turn = 0; turn < 20; turn++) await settled()
+  expect(w.ran.filter(one => one.argv[0] === 'ssh')).toHaveLength(0)
+  let pane = await $.ui.mount(MAP)
+  await pane.press({ key: 'map-sync' })
+  for (let turn = 0; turn < 40; turn++) await settled()
+  await pane.unmount()
+  const ssh = w.ran.filter(one => one.argv[0] === 'ssh')
+  expect(ssh.map(one => one.argv.find(part => part.includes('@')))).toEqual(['wei@100.109.9.36', 'Eric@100.121.7.107'])
+  expect(ssh.every(one => one.stdin === base64Of(new TextEncoder().encode(JSON.stringify(roles))))).toBe(true)
+  expect(ssh.every(one => one.argv.includes('BatchMode=yes') && one.argv.includes('StrictHostKeyChecking=yes'))).toBe(true)
+  pane = await $.ui.mount(MAP)
+  const text = await texts(pane)
+  await pane.unmount()
+  expect(text).toContain('Home PC: copied')
+  expect(text).toContain('Company PC: not copied (ssh: connect to host 100.121.7.107 port 22: Operation timed out)')
+  expect(text).toContain('Odd PC: not copied (its ssh entry has a space, a quote or a leading -)')
+})
+
+test('a node\'s copy: where the manager folder has no network.json, ~/.claude/dispatch-network.json (what SYNC wrote) is read; SYNC is offered only on the head\'s own file', async ($, on) => {
+  const w = world($, on, { host: 'EricChunag' })
+  w.files.set('C:\\Home\\.claude\\dispatch-network.json', JSON.stringify(SETUP))
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const text = await proxyPanelText($)
+  expect(text).toContain('this machine counts as the company PC')
+  expect(text).toContain('roles: …\\dispatch-network.json (≡ MAP)')
+  // The map names the whole path.
+  const map = await $.ui.mount(MAP)
+  expect(await texts(map)).toContain('Roles: C:\\Home\\.claude\\dispatch-network.json')
+  await map.unmount()
+  const pane = await $.ui.mount(MAP)
+  expect(await pane.findAll({ type: 'Button', key: 'map-sync' })).toHaveLength(0)
+  await pane.unmount()
+})
+
+test('ACCEPT and SYNC (pure): only the press of their own key does anything; no press, or another key\'s, leaves the roles waiting and dials no machine', async () => {
+  const files = new Map<string, string>([['/Mgr/network.json', JSON.stringify(SETUP)]])
+  const store = new Map<string, unknown>()
+  const runs: string[][] = []
+  const fake = {
+    env: { get: async (name: string) => (name === 'HOME' ? '/Users/me' : undefined) },
+    fs: { read: async (path: string) => { if (!files.has(path)) throw new Error('no such file'); return files.get(path) } },
+    store: { get: async (key: string) => store.get(key), set: async (key: string, value: unknown) => void store.set(key, value) },
+    process: { run: async (argv: string[]) => { runs.push(argv); return { exitCode: 0, stdout: argv[0] === 'hostname' ? 'EricChunag\n' : 'written', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } } },
+  } as never
+  here.folder = '/Mgr'
+  await readRoles(fake, false)
+  expect(isSelfCompany()).toBe(true)
+  files.set('/Mgr/network.json', JSON.stringify({ ...SETUP, machines: SETUP.machines.map(one => (one.id === 'company' ? { ...one, company: false } : one)) }))
+  await readRoles(fake, false)
+  expect(isSelfCompany()).toBe(true)
+  for (const press of [undefined, { element: 'map' }, { element: SYNC_KEY }, { element: 'proxy-start' }]) expect(await acceptRoles(fake, press as never)).toBe(false)
+  expect(isSelfCompany()).toBe(true)
+  expect(await acceptRoles(fake, { element: ACCEPT_KEY } as never)).toBe(true)
+  expect(isSelfCompany()).toBe(false)
+  for (const press of [undefined, { element: 'map' }, { element: ACCEPT_KEY }]) expect(await syncRoles(fake, press as never)).toBe(false)
+  expect(runs.filter(argv => argv[0] === 'ssh')).toHaveLength(0)
+  expect(await syncRoles(fake, { element: SYNC_KEY } as never)).toBe(true)
+  // This machine (EricChunag) is skipped; the home PC is dialled.
+  expect(runs.filter(argv => argv[0] === 'ssh').map(argv => argv.find(part => part.includes('@')))).toEqual(['wei@100.109.9.36'])
+})

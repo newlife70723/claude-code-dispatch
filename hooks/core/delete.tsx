@@ -231,7 +231,7 @@ async function moveFolder($: EngineInterface, from: string, to: string): Promise
  * archive.md row and the repo warnings), and on the person's yes the task is
  * archived. Answers what to tell the person.
  */
-export async function archiveTask($: EngineInterface, id: string): Promise<string> {
+export async function archiveTask($: EngineInterface, id: string, auto?: { say: (text: string) => Promise<void> }): Promise<string> {
   if (here.folder === undefined) return `${id}: no manager folder`
   const task = here.board.tasks.find(one => one.id.toLowerCase() === id.toLowerCase())
   const live = liveOf(await listSessions($), id)
@@ -243,6 +243,8 @@ export async function archiveTask($: EngineInterface, id: string): Promise<strin
   let to = archivePathOf(dir, id, now)
   for (let n = 2; hasDir && (await $.fs.exists(to).catch(() => false)); n++) to = `${archivePathOf(dir, id, now)}-${n}`
   const brief = (await readText($, join(dir, 'brief.md'))) ?? ''
+  // Proxy mode archives only a task whose brief says how it ended (README, Proxy mode).
+  if (auto !== undefined && briefValueOf(brief, 'Outcome') === undefined) return `${id}: not archived by proxy: its brief has no "- Outcome:" line`
   const row = archiveRowOf(id, stampOf(now), brief, outcomeOf(brief, (await readText($, join(dir, 'progress.md'))) ?? '', task?.waiting ?? ''), hasDir ? to : '-')
   const repos = here.board.repoLists?.[id] ?? (here.board.repos[id] === undefined ? [] : [here.board.repos[id] as string])
   const warnings: string[] = []
@@ -264,7 +266,7 @@ export async function archiveTask($: EngineInterface, id: string): Promise<strin
     ...goneLinesOf(),
     ...(warnings.length > 0 ? ['', 'The repo stays as it is:', ...warnings] : []),
   ].join('\n')
-  if (!(await personSaysYes($, question, 'Archive', 'Archive'))) return `${id}: not archived (your answer)`
+  if (auto === undefined && !(await personSaysYes($, question, 'Archive', 'Archive'))) return `${id}: not archived (your answer)`
   if (live?.id !== undefined) {
     const ran = await claude($, ['stop', live.id])
     if (ran?.exitCode !== 0) return `${id}: not archived: could not stop ${sessionNameOf(id)}: ${firstLineOf(ran?.out ?? '')}`
@@ -289,7 +291,8 @@ export async function archiveTask($: EngineInterface, id: string): Promise<strin
   if (here.expanded === id) here.expanded = undefined
   here.board = await readBoard($, here.folder, here.chosen)
   $.ui.invalidate('ui.render')
-  await $.prompt.fill({ text: `[${id}] archived: ${hasDir ? `folder moved to ${to}` : 'it had no folder'} (by ARCHIVE)` }).catch(() => undefined)
+  const said = `[${id}] archived: ${hasDir ? `folder moved to ${to}` : 'it had no folder'} (${auto === undefined ? 'by ARCHIVE' : 'by proxy'})`
+  await (auto === undefined ? $.prompt.fill({ text: said }) : auto.say(said)).catch(() => undefined)
 
   return `${id}: archived${hasDir ? `, folder in ${to}` : ''}`
 }

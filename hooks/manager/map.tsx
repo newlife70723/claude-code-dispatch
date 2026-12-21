@@ -1,0 +1,125 @@
+// ---- the network map's pane: the whole terminal --------------------------------------------
+//
+// Opened by /dispatch map or ≡ MAP beside NEW TASK (both the person's), with
+// placement 'full' and closeOnEscape: the engine gives it the whole terminal
+// (one row stays its own) and Escape closes it. It draws layoutOf's cells
+// (hooks/core/network.tsx), the machine pressed, and under the map the roles
+// file: where it is read, ACCEPT while a change waits, SYNC on the head.
+import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
+import type { Cell } from '../core/network'
+import { layoutOf, listLinesOf } from '../core/network'
+import { ACCEPT_KEY, SYNC_KEY, acceptRoles, isSyncingNow, networkNow, readRoles, rolesFreedNow, rolesPathNow, syncRoles, syncedNow } from '../core/roles'
+import { isOldCompanyMachine } from '../core/proxy'
+import { AMBER, CALM, INK, MUTED, here } from '../core/constants'
+import { join } from '../core/util'
+
+/** The map pane's id. */
+export const MAP_PANE = 'dispatch-map'
+
+const view = { shown: undefined as string | undefined }
+
+/**
+ * Opens the map over the whole terminal (Escape closes it), then reads the
+ * roles file and draws it again. The open comes first, in the person's own
+ * press or command: an open made later counts as unasked and earns no full
+ * seat. An open without `wait` resolves once placed.
+ */
+export async function openMap($: EngineInterface): Promise<void> {
+  const opened = $.ui.open({ id: MAP_PANE, title: 'NETWORK', placement: 'full', closeOnEscape: true, backgroundColor: 'transparent' }).catch(() => undefined)
+  await readRoles($, isOldCompanyMachine()).catch(() => undefined)
+  await opened
+  $.ui.invalidate('ui.render')
+}
+
+/** The map pane's drawing. */
+export function drawMap($: EngineInterface, e: RenderInput<'Pane'>): RenderElement {
+  const { Box, Text, Button } = $.ui.resolve(e)
+  // The body less the padding each side.
+  const width = Math.max(20, e.props.bodyColumns - 2)
+  const net = networkNow()
+  const cells = layoutOf(net, width, view.shown)
+  const redraw = (): void => $.ui.invalidate('ui.render')
+  const textOf = (run: Cell, text: string, key: string) => (
+    <Text key={key} {...(run.colour === undefined ? {} : { color: run.colour })} {...(run.background === undefined ? {} : { backgroundColor: run.background })} {...(run.isBold === true ? { weight: 'bold' as const } : {})} {...(run.isInverse === true ? { inverse: true } : {})}>
+      {text}
+    </Text>
+  )
+  /** One row of cells as runs; a run of a machine's label is its press. */
+  const rowOf = (row: Cell[], y: number) => {
+    const runs: { cell: Cell; text: string }[] = []
+    for (const cell of row) {
+      const last = runs.at(-1)
+      if (last !== undefined && last.cell.colour === cell.colour && last.cell.background === cell.background && last.cell.isBold === cell.isBold && last.cell.isInverse === cell.isInverse && last.cell.press === cell.press) last.text += cell.ch
+      else runs.push({ cell, text: cell.ch })
+    }
+    const trimmed = runs.length > 0 && runs.at(-1)?.cell.background === undefined && runs.at(-1)?.cell.press === undefined ? [...runs.slice(0, -1), { ...(runs.at(-1) as { cell: Cell; text: string }), text: (runs.at(-1)?.text ?? '').trimEnd() }] : runs
+
+    return (
+      <Box key={`map-row-${y}`} flexDirection="row">
+        {trimmed.map((run, x) => {
+          const press = run.cell.press
+          if (press === undefined) return textOf(run.cell, run.text, `map-${y}-${x}`)
+          const name = net.machines.find(one => one.id === press)?.name ?? press
+
+          return (
+            <Button key={`map-machine-${press}-${y}-${x}`} plain label={`Show ${name}: its role and how it is reached`} onPress={() => {
+              view.shown = view.shown === press ? undefined : press
+              redraw()
+            }}>
+              {textOf(run.cell, run.text, `map-in-${y}-${x}`)}
+            </Button>
+          )
+        })}
+      </Box>
+    )
+  }
+  const freed = rolesFreedNow()
+  const path = rolesPathNow()
+  const isHeadFile = path !== undefined && here.folder !== undefined && path.toLowerCase() === join(here.folder, 'network.json').toLowerCase()
+  const canSync = isHeadFile && net.machines.some(one => one.ssh !== undefined && !one.isHead)
+
+  return (
+    <Box flexDirection="column" paddingX={1}>
+      {cells === undefined ? (
+        <Box flexDirection="column">
+          <Text backgroundColor={CALM} color={INK} weight="bold">{' DISPATCH · NETWORK '}</Text>
+          <Text color={MUTED} wrap="wrap">{`Too narrow for the map (it needs ${Math.max(60, 30 * (net.machines.length - 1))} columns): one line a machine. Esc closes.`}</Text>
+          {listLinesOf(net).map((line, at) => (
+            <Text key={`map-list-${at}`} color={at === 0 ? AMBER : undefined} wrap="wrap">{`${at === 0 ? '★' : '·'} ${line}`}</Text>
+          ))}
+        </Box>
+      ) : (
+        cells.map(rowOf)
+      )}
+      <Box flexDirection="column" marginTop={1}>
+        <Text color={MUTED} wrap="wrap">{path === undefined ? `Roles: no network.json yet in ${here.folder ?? 'the manager folder'}; proxy mode keeps its old rule (a Windows manager folder is the company's).` : `Roles: ${path}`}</Text>
+        {freed.length > 0 && (
+          <Box flexDirection="column">
+            <Text color={AMBER} wrap="wrap">{`The roles file changed and would make proxy mode freer: ${freed.join('; ')}. The roles accepted before stand until you press ACCEPT.`}</Text>
+            <Box flexDirection="row">
+              <Button key={ACCEPT_KEY} plain label="Accept the roles file as it is now" onPress={press => {
+                void acceptRoles($, press).then(redraw)
+              }}>
+                <Text backgroundColor={AMBER} color={INK} weight="bold">{' ACCEPT '}</Text>
+              </Button>
+            </Box>
+          </Box>
+        )}
+        {canSync && (
+          <Box flexDirection="row" columnGap={1}>
+            <Button key={SYNC_KEY} plain label="Copy network.json to the other machines over SSH" onPress={press => {
+              void syncRoles($, press).then(redraw)
+              redraw()
+            }}>
+              <Text backgroundColor={CALM} color={INK} weight="bold">{isSyncingNow() ? ' SYNC … ' : ' SYNC '}</Text>
+            </Button>
+            <Text color={MUTED}>copies network.json to the other machines (ssh), as ~/.claude/dispatch-network.json</Text>
+          </Box>
+        )}
+        {syncedNow().map((line, at) => (
+          <Text key={`map-synced-${at}`} color={/: copied$/.test(line) ? MUTED : AMBER} wrap="wrap">{`  ${line}`}</Text>
+        ))}
+      </Box>
+    </Box>
+  )
+}

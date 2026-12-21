@@ -318,6 +318,19 @@ export const readCommitPlans = (text: string | undefined): PlansRead<CommitPlan>
 /** A push plan file read: one plan, or a list of them (one per repo). */
 export const readPushPlans = (text: string | undefined): PlansRead<PushPlan> => plansOf(text, readPushPlan, plan => plan.repo)
 
+/**
+ * A plan's part as proxy mode judges it (core/proxy.tsx): its repo, the files
+ * a commit takes and those it deletes, a push's remote URL.
+ */
+export type AutoPart = { repo: string; files?: readonly string[]; deleted?: readonly string[]; url?: string }
+
+/**
+ * Proxy mode's run of a plan: no question; `refusal` says why the plan is
+ * left for the person (undefined: it runs); what a press puts in the prompt
+ * goes to `say` instead, marked "by proxy".
+ */
+export type AutoRun = { refusal: (parts: readonly AutoPart[]) => string | undefined; say: (text: string) => Promise<void> }
+
 /** A commit checked against its repo and ready to run, or why not (`isNothing`: no change in its files). */
 type CommitReady = { plan: CommitPlan; notes: string[]; repo: string; head: string; status: string; toAdd: string[] }
 
@@ -378,7 +391,7 @@ async function readyCommitOf($: EngineInterface, plan: CommitPlan, notes: string
  * folder. Then the planned files are hashed again: a check that changed one
  * (a formatter) refuses the commit. Answers the question's line, or why not.
  */
-async function runChecks($: EngineInterface, id: string, readies: readonly CommitReady[], repos: readonly string[]): Promise<{ line: string } | { why: string; fill: string }> {
+async function runChecks($: EngineInterface, id: string, readies: readonly CommitReady[], repos: readonly string[], by = 'by ✓'): Promise<{ line: string } | { why: string; fill: string }> {
   const brief = await readText($, join(taskFolderOf(id), 'brief.md'))
   const planned = readies.map(one => ({ one, checks: checksFor(one.repo, repos, brief, one.plan.checks, one.plan.checksTimeoutS) }))
   const count = planned.reduce((sum, each) => sum + each.checks.length, 0)
@@ -405,22 +418,33 @@ async function runChecks($: EngineInterface, id: string, readies: readonly Commi
     const why = `check failed${readies.length > 1 ? ` in ${failed.repo}` : ''}: ${failureOf(failed)}; ${where}`
     const head = headOf(failed)
 
-    return { why, fill: `[${id}] not committed: ${why} (by ✓)${head === '' ? '' : `\n${head}`}` }
+    return { why, fill: `[${id}] not committed: ${why} (${by})${head === '' ? '' : `\n${head}`}` }
   }
   for (const one of readies) {
     const status = await git($, one.repo, ['status', '--porcelain=v1', '--untracked-files=all', '--', ...one.plan.files])
     const after = status === undefined ? undefined : await filesChangedSince($, one.repo, one.plan.hashes, status.out)
-    if (after === undefined) return { why: `git could not read ${one.repo} after the checks`, fill: `[${id}] not committed: git could not read ${one.repo} after the checks (by ✓)` }
+    if (after === undefined) return { why: `git could not read ${one.repo} after the checks`, fill: `[${id}] not committed: git could not read ${one.repo} after the checks (${by})` }
     const touched = [...after.changed, ...after.unpinned]
     if (touched.length > 0) {
       const why = `a check changed ${touched.join(', ')} in ${one.repo}; ${where}. Ask the executor for a new plan.`
 
-      return { why, fill: `[${id}] not committed: ${why} (by ✓)` }
+      return { why, fill: `[${id}] not committed: ${why} (${by})` }
     }
   }
 
   return { line: `Checks: passed: ${runs.map(run => `${run.check.command} (${run.seconds} s)`).join('; ')}; ${where}` }
 }
+
+/** The paths a checked commit takes, as git status lists them (a planned folder's files each). */
+const changedPathsOf = (one: CommitReady): string[] => one.status.split(/\r?\n/).filter(line => line.trim() !== '').map(statusPathOf)
+
+/** The paths a checked commit deletes: null in the plan's hashes, or deleted in git status. */
+const deletedPathsOf = (one: CommitReady): string[] => [
+  ...new Set([
+    ...Object.entries(one.plan.hashes).filter(([, hash]) => hash === null).map(([path]) => path),
+    ...one.status.split(/\r?\n/).filter(line => line[0] === 'D' || line[1] === 'D').map(statusPathOf),
+  ]),
+]
 
 /** The question's part for one commit. */
 function commitPartOf(one: CommitReady): string[] {
@@ -478,7 +502,9 @@ async function undoCommits($: EngineInterface, made: { one: CommitReady; sha: st
  * and where one fails, those this press made are undone (see undoCommits).
  * Answers what to tell the person (a toast); undefined where there is no plan.
  */
-export async function commitByPlan($: EngineInterface, id: string, repos: readonly string[]): Promise<string | undefined> {
+export async function commitByPlan($: EngineInterface, id: string, repos: readonly string[], auto?: AutoRun): Promise<string | undefined> {
+  const by = auto === undefined ? 'by ✓' : 'by proxy'
+  const tell = (text: string): Promise<unknown> => (auto === undefined ? $.prompt.fill({ text }) : auto.say(text))
   const planPath = join(taskFolderOf(id), COMMIT_PLAN_FILE)
   const read = readCommitPlans(await readText($, planPath))
   if (read === undefined) return undefined
@@ -493,10 +519,15 @@ export async function commitByPlan($: EngineInterface, id: string, repos: readon
     }
     readies.push(ready)
   }
+  // Proxy mode: its own rules first (README, Proxy mode); a plan they refuse is left for the person, no check run.
+  if (auto !== undefined) {
+    const refused = auto.refusal(readies.map(one => ({ repo: one.repo, files: changedPathsOf(one), deleted: deletedPathsOf(one) })))
+    if (refused !== undefined) return `${id}: not committed by proxy (left for you): ${refused}`
+  }
   // The checks (the brief's and the plan's), every repo's, before anything is asked; one failing: nothing asked, nothing committed.
-  const checked = await runChecks($, id, readies, repos)
+  const checked = await runChecks($, id, readies, repos, by)
   if ('why' in checked) {
-    await $.prompt.fill({ text: checked.fill }).catch(() => undefined)
+    await tell(checked.fill).catch(() => undefined)
 
     return `${id}: not committed: ${checked.why}`
   }
@@ -513,7 +544,7 @@ export async function commitByPlan($: EngineInterface, id: string, repos: readon
         'Nothing is pushed.',
       ].join('\n')
     : [`Commit in ${first.repo} (${first.plan.branch})?`, '', ...commitPartOf(first), checked.line, ...notes, 'Nothing is pushed.'].join('\n')
-  if (!(await personSaysYes($, question, 'Commit', 'Commit'))) return `${id}: not committed (your answer)`
+  if (auto === undefined && !(await personSaysYes($, question, 'Commit', 'Commit'))) return `${id}: not committed (your answer)`
   const made: { one: CommitReady; sha: string }[] = []
   for (const one of readies) {
     const ran = await runCommit($, one)
@@ -521,7 +552,7 @@ export async function commitByPlan($: EngineInterface, id: string, repos: readon
       if (!read.isList) return `${id}: not committed: ${ran.why}`
       const undone = await undoCommits($, made)
       const said = `${id}: not committed: ${ran.why} in ${one.repo}${undone.length === 0 ? '' : `; ${undone.join('; ')}`}`
-      await $.prompt.fill({ text: `[${id}] ${said.replace(`${id}: `, '')} (by ✓)` }).catch(() => undefined)
+      await tell(`[${id}] ${said.replace(`${id}: `, '')} (${by})`).catch(() => undefined)
 
       return said
     }
@@ -530,7 +561,7 @@ export async function commitByPlan($: EngineInterface, id: string, repos: readon
   const record = read.isList ? { done: made.map(one => one.sha), at: new Date().toISOString(), plans: readies.map(one => one.plan) } : { done: made[0]?.sha ?? '?', at: new Date().toISOString(), plan: first.plan }
   await $.fs.write(planPath, `${JSON.stringify(record, null, 2)}\n`).catch(() => undefined)
   const shas = made.map(one => (read.isList ? `${one.sha.slice(0, 7)} in ${one.one.repo}` : one.sha.slice(0, 7))).join(', ')
-  await $.prompt.fill({ text: `[${id}] committed ${shas} "${firstLineOf(first.plan.message)}" (by ✓, not pushed)` }).catch(() => undefined)
+  await tell(`[${id}] committed ${shas} "${firstLineOf(first.plan.message)}" (${by}, not pushed)`).catch(() => undefined)
 
   return `${id}: committed ${shas}`
 }
@@ -600,7 +631,9 @@ function pushPartOf(one: PushReady): string[] {
  * order; a push failing part-way stops there, and pushes already made stay
  * (a push is not taken back without forcing). Undefined where there is no plan.
  */
-export async function pushByPlan($: EngineInterface, id: string, repos: readonly string[]): Promise<string | undefined> {
+export async function pushByPlan($: EngineInterface, id: string, repos: readonly string[], auto?: AutoRun): Promise<string | undefined> {
+  const by = auto === undefined ? 'by ↑' : 'by proxy'
+  const tell = (text: string): Promise<unknown> => (auto === undefined ? $.prompt.fill({ text }) : auto.say(text))
   const planPath = join(taskFolderOf(id), PUSH_PLAN_FILE)
   const read = readPushPlans(await readText($, planPath))
   if (read === undefined) return undefined
@@ -633,8 +666,13 @@ export async function pushByPlan($: EngineInterface, id: string, repos: readonly
         'Each is tried with git push --dry-run first; one failing, nothing is pushed. A push that fails part-way stops there; pushes already made stay (never forced).',
       ].join('\n')
     : [`Push ${first.plan.branch} of ${first.repo}?`, '', ...pushPartOf(first), '', ...notes, 'Not forced.'].join('\n')
-  if (!(await personSaysYes($, question, 'Push', 'Push'))) return `${id}: not pushed (your answer)`
-  if (read.isList) {
+  if (auto !== undefined) {
+    const refused = auto.refusal(readies.map(one => ({ repo: one.repo, url: one.url })))
+    if (refused !== undefined) return `${id}: not pushed by proxy (left for you): ${refused}`
+  }
+  if (auto === undefined && !(await personSaysYes($, question, 'Push', 'Push'))) return `${id}: not pushed (your answer)`
+  // A single repo by proxy is tried with --dry-run first too (a press shows the person what it pushes; proxy mode tries it).
+  if (read.isList || auto !== undefined) {
     for (const one of readies) {
       const tried = await git($, one.repo, ['push', '--dry-run', one.plan.remote, refspecOf(one.plan.branch)])
       if (tried === undefined || tried.code !== 0) return `${id}: not pushed (in no repo): git push --dry-run failed in ${one.repo}: ${firstLineOf(tried?.err || tried?.out || '')}`
@@ -649,7 +687,7 @@ export async function pushByPlan($: EngineInterface, id: string, repos: readonly
       if (!read.isList) return `${id}: not pushed: ${why}`
       const rest = readies.slice(pushed.length).map(other => other.repo)
       const said = `${id}: push stopped at ${one.repo}: ${why}. Pushed (stays; a push is not taken back without forcing): ${pushed.map((other, at) => `${other.repo}${upstreams[at] ?? ''}`).join(', ') || 'none'}. Not pushed: ${rest.join(', ')}`
-      await $.prompt.fill({ text: `[${id}] ${said.replace(`${id}: `, '')} (by ↑)` }).catch(() => undefined)
+      await tell(`[${id}] ${said.replace(`${id}: `, '')} (${by})`).catch(() => undefined)
 
       return said
     }
@@ -659,7 +697,7 @@ export async function pushByPlan($: EngineInterface, id: string, repos: readonly
   const record = read.isList ? { done: true, at: new Date().toISOString(), plans: readies.map(one => one.plan) } : { done: true, at: new Date().toISOString(), plan: first.plan }
   await $.fs.write(planPath, `${JSON.stringify(record, null, 2)}\n`).catch(() => undefined)
   const what = read.isList ? pushed.map((one, at) => `${one.plan.branch} of ${one.repo} to ${one.plan.remote}${upstreams[at] ?? ''}`).join(', ') : `${first.plan.branch} to ${first.plan.remote}${upstreams[0] ?? ''}`
-  await $.prompt.fill({ text: `[${id}] pushed ${what} (by ↑)` }).catch(() => undefined)
+  await tell(`[${id}] pushed ${what} (${by})`).catch(() => undefined)
 
   return `${id}: pushed ${what}`
 }

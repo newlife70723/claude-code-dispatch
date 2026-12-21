@@ -1883,7 +1883,7 @@ test('the panel top to bottom: the FOLDER panel (always shown, no ≡ FOLDER key
   await settled()
   const look = async (columns: number): Promise<{ rows: number; labels: { text: string; backgroundColor?: string }[]; order: string[] }> => {
     const pane = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: columns } })
-    for (const key of ['new-task', 'restore']) expect((await pane.findAll({ type: 'Button', key })).length).toBe(1)
+    for (const key of ['new-task', 'restore', 'map', 'proxy']) expect((await pane.findAll({ type: 'Button', key })).length).toBe(1)
     expect(await pane.findAll({ type: 'Button', key: 'setup' })).toHaveLength(0)
     expect(await pane.findAll({ type: 'Button', key: 'tasks-root' })).toHaveLength(0)
     let rows = 0
@@ -1900,14 +1900,18 @@ test('the panel top to bottom: the FOLDER panel (always shown, no ≡ FOLDER key
   expect([lastOpen?.columns, lastOpen?.backgroundColor]).toEqual([53, 'transparent'])
   const narrow = await look(44)
   expect(narrow.order).toEqual(['folder', 'root', 'counters', 'strip', 'new', 'restore', 'card'])
-  // NEW TASK and RESTORE, 12 cells each (the longer label, a cell each side) with no frame, and the gap: one row at 44.
-  expect(narrow.rows).toBe(1)
+  // NEW TASK, RESTORE, MAP and PROXY, 12 cells each (the longest label, a cell each side) with no frame, and the gaps: three in the first row at 44.
+  expect(narrow.rows).toBe(2)
   expect(narrow.labels.map(one => one.text)).toEqual([' + NEW TASK ', ' ≡ RESTORE  '])
   expect(narrow.labels.map(one => one.backgroundColor)).toEqual(['#4ec98a', '#7aa2f7'])
-  // Narrower, whole keys go to the next row: inside the pane's gap (4 cells) both fit 29 columns (12 + 1 + 12 = 25), one a row at 28.
-  expect((await look(29)).rows).toBe(1)
+  // Inside the pane's gap (4 cells) all four fit 55 columns (12 + 1 + 12 + 1 + 12 + 1 + 12 = 51); narrower, whole keys go to the next row: three fit 42 (38), two fit 29 (25); one a row at 28.
+  expect((await look(55)).rows).toBe(1)
+  expect((await look(54)).rows).toBe(2)
+  expect((await look(42)).rows).toBe(2)
+  expect((await look(41)).rows).toBe(2)
+  expect((await look(29)).rows).toBe(2)
   const least = await look(28)
-  expect(least.rows).toBe(2)
+  expect(least.rows).toBe(4)
   expect(least.labels.map(one => one.text)).toEqual([' + NEW TASK ', ' ≡ RESTORE  '])
 })
 

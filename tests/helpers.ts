@@ -112,6 +112,8 @@ export function engine(
   models: (string | undefined)[] = [],
   prompts: string[] = [],
   env: Record<string, string> = {},
+  /** The test answers the clock itself (mock.clock): no stand-ins for it here. */
+  isClockMocked = false,
 ): void {
   // The tests before session mode run their executors as subagents; the session tests choose 'session'.
   if (!store.has('executor-mode')) store.set('executor-mode', 'subagent')
@@ -166,8 +168,10 @@ export function engine(
     return { value: undefined }
   })
   on('ui.invalidate', () => ({ value: undefined }))
-  on('clock.every', () => ({ value: undefined }))
-  on('clock.after', () => ({ value: undefined }))
+  if (!isClockMocked) {
+    on('clock.every', () => ({ value: undefined }))
+    on('clock.after', () => ({ value: undefined }))
+  }
   on('store.get', (_, e) => ({ value: store.get(e.key) }))
   on('store.set', (_, e) => {
     store.set(e.key, e.value)

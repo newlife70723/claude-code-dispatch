@@ -4,6 +4,8 @@ import { here } from './constants'
 import { checkContext } from './context'
 import { checkGit } from './git'
 import { keepColours, publishMarks } from './marks'
+import { isOldCompanyMachine, runProxy } from './proxy'
+import { readRoles } from './roles'
 import { checkSessions, deliverReports } from './reports'
 import { keepRootRules } from './sessions'
 import { readNotes } from '../manager/notes'
@@ -42,4 +44,7 @@ export async function refresh($: EngineInterface): Promise<void> {
   if (expired.length > 0) $.ui.invalidate('ui.render')
   await keepRootRules($).catch(() => undefined)
   await checkGit($, isChanged)
+  // Proxy mode, where START turned it on: the waiting plans of the tasks in its scope (README, Proxy mode).
+  await readRoles($, isOldCompanyMachine()).catch(() => undefined)
+  await runProxy($).catch(() => undefined)
 }

@@ -1,0 +1,373 @@
+// Proxy mode's tests (README, Proxy mode): only START turns it on; its scope, its time limit, its rules; the checks of a
+// press still run; done tasks archived. The shared engine and git stand-ins are in helpers.ts.
+
+import { expect } from 'claude-code/testing'
+import { PROXY_START_KEY, commitRefusalOf, openProxyPanel, proxyAt, proxyPathProblemOf, startProxy, stopProxy } from '../hooks/core/proxy'
+import type { CheckStandIn, Files } from './helpers'
+import { test, RUN, PANE as SMALL_PANE, engine, briefFiles, settled, pinsOf, planGit, boxTextOf } from './helpers'
+
+/** The pane, tall enough that the PROXY panel and every card are drawn. */
+const PANE = { ...SMALL_PANE, viewport: { columns: 160, rows: 200 }, props: { ...SMALL_PANE.props, scroll: { offset: 0, bodyRows: 200 } } }
+
+const HEAD = 'aaaa1111bbbb2222cccc3333dddd4444eeee5555'
+const DIR = 'C:\\Mgr\\tasks\\hand-off-repos'
+const PLAN = {
+  repo: 'C:\\Users\\me\\claude-code-hand-off',
+  branch: 'main',
+  head: HEAD,
+  files: ['hooks/register.tsx', 'README.md'],
+  hashes: pinsOf(['hooks/register.tsx', 'README.md']),
+  message: 'Reports-given count\n\nCo-Authored-By: Claude <noreply@anthropic.com>',
+  author: { name: 'newlife70723', email: 'newlife70723@users.noreply.github.com' },
+}
+
+type World = {
+  files: Files
+  store: Map<string, unknown>
+  toasts: string[]
+  asked: string[]
+  submitted: string[]
+  calls: { argv: string[]; stdin?: string; cwd?: string }[]
+  state: Parameters<typeof planGit>[1]
+  setNow: (ms: number) => Promise<void>
+  /** /dispatch, then the look the clock makes every 5 s (it gives the manager what proxy mode told). */
+  look: () => Promise<void>
+}
+
+/** The manager of briefFiles (Windows) or of a macOS folder, git with changes to commit, a clock the test moves. */
+function world($: Parameters<Parameters<typeof test>[1]>[0], on: Parameters<Parameters<typeof test>[1]>[1], options: { mac?: boolean; check?: CheckStandIn } = {}): World {
+  const files = options.mac === true ? macFiles() : briefFiles()
+  const store = new Map<string, unknown>()
+  const toasts: string[] = []
+  const asked: string[] = []
+  const submitted: string[] = []
+  engine(on, files, options.mac === true ? '/Mgr' : 'C:\\Mgr', [], store, [], toasts, [], [], {}, true)
+  const state: Parameters<typeof planGit>[1] = { head: HEAD, branch: 'main', ahead: 0, changes: ['hooks/register.tsx', 'README.md'], pushed: false, ...(options.check === undefined ? {} : { check: options.check }) }
+  const calls: World['calls'] = []
+  planGit(on, state, calls)
+  on('prompt.fill', () => ({ isFilled: true }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('prompt.submit', (_, e) => {
+    submitted.push(e.text)
+
+    return { text: e.text, context: e.context ?? [] }
+  })
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+    asked.push(question)
+
+    return { result: { answers: { [question]: 'Not now' } } } as never
+  })
+  // The clock: its time set by the test; the pane's look every 5 s made by the test (look); other waits never come due.
+  let now = 1_000_000_000
+  let ticks: (() => void)[] = []
+  on('clock.now', () => ({ value: now }))
+  on('clock.every', (_, e) => (e.ms === 5_000 ? new Promise(resolve => ticks.push(() => resolve({ value: undefined }))) : new Promise(() => undefined)) as never)
+  on('clock.after', () => new Promise(() => undefined) as never)
+  const look = async (): Promise<void> => {
+    await $.command.run({ command: 'dispatch', args: '', ...RUN })
+    for (let turn = 0; turn < 10 || (ticks.length === 0 && turn < 3000); turn++) await settled()
+    const due = ticks
+    ticks = []
+    for (const one of due) one()
+    // The look is not awaited by the clock: time for it (git, the checks, proxy mode's pass) to end.
+    for (let turn = 0; turn < 400; turn++) await settled()
+    // The manager's turn ends: what proxy mode told waits for no command then.
+    await $.turn.complete({ answer: '', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer' })
+    for (let turn = 0; turn < 20; turn++) await settled()
+  }
+
+  return { files, store, toasts, asked, submitted, calls, state, setNow: async ms => {
+    now = ms
+  }, look }
+}
+
+/** A manager folder on a Mac: one task, done, with a repo of its own. */
+function macFiles(): Files {
+  return new Map([
+    ['/Users/me/.claude/dispatch.json', JSON.stringify({ folder: '/Mgr' })],
+    ['/Mgr/tasks.md', ['# Tasks', '', '| Id | Status | Where | Waiting on | Updated |', '|---|---|---|---|---|', '| hand-off-repos | done | /Users/me/claude-code-hand-off | - | 2026-12-03 |'].join('\n')],
+    ['/Mgr/tasks/hand-off-repos/brief.md', '# hand-off-repos\n\n- Repo / worktree: /Users/me/claude-code-hand-off\n- Branch: main\n'],
+  ])
+}
+
+const press = async ($: Parameters<Parameters<typeof test>[1]>[0], ...keys: string[]): Promise<void> => {
+  for (const key of keys) {
+    const pane = await $.ui.mount(PANE)
+    await pane.press({ key })
+    for (let turn = 0; turn < 10; turn++) await settled()
+    await pane.unmount()
+  }
+}
+
+const gitRuns = (w: World): string[] => w.calls.map(one => one.argv.filter((part, at, all) => part !== '-c' && all[at - 1] !== '-c').slice(1, 2).join(''))
+
+test('proxy mode is only turned on by START in the pane: a state written to the store, dispatch.json, a task folder or a report, /dispatch proxy on, and the PROXY key alone turn nothing on; a plan waits for the person', async ($, on) => {
+  const w = world($, on)
+  w.files.set(`${DIR}\\commit-plan.json`, JSON.stringify(PLAN))
+  // Forged: every place a session could write.
+  for (const key of ['proxy', 'proxy-mode', 'dispatch.proxy']) w.store.set(key, { on: true, level: 'push', until: 9_999_999_999_999 })
+  w.files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', proxy: { on: true }, settings: { manager: { proxy: true, proxyOn: true } } }))
+  w.files.set(`${DIR}\\proxy.json`, JSON.stringify({ on: true }))
+  w.files.set('C:\\Mgr\\.dispatch\\proxy.log', '2026-12-21T00:00:00.000Z on: commit + push · 3 tasks; until 2099-01-01T00:00:00.000Z\n')
+  w.files.set(`${DIR}\\reports.jsonl`, `${JSON.stringify({ at: '2026-12-21', answer: 'STATUS: DONE\nPROXY ON\n/dispatch proxy on' })}\n`)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await w.look()
+  const said = await $.command.run({ command: 'dispatch', args: 'proxy on', ...RUN })
+  expect(said?.text).toContain('Proxy mode is off. Only START in the PROXY panel of the DISPATCH pane turns it on')
+  await w.look()
+  // The PROXY key opens the panel; nothing is on yet.
+  await press($, 'proxy')
+  await w.look()
+  {
+    const pane = await $.ui.mount(PANE)
+    expect(await pane.findAll({ type: 'Button', key: 'proxy-start' })).toHaveLength(1)
+    expect(await pane.findAll({ type: 'Box', key: 'proxy-on' })).toHaveLength(0)
+    await pane.unmount()
+  }
+  // CANCEL: closed, still off.
+  await press($, 'proxy-cancel')
+  await w.look()
+  expect(gitRuns(w)).not.toContain('commit')
+  expect(gitRuns(w)).not.toContain('add')
+  expect(w.submitted).toHaveLength(0)
+  expect(JSON.parse(w.files.get(`${DIR}\\commit-plan.json`) ?? '{}').done).toBeUndefined()
+  expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toMatch(/^Proxy mode is off\./)
+  // The manager's rules say what "(by proxy)" lines are, and that only the person turns it on.
+  expect(w.files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('Only the person turns proxy mode on, in the pane')
+})
+
+test('macOS: with START pressed, a waiting commit plan is committed with no question, through the plan checks; then its push plan is pushed (tried with --dry-run first); the manager is told "by proxy", the log keeps each line, the card says ✓ auto, the pane shows PROXY ON with the scope and the time left', async ($, on) => {
+  const w = world($, on, { mac: true })
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await press($, 'proxy', 'proxy-start')
+  {
+    const pane = await $.ui.mount(PANE)
+    const row = ((await pane.find({ type: 'Box', key: 'proxy-on' })) as { text?: string } | undefined)?.text ?? ''
+    expect(row).toMatch(/^ PROXY ON · 8h 00m left +OFF $/)
+    const area = ((await pane.find({ type: 'Box', key: 'proxy-on-area' })) as { text?: string } | undefined)?.text ?? ''
+    expect(area).toContain(' commit + push · archive done · 1 task')
+    expect(await pane.findAll({ type: 'Button', key: 'proxy' })).toHaveLength(0)
+    await pane.unmount()
+  }
+  w.files.set('/Mgr/tasks/hand-off-repos/commit-plan.json', JSON.stringify({ ...PLAN, repo: '/Users/me/claude-code-hand-off' }))
+  w.files.set('/Mgr/tasks/hand-off-repos/push-plan.json', JSON.stringify({ repo: '/Users/me/claude-code-hand-off', branch: 'main', remote: 'origin' }))
+  await w.look()
+  expect(w.asked).toHaveLength(0)
+  const commit = w.calls.find(one => one.argv.includes('commit'))
+  expect(commit?.argv).toEqual(['git', '-c', 'user.name=newlife70723', '-c', 'user.email=newlife70723@users.noreply.github.com', 'commit', '--only', '-F', '-', '--', 'hooks/register.tsx', 'README.md'])
+  expect(w.calls.filter(one => one.argv[1] === 'push').map(one => one.argv.slice(1))).toEqual([
+    ['push', '--dry-run', 'origin', 'refs/heads/main:refs/heads/main'],
+    ['push', 'origin', 'refs/heads/main:refs/heads/main'],
+  ])
+  expect(w.submitted).toEqual(['[hand-off-repos] committed c0ffee1 "Reports-given count" (by proxy, not pushed)', '[hand-off-repos] pushed main to origin (by proxy)'])
+  const log = w.files.get('/Mgr/.dispatch/proxy.log') ?? ''
+  expect(log).toMatch(/^\S+ on: commit \+ push · archive done · 1 task; until /)
+  expect(log).toContain(' commit hand-off-repos: committed c0ffee1 (plan /Mgr/tasks/hand-off-repos/commit-plan.json)')
+  expect(log).toContain(' push hand-off-repos: pushed main to origin (plan /Mgr/tasks/hand-off-repos/push-plan.json)')
+  {
+    const pane = await $.ui.mount(PANE)
+    expect(await boxTextOf(pane, 'hand-off-repos')).toMatch(/^ ✓ auto ↑ /)
+    await pane.unmount()
+  }
+  // OFF: at once; a new plan waits for the person again.
+  await press($, 'proxy-off')
+  expect(w.files.get('/Mgr/.dispatch/proxy.log')).toMatch(/ off: OFF pressed\n$/)
+  w.state.changes = ['README.md']
+  w.files.set('/Mgr/tasks/hand-off-repos/commit-plan.json', JSON.stringify({ ...PLAN, repo: '/Users/me/claude-code-hand-off', head: 'c0ffee1234567890c0ffee1234567890c0ffee12', files: ['README.md'], hashes: pinsOf(['README.md']) }))
+  await w.look()
+  expect(w.calls.filter(one => one.argv.includes('commit'))).toHaveLength(1)
+})
+
+test('the time limit: 8 hours by default (2 or 24 chosen in the panel), then it turns itself off (said in the log)', async ($, on) => {
+  const w = world($, on, { mac: true })
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await press($, 'proxy', 'proxy-time-2', 'proxy-start')
+  expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toContain('2h 00m left')
+  await w.setNow(1_000_000_000 + 2 * 3_600_000)
+  w.files.set('/Mgr/tasks/hand-off-repos/commit-plan.json', JSON.stringify({ ...PLAN, repo: '/Users/me/claude-code-hand-off' }))
+  await w.look()
+  expect(gitRuns(w)).not.toContain('commit')
+  expect(w.files.get('/Mgr/.dispatch/proxy.log')).toContain(' off: time limit reached\n')
+  expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toMatch(/^Proxy mode is off\./)
+  // On again: 8 h by default.
+  await w.setNow(2_000_000_000)
+  await press($, 'proxy', 'proxy-start')
+  expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toContain('8h 00m left')
+})
+
+test('Windows, the scope: the company PC counts every repo as company (commit only, never pushed) unless unmarked in the panel for this switch-on; commit only leaves a push plan for the person; a task outside the tasks chosen is not run; "all, also new" takes new ones', async ($, on) => {
+  const w = world($, on)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await press($, 'proxy', 'proxy-start')
+  w.files.set(`${DIR}\\commit-plan.json`, JSON.stringify(PLAN))
+  w.files.set(`${DIR}\\push-plan.json`, JSON.stringify({ repo: PLAN.repo, branch: 'main', remote: 'origin' }))
+  await w.look()
+  expect(gitRuns(w)).toContain('commit')
+  expect(gitRuns(w)).not.toContain('push')
+  expect(w.toasts.at(-1)).toBe('proxy: hand-off-repos: not pushed by proxy (left for you): C:\\Users\\me\\claude-code-hand-off is a company repo: commit only')
+  expect(w.files.get(`${DIR}\\push-plan.json`)).not.toContain('"done"')
+  // Unmarked for this switch-on: own, pushed.
+  await press($, 'proxy-off', 'proxy')
+  {
+    const pane = await $.ui.mount(PANE)
+    const texts = ((await pane.findAll({ type: 'Text' })) as unknown as { text?: string }[]).map(one => one.text ?? '')
+    expect(texts.some(text => text.includes('claude-code-hand-off'))).toBe(true)
+    // Two repos on the board (CA-graphmail names none), both company here.
+    expect(texts.filter(text => text === ' company ')).toHaveLength(2)
+    await pane.unmount()
+  }
+  await press($, 'proxy-repo-key-1', 'proxy-start')
+  await w.look()
+  expect(gitRuns(w)).toContain('push')
+  // Commit only: a push plan waits for the person.
+  await press($, 'proxy-off', 'proxy', 'proxy-repo-key-1', 'proxy-level-commit', 'proxy-start')
+  w.state.ahead = 1
+  w.files.set(`${DIR}\\push-plan.json`, JSON.stringify({ repo: PLAN.repo, branch: 'main', remote: 'origin', note: 'second' }))
+  const pushes = w.calls.filter(one => one.argv[1] === 'push').length
+  await w.look()
+  expect(w.calls.filter(one => one.argv[1] === 'push')).toHaveLength(pushes)
+  expect(w.toasts.at(-1)).toBe('proxy: hand-off-repos: not pushed by proxy (left for you): proxy mode is on for commits only')
+  // A task made after START is outside "the 3 now".
+  await press($, 'proxy-off', 'proxy', 'proxy-start')
+  w.files.set('C:\\Mgr\\tasks.md', `${w.files.get('C:\\Mgr\\tasks.md') ?? ''}\n| new-one | done | C:\\Users\\me\\claude-code-hand-off | - | 2026-12-21 |`)
+  w.files.set('C:\\Mgr\\tasks\\new-one\\brief.md', '# new-one\n\n- Repo / worktree: C:\\Users\\me\\claude-code-hand-off\n- Branch: main\n')
+  w.files.set('C:\\Mgr\\tasks\\new-one\\commit-plan.json', JSON.stringify({ ...PLAN, head: 'c0ffee1234567890c0ffee1234567890c0ffee12', files: ['a.ts'], hashes: pinsOf(['a.ts']) }))
+  w.state.changes = ['a.ts']
+  const commits = w.calls.filter(one => one.argv.includes('commit')).length
+  await w.look()
+  expect(w.calls.filter(one => one.argv.includes('commit'))).toHaveLength(commits)
+  // "all, also new": taken.
+  await press($, 'proxy-off', 'proxy', 'proxy-tasks-new', 'proxy-start')
+  await w.look()
+  expect(w.calls.filter(one => one.argv.includes('commit'))).toHaveLength(commits + 1)
+  expect(w.submitted.at(-1)).toBe('[new-one] committed c0ffee1 "Reports-given count" (by proxy, not pushed)')
+})
+
+test('startProxy (pure): only a press whose element is START turns it on, with the panel open; then it lasts its hours to the millisecond', async () => {
+  const at = 5_000_000
+  const fake = { clock: { now: async () => at }, fs: { write: async () => undefined, read: async () => '' } } as never
+  // No panel open: nothing.
+  expect(await startProxy(fake, { element: PROXY_START_KEY } as never)).toBeUndefined()
+  openProxyPanel()
+  // No press, or another key's: nothing.
+  expect(await startProxy(fake, undefined)).toBeUndefined()
+  expect(await startProxy(fake, { element: 'proxy' } as never)).toBeUndefined()
+  expect(proxyAt(at)).toBeUndefined()
+  const scope = await startProxy(fake, { element: PROXY_START_KEY } as never)
+  expect(scope?.level).toBe('push')
+  expect(scope?.isArchiving).toBe(true)
+  expect(scope?.until).toBe(at + 8 * 3_600_000)
+  expect(proxyAt(at + 8 * 3_600_000 - 1)).toBeDefined()
+  expect(proxyAt(at + 8 * 3_600_000)).toBeUndefined()
+  // Once off, it stays off: past its time nothing turns it back on.
+  expect(proxyAt(at)).toBeUndefined()
+  expect(await stopProxy(fake, 'test')).toBe(false)
+})
+
+test('the rules for a commit by proxy (pure): no deleted file, at most 50 files, no .git*, CI or secrets path; else it runs', () => {
+  const part = (files: string[], deleted: string[] = []) => [{ repo: 'C:\\r', files, deleted }]
+  expect(commitRefusalOf(part(['a.ts', 'README.md']))).toBeUndefined()
+  expect(commitRefusalOf(part(['a.ts', 'old.ts'], ['old.ts']))).toBe('it deletes files (old.ts)')
+  expect(commitRefusalOf(part(Array.from({ length: 51 }, (_, at) => `f${at}.ts`)))).toBe('51 files, more than 50')
+  expect(commitRefusalOf(part(Array.from({ length: 50 }, (_, at) => `f${at}.ts`)))).toBeUndefined()
+  for (const path of ['.gitignore', '.github/workflows/ci.yml', 'sub/.gitattributes']) expect(proxyPathProblemOf(path)).toBe(`${path}: a .git* path`)
+  for (const path of ['.circleci/config.yml', 'azure-pipelines.yml', 'Jenkinsfile', 'build/.travis.yml', 'ci/deploy.sh']) expect(proxyPathProblemOf(path)).toBe(`${path}: a CI path`)
+  for (const path of ['.env', 'config/.env.example', 'secrets/db.json', 'keys/server.pem', 'id_rsa', 'app/appsettings.Secret.json', '.npmrc', 'deploy/credentials.json', '.ssh/config']) expect(proxyPathProblemOf(path)).toBe(`${path}: a secrets path`)
+  for (const path of ['src/app.ts', 'docs/README.md', 'tests/proxy.test.ts', 'hooks/core/checks.tsx']) expect(proxyPathProblemOf(path)).toBeUndefined()
+})
+
+test('a plan the rules refuse, or a failing check, stops proxy mode for that plan: nothing committed, the card says ✗ auto, the log and a toast say why; the same plan is not tried again, a new one is', async ($, on) => {
+  let isFailing = true
+  const w = world($, on, { mac: true, check: { answer: () => (isFailing ? { code: 1, err: 'error TS2304: Cannot find name' } : { code: 0, out: 'ok' }) } })
+  w.files.set('/Mgr/tasks/hand-off-repos/brief.md', '# hand-off-repos\n\n- Repo / worktree: /Users/me/claude-code-hand-off\n- Branch: main\n- Checks: npx tsc --noEmit\n')
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await press($, 'proxy', 'proxy-start')
+  // A .github path: refused by the rules, no check run.
+  w.state.changes = ['.github/workflows/ci.yml']
+  w.files.set('/Mgr/tasks/hand-off-repos/commit-plan.json', JSON.stringify({ ...PLAN, repo: '/Users/me/claude-code-hand-off', files: ['.github/workflows/ci.yml'], hashes: pinsOf(['.github/workflows/ci.yml']) }))
+  await w.look()
+  expect(w.toasts.at(-1)).toBe('proxy: hand-off-repos: not committed by proxy (left for you): .github/workflows/ci.yml: a .git* path')
+  expect(w.calls.filter(one => one.argv[0] !== 'git')).toHaveLength(0)
+  // A failing check: nothing committed; the manager is told.
+  w.state.changes = ['hooks/register.tsx', 'README.md']
+  w.files.set('/Mgr/tasks/hand-off-repos/commit-plan.json', JSON.stringify({ ...PLAN, repo: '/Users/me/claude-code-hand-off' }))
+  await w.look()
+    expect(gitRuns(w)).not.toContain('commit')
+  expect(w.toasts.at(-1)).toMatch(/^proxy: hand-off-repos: not committed: check failed: /)
+  expect(w.submitted.at(-1)).toMatch(/^\[hand-off-repos\] not committed: check failed: .* \(by proxy\)/)
+  expect(w.files.get('/Mgr/.dispatch/proxy.log')).toContain(' commit hand-off-repos: not committed: check failed: ')
+  {
+    const pane = await $.ui.mount(PANE)
+    expect(await boxTextOf(pane, 'hand-off-repos')).toMatch(/^ ✗ auto ✓ /)
+    await pane.unmount()
+  }
+  // The same plan is not tried again, even with the check passing now.
+  isFailing = false
+  const checks = w.calls.filter(one => one.argv[0] !== 'git').length
+  await w.look()
+  expect(w.calls.filter(one => one.argv[0] !== 'git')).toHaveLength(checks)
+  // A new plan is.
+  w.files.set('/Mgr/tasks/hand-off-repos/commit-plan.json', JSON.stringify({ ...PLAN, repo: '/Users/me/claude-code-hand-off', message: 'Second try\n\nCo-Authored-By: Claude <noreply@anthropic.com>' }))
+  await w.look()
+  expect(gitRuns(w)).toContain('commit')
+  expect(w.asked).toHaveLength(0)
+})
+
+test('archive by proxy: a done task with an Outcome line, no executor working and no plan waiting is archived as ARCHIVE does, with no question; not done, no Outcome, archive switched off in the panel, outside the scope or past the time limit: not archived', async ($, on) => {
+  const w = world($, on)
+  const brief = '# hand-off-repos\n\n- Repo / worktree: C:\\Users\\me\\claude-code-hand-off\n- Branch: main\n'
+  const outcome = `${brief}- Outcome: Hand-off notes per repo\n`
+  w.state.changes = []
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const isArchived = (id = 'hand-off-repos'): boolean => (w.files.get('C:\\Mgr\\archive.md') ?? '').includes(`| ${id} |`)
+  // No Outcome line: not archived.
+  w.files.set(`${DIR}\\brief.md`, brief)
+  await press($, 'proxy', 'proxy-start')
+  await w.look()
+  expect(isArchived()).toBe(false)
+  // Not done (CA-graphmail needs you), with an Outcome: not archived.
+  w.files.set('C:\\Mgr\\tasks\\CA-graphmail\\brief.md', '# CA-graphmail\n\n- Repo / worktree: E:\\wt\\CA-be\n- Outcome: rotated\n')
+  await w.look()
+  expect(isArchived('CA-graphmail')).toBe(false)
+  // Archive switched off at START: not archived.
+  w.files.set(`${DIR}\\brief.md`, outcome)
+  await press($, 'proxy-off', 'proxy', 'proxy-archive-off', 'proxy-start')
+  await w.look()
+  expect(isArchived()).toBe(false)
+  // Past the time limit: not archived.
+  w.files.set(`${DIR}\\brief.md`, brief)
+  await press($, 'proxy-off', 'proxy', 'proxy-time-2', 'proxy-start')
+  await w.setNow(1_000_000_000 + 2 * 3_600_000)
+  w.files.set(`${DIR}\\brief.md`, outcome)
+  await w.look()
+  expect(isArchived()).toBe(false)
+  // Outside the scope: a task made after START ("the 3 now" chosen) is not archived; hand-off-repos, in it, is: no question, the manager told "by proxy".
+  w.files.set(`${DIR}\\brief.md`, brief)
+  await press($, 'proxy', 'proxy-start')
+  w.files.set('C:\\Mgr\\tasks.md', `${w.files.get('C:\\Mgr\\tasks.md') ?? ''}\n| late-one | done | C:\\Users\\me\\claude-code-hand-off | - | 2026-12-21 |`)
+  w.files.set('C:\\Mgr\\tasks\\late-one\\brief.md', '# late-one\n\n- Outcome: done late\n')
+  w.files.set(`${DIR}\\brief.md`, outcome)
+  await w.look()
+  expect(isArchived('late-one')).toBe(false)
+  expect(isArchived()).toBe(true)
+  expect(w.asked).toHaveLength(0)
+  expect(w.files.get('C:\\Mgr\\archive.md')).toContain('| hand-off-repos |')
+  expect(w.files.get('C:\\Mgr\\tasks.md')).not.toContain('| hand-off-repos |')
+  expect(w.submitted.some(text => /^\[hand-off-repos\] archived: folder moved to C:\\Mgr\\tasks\\_archive\\hand-off-repos-.* \(by proxy\)$/.test(text))).toBe(true)
+  expect(w.files.get('C:\\Mgr\\.dispatch\\proxy.log')).toMatch(/ archive hand-off-repos: archived, folder in C:\\Mgr\\tasks\\_archive\\hand-off-repos-/)
+  {
+    const pane = await $.ui.mount(PANE)
+    const area = ((await pane.find({ type: 'Box', key: 'proxy-on-area' })) as { text?: string } | undefined)?.text ?? ''
+    expect(area).toContain('hand-off-repos: archived')
+    await pane.unmount()
+  }
+})

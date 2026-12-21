@@ -247,6 +247,10 @@ export const CHOOSE = ' CHOOSE FOLDER… '
 export const CHOOSING = ' CHOOSING… '
 
 export const NEW_TASK = ' + NEW TASK '
+/** The manager's PROXY key: opens proxy mode's panel (README, Proxy mode). */
+export const PROXY_KEY = ' PROXY '
+/** The top key that opens the network map (full screen). */
+export const MAP_KEY = ' ≡ MAP '
 
 /** The open card's own action rows: archive (a done task) and delete (once 🗑 on the row); a module's rows come first. */
 export const ARCHIVE_KEY = ' ARCHIVE '

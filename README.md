@@ -62,7 +62,7 @@ That session takes the folder as its manager folder; `~/.claude/dispatch.json` i
 
 Only a session started in the manager folder is changed; every other session is left as it was.
 
-The pane, top to bottom: the **FOLDER** panel, always shown (no key opens or closes it), with two rows: **manager** and (session mode) **tasks**, each path's end kept with `…` where long and its ✎ at the right (tasks in amber while none is chosen); the need-you / working / done counters and, as wide as the three together, the coloured status strip, with one empty row above it and one below; **+ NEW TASK** and **≡ RESTORE** (the last in session mode); then the task cards. The two keys are one width with their labels left-aligned one cell in, solid blocks one row high (see Design, Main keys), with an empty row between them and the status strip; they share a row and wrap whole onto a second only when the pane is too narrow (under 29 columns). **manager ✎** chooses the manager folder; when `DISPATCH_FOLDER` sets it for the session, it says so instead and changes nothing. **tasks ✎** chooses where task folders go.
+The pane, top to bottom: the **FOLDER** panel, always shown (no key opens or closes it), with two rows: **manager** and (session mode) **tasks**, each path's end kept with `…` where long and its ✎ at the right (tasks in amber while none is chosen); the need-you / working / done counters and, as wide as the three together, the coloured status strip, with one empty row above it and one below; **+ NEW TASK**, **≡ RESTORE** (in session mode), **≡ MAP** (see Network map) and **PROXY** (see Proxy mode; while it is on, its amber row stands under the keys instead); then the task cards. The keys are one width with their labels left-aligned one cell in, solid blocks one row high (see Design, Main keys), with an empty row between them and the status strip; they share a row and wrap whole onto the next only when the pane is too narrow (all four fit from 55 columns). **manager ✎** chooses the manager folder; when `DISPATCH_FOLDER` sets it for the session, it says so instead and changes nothing. **tasks ✎** chooses where task folders go.
 
 - The manager's way of working: one brief and one executor per task, relay questions, keep `tasks.md` current, report only what matters. When it starts an executor it records the executor's agent id in the brief, as `- Executor: <agentId>` under the Branch line (earlier ids kept after it: `- Executor: <new id> (earlier: <old ids>)`). When an executor is gone (after a restart), the manager first resumes it with SendMessage to that id, and starts a new one on the task folder only if that fails, recording the new id. The template brief the mod lays out has the line; a template already in the folder is never overwritten, so add the line there yourself. The mod keeps it in `<manager folder>/.dispatch/manager.md` (rewritten when the mod changes) and adds one line, `@.dispatch/manager.md`, to the folder's `CLAUDE.md`, so Claude Code reads it as the session starts. Your own `CLAUDE.md` keeps everything else it says.
 - Admin work and task work: executors do **task work**, anything that needs the task's repo or context (reading or changing code, running checks). **Admin work** needs neither (creating or editing a ticket, looking up a sprint or a status, reporting progress from `tasks.md` and `progress.md`, explaining a concept, drafting a message, a small lookup such as a task's git status): the manager does it itself, so a small job does not wake an executor with a large context. A longer admin job may go to a fresh agent with no task context, never to a task's executor. Admin work about a task is noted in that task's `progress.md`; outward-facing or hard-to-undo actions still need your yes; commit, push and hand-off stay with the executor; when unsure, the manager asks. A `[<id>]` message that is admin work is answered by the manager; only task work goes to the executor. In a reply, each part about a task starts with a tag line `── [<id>] #<n> ──` (see Reference numbers).
@@ -196,6 +196,82 @@ The Secretary module (`hooks/modules/secretary.tsx`, its logic in `hooks/modules
 
 In the manager session the mod numbers each message you send and each message the manager sends an executor, from one count kept in the mod's own store (it goes on across sessions). The manager counts nothing: it reads the number in a line beside your message that you do not see ("Reference number of this exchange: #41"), and writes it in its tag lines, `── [<id>] #41 ──` (`── #41 ──` for text about no task). The manager writes the numbers for its own messages to executors: the line beside your message also says which numbers this turn's messages to executors take (#42 for the first, then one more each), and after each such message the tool result names the next one. The mod never changes a tool call: a changed call would be sent back by auto mode's review and cost a second round. It only reads the `[#42] ` at the start of the Agent prompt or SendMessage, keeps which number went to which task, and tells the manager when a message to an executor carried none. The executor ends its STATUS line with that number (`STATUS: DONE #42`), and that line is where the number comes back: the mod adds nothing beside a report, since in this build a hand-back or a background task's notification reaches the manager as a queued delivery that no hook can attach a line to. So a report names the message it answers, even when the conversation has gone past that number: the numbers name messages, they are not an order. You can refer to a part by `[<id>][41]` (or `[41]`); with [claude-code-app-look](https://github.com/newlife70723/claude-code-app-look) a click on a tag line puts that in front of your prompt. Each number gets one line in the manager folder's `refs.md` (number, date and time, who, the first 40 characters), and each executor report one more when the executor's turn ends (`from <id> · report DONE`, with the number on its STATUS line, else the number last sent to that task), so the manager can still find a number after the conversation was compacted or restarted. Other sessions number nothing.
 
+## Proxy mode
+
+While proxy mode is on, ✓ and ↑ of the tasks in its scope run by themselves when an executor's plan waits, and done tasks are archived, so the manager can keep work moving while you are away. Each machine has its own switch, and only you can turn it on, with presses in its pane.
+
+**Turning it on.** **PROXY** opens a panel. You choose:
+- **tasks**: the tasks on the board now (default), or all of them, also new ones;
+- **level**: commit + push (default), or commit only;
+- **archive**: done tasks with an Outcome line (default), or no;
+- **time**: 2, 8 (default) or 24 hours.
+
+The panel also lists the board's repos, each marked **company** or **own**. **START** turns proxy mode on and **CANCEL** closes the panel. While it is on, an amber row under the keys says `PROXY ON`, the scope and the time left, with **OFF**; under it are its last three actions. The ✓ and ↑ keys it runs are amber. It turns itself off at its time limit, at **OFF**, at `/dispatch proxy off`, and when the mod reloads or Claude Code restarts.
+
+**What it does while on.** At each look at the files (every 5 s, and at `/dispatch`), for each task in the scope whose ✓ or ↑ would light for a waiting plan (done or needs you, no reports held):
+- **Commit:** the same steps as ✓: the plan checks, the hashes, the .env check, the brief's `- Checks:` line and the plan's own checks. Only the question is left out. It also refuses three kinds of plan: one that deletes a file, one with more than 50 files, and one that touches a `.git*`, CI or secrets path.
+- **Push:** after the commit, or where only a push plan waits, the same steps as ↑. It is tried with `git push --dry-run` first and never forced. Not for a company repo, and not at the level commit only.
+- **Archive:** a task whose row says done, that ARCHIVE itself would take (no executor working, no plan waiting, no report held or unsent) and whose brief has a `- Outcome:` line. It is archived as ARCHIVE does it, without the question; the repo is left as it is.
+
+Anything that fails or is refused is left for you: the card says `✗ auto ✓` or `✗ auto ↑`, and a toast says why. The same plan is not tried again in that switch-on; a new plan is.
+
+Each action:
+- writes one line to `<manager folder>/.dispatch/proxy.log` (the time, the task, the commit or push, the plan file);
+- tells the manager, as a press would, ending `(by proxy)`, given at the next look or when the manager's turn ends;
+- shows on the card for a while (`✓ auto ✓`, `✓ auto ↑`).
+
+DELETE, installs, mail, Jira, the secretary's requests, hand-off and a plan outside the scope still wait for you.
+
+**Company repos** are commit only and never pushed. A repo counts as company in four cases:
+- this machine is a company machine in the roles file (`network.json`, see Network map): then every repo on it is company;
+- it is listed in the roles file's `companyRepos`, or you marked it in the panel (kept in `dispatch.json` under `"settings": { "manager": { "companyRepos": [...] } }`);
+- no roles file lists this machine and the manager folder is on Windows (the old rule); or `"companyMachine": true` is set;
+- `"ownOwners": ["<GitHub owner>", ...]` is set and its remote's owner is not one of them.
+
+Unmarking a repo in the panel lasts for that switch-on only. A file can only make proxy mode stricter: a change to `network.json` that would take a company mark away waits for your ACCEPT in the map.
+
+**Why a session cannot turn it on.** The on state lives only in the mod's memory. Only START's own press sets it, and the press must name that key. It is never written to or read from a file, the store or the session state. So nothing an executor, the manager or any session writes can switch it on: not `dispatch.json`, a task folder, a report, `$.store` or a prompt. No command or tool turns it on either. `/dispatch proxy on` only says how; `/dispatch proxy off` turns it off. The log is kept for you to read; the mod never reads it.
+
+**Limits of that design.** Three ways around it are outside what the mod can close:
+1. A program that sends key presses or clicks to the terminal could press PROXY and START, or ACCEPT in the map, as you would, and Claude Code cannot tell such a press from yours. Examples: `osascript` with System Events, `tmux send-keys`, `cliclick`, `xdotool`, PowerShell `SendKeys`, AutoHotkey. Deny rules for these tools close that for Claude sessions; you add them yourself.
+2. A mod loaded into Claude Code runs in the same process, and could act around the switch or run git itself. Load only mods you have looked at.
+3. A session with a shell could always run `git commit` or `git push` itself. Your deny rules stop that today. Proxy mode adds no way for a session to commit; it only presses ✓ and ↑ for you, within the scope you chose.
+
+## Network map
+
+**≡ MAP** beside NEW TASK, or `/dispatch map`, opens the network map over the whole terminal; **Esc** closes it. Each machine is a small picture in half blocks: a laptop, a desktop with its tower, or a server box. Under each picture are its name and role:
+- **HEAD** (amber, with a crown): the machine at the top, whose manager is over the others;
+- **NODE**: every other machine, in a row under it; a company machine is violet, with "company" under its name.
+
+The lines between them say how they are linked: **SSH over Tailscale** (solid blue), **relay** (dotted blue), **uses** and **runs on** (dashed grey). A machine's name pressed shows its role and its links on one line under the map. Narrower than the map needs (30 columns a machine), it is a list, one line a machine. The map shows no states and reads nothing remote.
+
+**The roles file.** The machines, their roles and the links come from `<manager folder>/network.json`, which you set:
+
+```json
+{
+  "machines": [
+    { "id": "mac", "name": "MacBook", "role": "head", "kind": "laptop", "host": "<its host name>", "note": "this machine",
+      "links": [ { "to": "home", "kind": "ssh" }, { "to": "home", "kind": "uses" }, { "to": "company", "kind": "ssh" }, { "to": "company", "kind": "relay" } ] },
+    { "id": "home", "name": "Home PC", "kind": "desktop", "host": "desktop-dfkjb6o", "note": "desktop-dfkjb6o", "services": [ "llama.cpp", "ComfyUI" ],
+      "ssh": { "address": "100.109.9.36", "user": "wei", "key": "~/.ssh/windows-pc", "knownHosts": "~/.ssh/known_hosts_windows-pc", "os": "windows" } },
+    { "id": "company", "name": "Company PC", "kind": "desktop", "host": "EricChunag", "company": true,
+      "ssh": { "address": "100.121.7.107", "user": "Eric", "key": "~/.ssh/company-pc", "knownHosts": "~/.ssh/known_hosts_company-pc", "os": "windows" } }
+  ],
+  "companyRepos": []
+}
+```
+
+- `kind`: laptop, desktop or server. `role: "head"` on one machine (else the first is the head). `links`: `ssh`, `relay`, `uses` or `runs on`, to another machine's `id`.
+- `host` is how each machine finds its own entry: its host name (`hostname`; on Windows `COMPUTERNAME`), compared without case or domain.
+- `services`: what runs on the machine (a model server, say), drawn as `runs …` under its name; a program is not a machine of its own.
+- `company: true` makes a machine a company machine; `companyRepos` lists repos that are company wherever they are.
+
+**Proxy mode goes by it.** A machine listed as company counts every repo as company; one listed without `company` does not, so a Windows machine is no longer company by itself. Where no roles file lists the machine, the old rule stands (a Windows manager folder is the company's).
+
+**ACCEPT.** A session could write `network.json`, so a change counts at once only where it adds company. A change that would take a company mark away (a machine or a repo no longer company, a machine left out, the file gone) or move the head waits. Until then the roles accepted before stand, and the map and the PROXY panel say what would change; **ACCEPT** in the map lets it count. What was accepted is kept in the mod's store, which only the mod writes.
+
+**SYNC.** The other machines need the same roles. **SYNC** in the map (on the head, whose manager folder holds `network.json`) copies the file to each machine with an `ssh` entry, as `~/.claude/dispatch-network.json`. A machine whose manager folder has no `network.json` reads that copy. SYNC runs `ssh` itself with fixed options: no prompts (BatchMode), known hosts only, the entry's key alone. It sends the file on standard input to a fixed script (PowerShell on Windows, sh on a Mac). From the file it takes only the address, user and key, and refuses an entry with a space, a quote or a leading `-`. Each machine's result shows under the key. SYNC runs only from its own key in the map; no command starts it.
+
 ## Commands
 
 | Command | What it does |
@@ -215,6 +291,8 @@ In the manager session the mod numbers each message you send and each message th
 | `/dispatch taskroot [folder]` | Says or sets where new task folders go (`<folder>\<id>`); older tasks keep theirs |
 | `/dispatch snapshot <task folder \| id> [note] [--repo <path> \| --no-repo]` | Packs a task into `<root>\_snapshots\<id>-<date>-<time>.md` (refused on anything secret-like) |
 | `/dispatch restore [<file> [anyway]]` | Lists the snapshots in the pane, or restores one as `<root>\<id>` (stops on a taken id, a missing repo, or a moved branch or HEAD unless `anyway`) |
+| `/dispatch map` | Opens the network map over the whole terminal (Esc closes it; see Network map) |
+| `/dispatch proxy [off]` | Says whether proxy mode is on (scope, time left), or turns it off. Only START in the pane turns it on (see Proxy mode) |
 | `/dispatch repomd on\|off` | Whether executor sessions read their repos' CLAUDE.md (default on) |
 
 ## Works well with

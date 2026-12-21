@@ -26,6 +26,8 @@ import { checkGit, readGit } from './core/git'
 import { assign, browseTaskRoot, chooseMode, chooseModel, chooseTaskRoot, listText, openPane, pickFolder, readModuleSettings, settle } from './core/manager'
 import { edgeColourOf, publishMarks } from './core/marks'
 import { commitByPlan, pushByPlan } from './core/plans'
+import { readRoles } from './core/roles'
+import { flushTells, isOldCompanyMachine, leftTextOf, proxyNow, proxySeenNow, runProxy, scopeTextOf, stopProxy } from './core/proxy'
 import { refresh } from './core/refresh'
 import { agentTaskOf, countOf, errorTextOf, keepAgent, keepSent, nextRef, noteReport, refTaskOf, seeRef, sendNote } from './core/refs'
 import { checkSessions, deliverReports, keepSelfCtx, selfNoteOf, selfReport, selfTask, serveTool, sessionStateOf } from './core/reports'
@@ -34,13 +36,14 @@ import { taskFolderOf } from './core/sessions'
 import { moduleCommand, moduleCommandHelps, modulePaneClosed, moduleSessionOf, moduleSessionPrompt, moduleSessionStarted, moduleSessionTool, moduleSessionToolDone, moduleToolNotes } from './shell/registry'
 import { cellsOf, fit, fitCells, join } from './core/util'
 import { addNote, changeNote, readNotes } from './manager/notes'
+import { MAP_PANE, drawMap, openMap } from './manager/map'
 import { chooseTab, refreshModules } from './core/tabs'
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.command
-      .register({ name: 'dispatch', description: `The manager folder: its tasks; setup [folder] chooses it, show <id> opens a task, ${moduleCommandHelps().map(help => `${help}, `).join('')}model [opus|sonnet|haiku|fable|inherit] the executors' model, executors [session|subagent] how they run, taskroot [folder] where new task folders go, repomd on|off whether executors read their repos' CLAUDE.md` })
+      .register({ name: 'dispatch', description: `The manager folder: its tasks; setup [folder] chooses it, show <id> opens a task, map the network map (full screen), ${moduleCommandHelps().map(help => `${help}, `).join('')}model [opus|sonnet|haiku|fable|inherit] the executors' model, executors [session|subagent] how they run, taskroot [folder] where new task folders go, repomd on|off whether executors read their repos' CLAUDE.md` })
       .catch(() => undefined)
     await settle($, true).catch(() => undefined)
     // A module's own session: its module's start (its own tools).
@@ -87,6 +90,12 @@ export const register: Register = on => {
     // A word a module declares (its contract's commands): the module's answer, or that it is off.
     const moduleSaid = await moduleCommand($, args)
     if (moduleSaid !== undefined) return { text: moduleSaid }
+    // /dispatch map: the network map over the whole terminal (Escape closes it).
+    if (/^map$/i.test(args)) {
+      await openMap($)
+
+      return { text: 'The network map fills the terminal; Esc closes it.' }
+    }
     const model = /^model\b\s*(.*)$/i.exec(args)
     if (model !== null) return chooseModel($, (model[1] ?? '').trim().toLowerCase())
     const executors = /^executors\b\s*(.*)$/i.exec(args)
@@ -107,6 +116,16 @@ export const register: Register = on => {
       if (here.folder !== undefined) await keepExecutorFiles($, here.folder).catch(() => undefined)
 
       return { text: `Executor sessions read their repos' CLAUDE.md: ${word} (from the next start of each; ${REPO_MD_ENV} in executor-settings.json).` }
+    }
+    // /dispatch proxy [off]: says whether proxy mode is on, or turns it off. Nothing here turns it on: only START in the pane's PROXY panel (README, Proxy mode).
+    const proxy = /^proxy\b\s*(.*)$/i.exec(args)
+    if (proxy !== null) {
+      const word = (proxy[1] ?? '').trim().toLowerCase()
+      if (word === 'off') return { text: (await stopProxy($, 'by /dispatch proxy off')) ? 'Proxy mode is off.' : 'Proxy mode was not on.' }
+      const scope = proxyNow()
+      const how = 'Only START in the PROXY panel of the DISPATCH pane turns it on, pressed by you; /dispatch proxy off turns it off.'
+
+      return { text: scope === undefined ? `Proxy mode is off. ${how}` : `Proxy mode is on: ${scopeTextOf(scope)}; ${leftTextOf(scope, proxySeenNow())} left. ${how}` }
     }
     const show = /^show\s+(.+)$/i.exec(args)
     if (show !== null) here.chosen = (show[1] ?? '').trim()
@@ -129,6 +148,8 @@ export const register: Register = on => {
     if (here.isManager && here.mode === 'session') await checkSessions($).catch(() => undefined)
     await deliverReports($).catch(() => undefined)
     await checkGit($, true).catch(() => undefined)
+    await readRoles($, isOldCompanyMachine()).catch(() => undefined)
+    await runProxy($, false).catch(() => undefined)
     // The task named opens its card; a name that matches no task (/dispatch show none) closes every card, as /dispatch close does.
     const isShown = show !== null && here.board.chosen?.toLowerCase() === here.chosen?.toLowerCase()
     if (isShown) here.expanded = here.board.chosen
@@ -267,6 +288,8 @@ export const register: Register = on => {
     if (here.isManager && e.agentId !== undefined) await noteReport($, e.agentId, e.answer).catch(() => undefined)
     // An executor session's own turn ended: its answer is its report.
     if (!here.isManager && e.agentId === undefined && e.reason === 'answer') await selfReport($, e.answer).catch(() => undefined)
+    // The manager's own turn ended: what proxy mode did while it ran is given now (a submit waits for no turn then).
+    if (here.isManager && e.agentId === undefined) await flushTells($).catch(() => undefined)
 
     return done
   })
@@ -285,6 +308,16 @@ export const register: Register = on => {
     }
 
     return next(e)
+  })
+
+  on('ui.render', { component: 'Pane', requestId: MAP_PANE }, async ($, e) => {
+    try {
+      return drawableOf(drawMap($, e))
+    } catch (error) {
+      const { Text } = $.ui.resolve(e)
+
+      return <Text color={AMBER} wrap="wrap">{`DISPATCH could not draw the map: ${errorTextOf(error)}. Esc closes it.`}</Text>
+    }
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

@@ -8,7 +8,13 @@ import { readGit } from '../core/git'
 import { assign, browseTaskRoot, pickFolder } from '../core/manager'
 import { edgeColourOf } from '../core/marks'
 import { commitByPlan, pushByPlan } from '../core/plans'
+import { PROXY_HOURS, PROXY_START_KEY, boardReposOf, changeDraft, closeProxyPanel, isCompanyByDefault, isCompanyMachine, leftTextOf, markCompany, openProxyPanel, proxyCovers, proxyDraft, proxyNow, proxyRecent, proxySeenNow, scopeTextOf, startProxy, stopProxy } from '../core/proxy'
+import { shortPathOf } from '../core/draw'
+import { keyOf as pathKeyOf } from '../core/util'
+import { INK as INK_ON_KEY } from '../core/constants'
 import { refresh } from '../core/refresh'
+import { openMap } from './map'
+import { ROLES_KEPT, rolesFreedNow, rolesPathNow } from '../core/roles'
 import { errorTextOf } from '../core/refs'
 import { heldCountOf, isHeldWarnedOf, releaseHeld, sessionStateOf } from '../core/reports'
 import { cellsOf, fit, fitCells } from '../core/util'
@@ -16,7 +22,7 @@ import { MAIL_KEY_GLYPH, PIN_KEY_GLYPH, UNPIN_KEY_GLYPH } from '../core/constant
 import { boxCellsOf, chipCellsOf, chipGroundOf, chipTextOf, ageOf, barColourOf, BASE, faintOf, PANEL_MUTED, gaugeBoxOf, infoLookOf, mix, inkOn, isLoudKind, movedAtOf, statusOf } from './cardrow'
 import type { Run } from './cardrow'
 import { withoutMailOf } from '../core/board'
-import { CALM, CHOOSE, CHOOSING, COMMIT_GLYPH, FRAME_CELLS, NEW_TASK, NEW_TASK_TEXT, NOTE_COMMAND, PREFIX, PUSH_GLYPH, TRACK, USE_THIS } from '../core/constants'
+import { CALM, CHOOSE, CHOOSING, COMMIT_GLYPH, FRAME_CELLS, NEW_TASK, NEW_TASK_TEXT, NOTE_COMMAND, PREFIX, PROXY_KEY, MAP_KEY, PUSH_GLYPH, TRACK, USE_THIS } from '../core/constants'
 import { changeNote } from './notes'
 import type { PixelIcon } from '../core/draw'
 import type { CardKey, ModuleContract } from '../shell/registry'
@@ -264,9 +270,12 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                   })()
                 }
 
+                // Proxy mode runs this key by itself when a plan waits: amber (README, Proxy mode).
+                const isProxied = proxyCovers(one.id, kind, repos)
+
                 return (
-                  <Button key={name} plain label={kind === 'commit' ? commitText(one.id) : pushText(one.id)} onPress={press}>
-                    <Text color={isChecking ? MUTED : CALM} weight="bold">
+                  <Button key={name} plain label={`${kind === 'commit' ? commitText(one.id) : pushText(one.id)}${isProxied ? ' (proxy mode runs it when a plan waits)' : ''}`} onPress={press}>
+                    <Text color={isChecking ? MUTED : isProxied ? AMBER : CALM} weight="bold">
                       {isChecking ? ' … ' : ` ${glyph} `}
                     </Text>
                   </Button>
@@ -616,7 +625,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
 
     // NEW TASK and the modules' top keys (RESTORE is the hand-off module's): one width (the longest label and a cell each side), labels left-aligned one cell in, solid blocks with no frame (README, Design: main keys).
     const topKeys = moduleTopKeys($)
-    const keyCellsAll = keyCellsOf([NEW_TASK, ...topKeys.map(one => one.text)])
+    const keyCellsAll = keyCellsOf([NEW_TASK, ...topKeys.map(one => one.text), PROXY_KEY, MAP_KEY])
     /**
      * NEW TASK and the modules' top keys, under the status strip and above the
      * cards, whole, in as many rows as the pane's width needs; then what a
@@ -684,6 +693,122 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
         {here.notes.map((note, at) => (note.isPinned || here.isNotesOpen ? noteRow(note, at) : null))}
       </Box>
     )
+    /** The PROXY key: opens its panel with the defaults, or closes it. Nothing is on before START. */
+    const toggleProxyPanel = (): void => {
+      if (proxyDraft() === undefined) openProxyPanel()
+      else closeProxyPanel()
+      $.ui.invalidate('ui.render')
+    }
+    /**
+     * Proxy mode in the pane (README, Proxy mode): while on, one amber row (the
+     * scope, the time left, OFF); else, with the PROXY key pressed, its panel:
+     * the tasks, the level, the time, the company repos, START and CANCEL.
+     */
+    const proxyArea = () => {
+      if (!here.isManager) return null
+      const scope = proxyNow()
+      if (scope !== undefined) {
+        const off = (): void => {
+          void stopProxy($, 'OFF pressed').then(() => $.ui.invalidate('ui.render'))
+        }
+
+        return (
+          <Box key="proxy-on-area" flexDirection="column" marginTop={1}>
+          <Box key="proxy-on" flexDirection="row">
+            <Box flexGrow={1} flexShrink={1}>
+              <Text backgroundColor={AMBER} color={INK_ON_KEY} weight="bold" wrap="truncate-end">{` PROXY ON · ${leftTextOf(scope, proxySeenNow())} left `.padEnd(Math.max(0, room - FRAME_CELLS - 6))}</Text>
+            </Box>
+            <Button key="proxy-off" plain label="Turn proxy mode off" onPress={off}>
+              <Text backgroundColor={RED} color={INK_ON_KEY} weight="bold">{' OFF '}</Text>
+            </Button>
+          </Box>
+          {/* The scope chosen at START. */}
+          <Text key="proxy-scope" color={AMBER} wrap="wrap">{` ${scopeTextOf(scope)}`}</Text>
+          {/* What it did lately: commits, pushes, archives (all of it in .dispatch/proxy.log). */}
+          {proxyRecent().map((line, at) => (
+            <Text key={`proxy-recent-${at}`} color={MUTED} wrap="truncate-end">{`  ${line}`}</Text>
+          ))}
+          </Box>
+        )
+      }
+      const draft = proxyDraft()
+      if (draft === undefined) return null
+      const redraw = (): void => $.ui.invalidate('ui.render')
+      const option = (key: string, label: string, isChosen: boolean, press: () => void) => (
+        <Button key={key} plain label={label} onPress={() => {
+          press()
+          redraw()
+        }}>
+          <Text color={isChosen ? AMBER : MUTED} weight={isChosen ? 'bold' : 'regular'}>{` ${isChosen ? '●' : '○'} ${label} `}</Text>
+        </Button>
+      )
+      const line = (key: string, name: string, parts: unknown[]) => (
+        <Box key={key} flexDirection="row">
+          <Text color={MUTED}>{name.padEnd(9)}</Text>
+          {parts as never}
+        </Box>
+      )
+      const count = here.board.tasks.length
+      const repos = boardReposOf()
+      const pathCells = Math.max(12, room - FRAME_CELLS - 4 - 2 - 12)
+      const repoLine = (repo: string, at: number) => {
+        const isCompany = isCompanyByDefault(repo) && !draft.own.includes(pathKeyOf(repo))
+        // Marking is kept in dispatch.json; unmarking lasts for this switch-on only (a file only ever adds a mark).
+        const press = (): void => {
+          if (isCompany) changeDraft({ own: [...draft.own, pathKeyOf(repo)] })
+          else if (draft.own.includes(pathKeyOf(repo))) changeDraft({ own: draft.own.filter(one => one !== pathKeyOf(repo)) })
+          else void markCompany($, repo).then(redraw)
+          redraw()
+        }
+
+        return (
+          <Box key={`proxy-repo-${at}`} flexDirection="row" justifyContent="space-between">
+            <Text color={isCompany ? AMBER : MUTED}>{`  ${shortPathOf(repo, pathCells)}`}</Text>
+            <Button key={`proxy-repo-key-${at}`} plain label={isCompany ? `Count ${repo} as own for this switch-on (push allowed)` : `Mark ${repo} as a company repo (commit only; kept in dispatch.json)`} onPress={press}>
+              <Text color={isCompany ? AMBER : MUTED} weight="bold">{isCompany ? ' company ' : '   own   '}</Text>
+            </Button>
+          </Box>
+        )
+      }
+
+      return (
+        <Box key="proxy-panel" flexDirection="column" marginTop={1}>
+          {panelOf('proxy-box', 'PROXY', [
+            <Box key="proxy-what" paddingBottom={1}>
+              <Text color={MUTED} wrap="wrap">
+                While on, ✓ and ↑ run by themselves when an executor's plan waits, through the same checks; anything that fails is left for you. DELETE, installs, mail and the rest still wait for you.
+              </Text>
+            </Box>,
+            line('proxy-tasks', 'tasks', [option('proxy-tasks-now', `the ${count} now`, !draft.isAllNew, () => changeDraft({ isAllNew: false })), option('proxy-tasks-new', 'all, also new', draft.isAllNew, () => changeDraft({ isAllNew: true }))]),
+            line('proxy-level', 'level', [option('proxy-level-push', 'commit + push', draft.level === 'push', () => changeDraft({ level: 'push' })), option('proxy-level-commit', 'commit only', draft.level === 'commit', () => changeDraft({ level: 'commit' }))]),
+            line('proxy-archive', 'archive', [option('proxy-archive-on', 'done, with Outcome', draft.isArchiving, () => changeDraft({ isArchiving: true })), option('proxy-archive-off', 'no', !draft.isArchiving, () => changeDraft({ isArchiving: false }))]),
+            line('proxy-time', 'time', PROXY_HOURS.map(hours => option(`proxy-time-${hours}`, `${hours} h`, draft.hours === hours, () => changeDraft({ hours })))),
+            <Box key="proxy-company" flexDirection="column" paddingTop={1}>
+              <Text color={MUTED} wrap="wrap">{`company repos: commit only, never pushed${isCompanyMachine() ? ' (this machine counts as the company PC: every repo is company)' : ''}`}</Text>
+              <Text color={MUTED} wrap="wrap">{rolesPathNow() === undefined ? 'roles: no network.json in the manager folder (≡ MAP): a Windows manager folder counts as the company PC' : `roles: ${shortPathOf(rolesPathNow() ?? '', Math.max(12, pathCells - 2))} (≡ MAP)`}</Text>
+              {rolesFreedNow().length > 0 && <Text color={AMBER} wrap="wrap">{`network.json would make proxy mode freer (${rolesFreedNow().join('; ')}): the old roles stand until you press ACCEPT in ≡ MAP.`}</Text>}
+            </Box>,
+            ...(repos.length === 0 ? [<Text key="proxy-no-repo" color={MUTED}>{'  no repo on the board yet'}</Text>] : repos.map(repoLine)),
+            <Box key="proxy-keys" flexDirection="row" columnGap={1} paddingTop={1}>
+              <Button key={PROXY_START_KEY} plain label={`Turn proxy mode on for ${draft.hours} hours`} onPress={press => {
+                void startProxy($, press).then(() => {
+                  redraw()
+                  void refresh($).catch(() => undefined)
+                })
+              }}>
+                <Text backgroundColor={AMBER} color={INK_ON_KEY} weight="bold">{' START '}</Text>
+              </Button>
+              <Button key="proxy-cancel" plain label="Close the panel; proxy mode stays off" onPress={() => {
+                closeProxyPanel()
+                redraw()
+              }}>
+                <Text backgroundColor={TRACK} color={INK_ON_KEY} weight="bold">{' CANCEL '}</Text>
+              </Button>
+            </Box>,
+          ])}
+        </Box>
+      )
+    }
     const workKeys = (
       // One empty row above: the status strip is a block of colour too, and would run into the keys.
       <Box key="work-keys" flexDirection="column" marginTop={1}>
@@ -693,6 +818,10 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
               { key: 'new-task', name: 'New task', text: NEW_TASK, tint: GREEN, press: newTask },
               // The modules' keys.
               ...topKeys,
+              // PROXY (the manager's): opens its panel; while it is on, its row below says so instead.
+              // ≡ MAP (the manager's): the network map over the whole terminal.
+              ...(here.isManager ? [{ key: 'map', name: 'The network map: the machines, the head and their links (full screen; Esc closes it)', text: MAP_KEY, tint: CALM, press: () => void openMap($).catch(() => undefined) }] : []),
+              ...(here.isManager && proxyNow() === undefined ? [{ key: 'proxy', name: 'Proxy mode: choose what ✓ and ↑ may do by themselves, then START', text: PROXY_KEY, tint: AMBER, press: toggleProxyPanel }] : []),
             ]
 
             return keys.map(one => {
@@ -707,6 +836,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
             {row.map(one => one.draw())}
           </Box>
         ))}
+        {proxyArea()}
         {/* What a module's key opened. */}
         {drawModuleTopLists($, e)}
       </Box>
@@ -747,7 +877,7 @@ export const MANAGER_ICON: PixelIcon = {
 
 /** The Manager's tab in the tab strip (its view: managerViewOf, drawn by the shell). */
 /** The $.store keys the Manager keeps (its manifest's `state`). */
-const MANAGER_STORE_KEYS: readonly string[] = [MODEL_CHOICE, MODE_CHOICE, DISMISSED, REF_SENT, REF_COUNTER, REF_AGENTS, DELIVERED, HELD, REPO_MD_CHOICE]
+const MANAGER_STORE_KEYS: readonly string[] = [MODEL_CHOICE, MODE_CHOICE, DISMISSED, REF_SENT, REF_COUNTER, REF_AGENTS, DELIVERED, HELD, REPO_MD_CHOICE, ROLES_KEPT]
 
 /**
  * The Manager's own card key (step B3), drawn by its view: ✉, the report
@@ -757,8 +887,8 @@ const MANAGER_STORE_KEYS: readonly string[] = [MODEL_CHOICE, MODE_CHOICE, DISMIS
  */
 const MANAGER_CARD_KEYS: readonly CardKey[] = [{ id: 'mail', order: 10, cells: () => (here.isManager && here.mode === 'session' ? 3 : 0), whenLocked: 'live' }]
 
-/** The Manager's settings (dispatch.json "settings": { "manager": { ... } }): personNames, the names that count as the person on a report's NEXT line (besides the word "person"). */
-const MANAGER_SETTINGS: Record<string, unknown> = { personNames: [] }
+/** The Manager's settings (dispatch.json "settings": { "manager": { ... } }): personNames, the names that count as the person on a report's NEXT line (besides the word "person"); for proxy mode (README, Proxy mode), each only stricter: companyRepos (commit only), ownOwners (a remote owned by anyone else: commit only), companyMachine (every repo here is company; a Windows manager folder is by default). */
+const MANAGER_SETTINGS: Record<string, unknown> = { personNames: [], companyRepos: [], ownOwners: [], companyMachine: false }
 
 export function managerModule(): ModuleContract {
   // Shipped with the shell, on by default; can be switched off (dispatch.json "modules": { "manager": false }).
