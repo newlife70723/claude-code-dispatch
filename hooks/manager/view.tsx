@@ -365,6 +365,8 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                       ...(one.updated !== '' ? [{ name: 'updated', value: one.updated }] : []),
                       ...(here.board.executors[one.id] !== undefined ? [{ name: 'agent', value: here.board.executors[one.id] ?? '' }] : []),
                       ...(here.board.sessions[one.id] !== undefined ? [{ name: 'session', value: `${(here.board.sessions[one.id] ?? '').slice(0, 8)} · ${sessionStateOf(here.sessionsLive[one.id])}` }] : []),
+                      // Its permission preset: in force, or why not (red).
+                      ...(here.board.presets?.[one.id] !== undefined ? [{ name: 'permissions', value: here.board.presets[one.id]?.text ?? '', ...(here.board.presets[one.id]?.isBad === true ? { ink: RED } : {}) }] : []),
                     ]
                     const taskRows = facts.length === 0 ? [] : [infoTableOf(`info-${one.id}`, facts, inner - 4, infoLookOf(edgeColourOf(one.id)))]
                     // A tab's actions: one width per row (its widest label and a cell each side), right-aligned rows, whole keys wrap.

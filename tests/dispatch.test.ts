@@ -1,6 +1,9 @@
 // The Manager's tests: tasks, cards, executors, reports, ✓ ↑, notes (the shell's in shell.test.ts, the Secretary's in secretary.test.ts, Hand-off's in handoff.test.ts; shared parts in helpers.ts).
 
 import { expect } from 'claude-code/testing'
+import { RED } from '../hooks/core/board'
+import { presetRulesOf, rulePathOf } from '../hooks/core/permissions'
+import { startDifferenceOf } from '../hooks/core/sessions'
 import type { TaskMarks } from '../types'
 import { here } from '../hooks/core/constants'
 import { pixelLinesOf } from '../hooks/core/draw'
@@ -1787,8 +1790,8 @@ test('start_executor starts a background session in the task\'s repo, keeps it o
   const call = async (tool: string, input: Record<string, unknown>): Promise<string> => String((await $.tool.call({ tool: `mcp__dispatch__${tool}`, ...input } as never)).result ?? '')
 
   const started = await call('start_executor', { task: 'ca-graphmail', message: '[#5] Rotate on Friday.' })
-  // In a repo the preset is written only where git ignores the file (here git answers nothing: not written).
-  expect(started).toContain('Started dispatch-CA-graphmail (session 1a2b3c4d-1111-2222-3333-444455556666, in E:\\wt\\CA-be; permissions: code not written (E:\\wt\\CA-be\\.claude\\settings.local.json is not ignored by git in that repo))')
+  // The preset goes into the task's settings file in the manager's .dispatch folder, given with --settings (nothing in the repo).
+  expect(started).toContain('Started dispatch-CA-graphmail (session 1a2b3c4d-1111-2222-3333-444455556666, in E:\\wt\\CA-be; permissions: code (C:\\Mgr\\.dispatch\\presets\\CA-graphmail.json))')
   expect(started).toContain('"[#6] "')
   const bg = runs.find(run => run.argv.includes('--bg'))
   expect(bg?.cwd).toBe('E:\\wt\\CA-be')
@@ -1800,7 +1803,7 @@ test('start_executor starts a background session in the task\'s repo, keeps it o
     '--permission-mode',
     'auto',
     '--settings',
-    'C:\\Mgr\\.dispatch\\executor-settings.json',
+    'C:\\Mgr\\.dispatch\\presets\\CA-graphmail.json',
     '--append-system-prompt-file',
     'C:\\Mgr\\.dispatch\\executor.md',
     '--model',
@@ -1819,7 +1822,7 @@ test('start_executor starts a background session in the task\'s repo, keeps it o
   expect(await call('stop_executor', { task: 'CA-graphmail' })).toContain('Stopped dispatch-CA-graphmail')
   expect(runs.at(-1)?.argv).toEqual(['claude', 'stop', '1a2b3c4d'])
   // The options it was started with are kept in its task folder (hidden: snapshots leave it out).
-  expect(JSON.parse(files.get('C:\\Mgr\\tasks\\CA-graphmail\\.dispatch-start.json') ?? '{}')).toMatchObject({ mode: 'auto', model: 'opus', pluginDir: '' })
+  expect(JSON.parse(files.get('C:\\Mgr\\tasks\\CA-graphmail\\.dispatch-start.json') ?? '{}')).toMatchObject({ mode: 'auto', model: 'opus', pluginDir: '', settings: 'C:\\Mgr\\.dispatch\\presets\\CA-graphmail.json' })
   let woken = await call('send_executor', { task: 'CA-graphmail', message: '[#8] And the logs.' })
   expect(woken).toContain('woken from its saved session first')
   // Nothing changed since its start: nothing more is said.
@@ -2028,42 +2031,110 @@ test('start_executor in a folder Claude does not trust yet says so and how to as
   expect(await call('start_executor', { task: 'IUW-2011-secrets', message: '[#7] go' })).toContain('names no "Repo / worktree:" path')
 })
 
-test('permission presets: code (default) lets the executor edit its repos, read-only only its task folder; the NEVER list is denied in both; the person\'s own rules and keys in settings.local.json are kept; written again on a wake', async ($, on) => {
+test('permission presets: code (default) lets the executor edit its repos, read-only only its task folder; the NEVER list and the manager\'s .dispatch folder are denied in both; written to <manager>\\.dispatch\\presets\\<id>.json with the person\'s executor-settings.json kept, given with --settings; again on a wake; the card says it', async ($, on) => {
   const files = sessionFiles()
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\Tasks' }))
   files.delete('C:\\Mgr\\tasks\\CA-graphmail\\brief.md')
   files.set('E:\\Tasks\\CA-graphmail\\brief.md', '# CA-graphmail\n\n- Repo / worktree: E:\\wt\\CA-be\n- Branch: main\n')
   files.set('E:\\Tasks\\CA-graphmail\\progress.md', PROGRESS)
-  const localPath = 'E:\\Tasks\\CA-graphmail\\.claude\\settings.local.json'
-  files.set(localPath, JSON.stringify({ model: 'opus', permissions: { allow: ['Bash(my-tool:*)'], deny: ['Bash(shutdown:*)'] } }))
+  files.set('C:\\Mgr\\.dispatch\\executor-settings.json', JSON.stringify({ model: 'opus', env: { X: '1' }, permissions: { defaultMode: 'auto', allow: ['Bash(my-tool:*)'], deny: ['Bash(shutdown:*)'] } }))
   const listed: Record<string, unknown>[] = []
-  sessionEngine(on, 'C:\\Mgr', files, { listed })
+  const { runs } = sessionEngine(on, 'C:\\Mgr', files, { listed })
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
   const call = async (tool: string, input: Record<string, unknown>): Promise<string> => String((await $.tool.call({ tool: `mcp__dispatch__${tool}`, ...input } as never)).result ?? '')
-  const local = (): { model?: string; permissions: { allow: string[]; deny: string[] } } => JSON.parse(files.get(localPath) ?? '{}')
+  const presetPath = 'C:\\Mgr\\.dispatch\\presets\\CA-graphmail.json'
+  const preset = (): { model?: string; env?: unknown; permissions: { defaultMode?: string; allow: string[]; deny: string[] } } => JSON.parse(files.get(presetPath) ?? '{}')
 
   // code (no Permissions line): edits in the task folder and the repo, tests and builds; the NEVER list denied.
-  expect(await call('start_executor', { task: 'CA-graphmail', message: '[#5] go' })).toContain('permissions: code')
-  let settings = local()
-  expect(settings.model).toBe('opus')
+  expect(await call('start_executor', { task: 'CA-graphmail', message: '[#5] go' })).toContain(`permissions: code (${presetPath})`)
+  expect(runs.find(run => run.argv.includes('--bg'))?.argv).toEqual(expect.arrayContaining(['--settings', presetPath]))
+  let settings = preset()
+  expect([settings.model, settings.env, settings.permissions.defaultMode]).toEqual(['opus', { X: '1', CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' }, 'auto'])
   expect(settings.permissions.allow).toEqual(expect.arrayContaining(['Bash(my-tool:*)', 'Edit(//e/Tasks/CA-graphmail/**)', 'Edit(//e/wt/CA-be/**)', 'Write(//e/wt/CA-be/**)', 'Bash(npm test:*)', 'Bash(git -C * log:*)']))
-  expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Bash(shutdown:*)', 'Bash(git push:*)', 'Bash(git commit:*)', 'Bash(rm:*)', 'Bash(az:*)', 'Bash(curl:*)', 'Bash(npm install:*)', 'mcp__claude_ai_Atlassian_Rovo__editJiraIssue', 'mcp__claude_ai_Gmail__send_message']))
+  expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Bash(shutdown:*)', 'Bash(git push:*)', 'Bash(git commit:*)', 'Bash(rm:*)', 'Bash(az:*)', 'Bash(curl:*)', 'Bash(npm install:*)', 'mcp__claude_ai_Atlassian_Rovo__editJiraIssue', 'mcp__claude_ai_Gmail__send_message', 'Write(//c/Mgr/.dispatch/**)', 'Edit(//c/Mgr/.dispatch/**)']))
   expect(settings.permissions.allow).not.toContain('Bash(npm install:*)')
-  expect(JSON.parse(files.get('E:\\Tasks\\CA-graphmail\\.dispatch-permissions.json') ?? '{}').preset).toBe('code')
+  // Nothing in a .claude folder (Claude Code refuses those writes); the person's executor-settings.json unchanged.
+  expect([...files.keys()].filter(path => /\\\.claude\\settings/i.test(path) && !path.startsWith('C:\\Home'))).toEqual([])
+  expect(JSON.parse(files.get('C:\\Mgr\\.dispatch\\executor-settings.json') ?? '{}').permissions.allow).toEqual(['Bash(my-tool:*)'])
+  expect(JSON.parse(files.get('E:\\Tasks\\CA-graphmail\\.dispatch-permissions.json') ?? '{}')).toMatchObject({ preset: 'code', file: presetPath, isApplied: true })
 
   // read-only, on a wake: the repo's edits leave allow and are denied; the person's rules stay, nothing doubled.
   files.set('E:\\Tasks\\CA-graphmail\\brief.md', `${files.get('E:\\Tasks\\CA-graphmail\\brief.md') ?? ''}- Permissions: read-only\n`)
   for (const one of listed) delete one.pid
   listed.length = 0
   await call('send_executor', { task: 'CA-graphmail', message: '[#6] look only' })
-  settings = local()
+  settings = preset()
   expect(settings.permissions.allow).not.toContain('Edit(//e/wt/CA-be/**)')
   expect(settings.permissions.allow).not.toContain('Bash(npm test:*)')
   expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Edit(//e/wt/CA-be/**)', 'Write(//e/wt/CA-be/**)', 'Bash(git push:*)']))
   expect(settings.permissions.allow).toEqual(expect.arrayContaining(['Bash(my-tool:*)', 'Edit(//e/Tasks/CA-graphmail/**)']))
   expect(settings.permissions.deny.filter(rule => rule === 'Bash(git push:*)')).toHaveLength(1)
   expect(settings.permissions.deny).toContain('Bash(shutdown:*)')
+  // The card: read-only, in force.
+  await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
+  await settled()
+  const pane = await $.ui.mount(PANE)
+  expect(((await pane.findAll({ type: 'Text' })) as { text?: string }[]).map(one => one.text ?? '').join('\n')).toContain('read-only · enforced')
+  await pane.unmount()
+})
+
+test('permission presets are never silently missing: a settings file that cannot be written stops the start (no claude run; said in the answer, a toast and in red on the card); a session started before 0.1.13 is named on its card and on a wake as running without its preset; on a Mac the rules\' paths are absolute (//Users/…)', async ($, on) => {
+  class Refusing extends Map<string, string> {
+    isRefusing = true
+    isGarbling = false
+    override set(path: string, text: string): this {
+      if (this.isRefusing && /\\presets\\/i.test(path)) throw new Error('EACCES: refused')
+
+      // A write that lands otherwise (another program's change, a sync tool): read back, it is not what was written.
+      return super.set(path, this.isGarbling && /\\presets\\/i.test(path) ? `${text}{}` : text)
+    }
+  }
+  const files = new Refusing(sessionFiles())
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\Tasks' }))
+  const toasts: string[] = []
+  const listed: Record<string, unknown>[] = []
+  const { runs } = sessionEngine(on, 'C:\\Mgr', files, { listed, toasts })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const call = async (tool: string, input: Record<string, unknown>): Promise<string> => String((await $.tool.call({ tool: `mcp__dispatch__${tool}`, ...input } as never)).result ?? '')
+  const said = await call('start_executor', { task: 'CA-graphmail', message: '[#5] go' })
+  expect(said).toContain('Not started: dispatch-CA-graphmail would run without its permission preset: permissions: code NOT APPLIED (C:\\Mgr\\.dispatch\\presets\\CA-graphmail.json could not be written: ')
+  expect(runs.filter(run => run.argv.includes('--bg'))).toHaveLength(0)
+  expect(toasts.some(one => one.includes('CA-graphmail: not started, permissions: code NOT APPLIED'))).toBe(true)
+  await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
+  await settled()
+  let pane = await $.ui.mount(PANE)
+  let red = ((await pane.findAll({ type: 'Text' })) as { text?: string; props?: { color?: string } }[]).find(one => (one.text ?? '').includes('NOT APPLIED'))
+  expect(red?.props?.color).toBe(RED)
+  await pane.unmount()
+
+  // Written, but it reads back otherwise: no start either.
+  files.isRefusing = false
+  files.isGarbling = true
+  expect(await call('start_executor', { task: 'CA-graphmail', message: '[#5] go' })).toContain('C:\\Mgr\\.dispatch\\presets\\CA-graphmail.json reads back otherwise than written')
+  expect(runs.filter(run => run.argv.includes('--bg'))).toHaveLength(0)
+  files.isGarbling = false
+
+  // A session started before 0.1.13 (its start file has no settings file): the card and a wake say it runs without its preset.
+  files.delete('C:\\Mgr\\tasks\\CA-graphmail\\.dispatch-permissions.json')
+  files.set('C:\\Mgr\\tasks\\CA-graphmail\\.dispatch-start.json', JSON.stringify({ mode: 'auto', model: 'opus', pluginDir: '' }))
+  files.set('C:\\Mgr\\tasks\\CA-graphmail\\brief.md', `${files.get('C:\\Mgr\\tasks\\CA-graphmail\\brief.md') ?? ''}`.replace('- Branch: main\n', `- Branch: main\n- Session: ${CA_SESSION}\n`))
+  await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
+  await settled()
+  pane = await $.ui.mount(PANE)
+  red = ((await pane.findAll({ type: 'Text' })) as { text?: string; props?: { color?: string } }[]).find(one => (one.text ?? '').includes('not enforced:'))
+  expect(red?.props?.color).toBe(RED)
+  await pane.unmount()
+  // A wake of it says so too (what differs from a start now).
+  const now = { mode: 'auto', model: 'opus', pluginDir: '', settings: 'C:\\Mgr\\.dispatch\\presets\\CA-graphmail.json' }
+  expect(startDifferenceOf({ mode: 'auto', model: 'opus', pluginDir: '' }, now)).toBe('no permission preset in force (it was started before 0.1.13)')
+  expect(startDifferenceOf({ ...now }, now)).toBe('')
+
+  // A Mac: absolute rule paths have two slashes (one slash is read from the settings file's folder and matched nothing).
+  expect(rulePathOf('/Users/me/tasks/x')).toBe('//Users/me/tasks/x/**')
+  expect(rulePathOf('E:\\wt\\x')).toBe('//e/wt/x/**')
+  expect(presetRulesOf('read-only', '/Users/me/tasks/x', ['/Users/me/repo']).deny).toEqual(expect.arrayContaining(['Write(//Users/me/repo/**)', 'Edit(//Users/me/repo/**)']))
 })
 
 test('task root: a new task gets <root>\\<id>; its executor session starts there with the repo by --add-dir, a CLAUDE.md of its own, hand-off settings from the repo, the person\'s rules copied to the root; trust is asked for the root', async ($, on) => {

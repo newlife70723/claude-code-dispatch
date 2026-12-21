@@ -30,6 +30,8 @@ export type Board = {
   dirs: Record<string, string>
   /** Every repo each task's brief names on its "Repo / worktree:" line (the first is `repos`'). */
   repoLists?: Record<string, string[]>
+  /** What each task's card says of its permission preset (in force, not applied, or a session started before 0.1.13). */
+  presets?: Record<string, { text: string; isBad: boolean }>
   /** Which plans (commit-plan.json, push-plan.json) wait in each task's folder, not done yet. */
   plans?: Record<string, { commit: boolean; push: boolean }>
 }

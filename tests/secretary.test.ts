@@ -53,10 +53,12 @@ test('secretary: request_secretary checks the capability and the commands; off, 
   expect(sent).toContain('Sent to the secretary')
   const bg = runs.find(run => run.argv.includes('--bg'))
   expect(bg?.cwd).toBe(dir)
-  expect(bg?.argv).toEqual(expect.arrayContaining(['--name', 'dispatch-secretary', '--permission-mode', 'dontAsk', '--append-system-prompt-file', `${dir}\\rules.md`]))
-  const settings = JSON.parse(files.get(`${dir}\\.claude\\settings.local.json`) ?? '{}') as { permissions: { allow: string[]; deny: string[] } }
+  // Its settings by --settings, from a file outside .claude (Claude Code refuses a plugin's write to its settings files); none written there.
+  expect(bg?.argv).toEqual(expect.arrayContaining(['--name', 'dispatch-secretary', '--permission-mode', 'dontAsk', '--settings', `${dir}\\settings.json`, '--append-system-prompt-file', `${dir}\\rules.md`]))
+  expect(files.has(`${dir}\\.claude\\settings.local.json`)).toBe(false)
+  const settings = JSON.parse(files.get(`${dir}\\settings.json`) ?? '{}') as { permissions: { allow: string[]; deny: string[] } }
   expect(settings.permissions.allow).toEqual(expect.arrayContaining(['Bash(az storage blob upload:*)', 'Write(//c/Mgr/secretary/**)']))
-  expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Bash(git push:*)', 'mcp__claude_ai_Gmail__send_message', 'Write(//c/Mgr/secretary/toggles.json)']))
+  expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Bash(git push:*)', 'mcp__claude_ai_Gmail__send_message', 'Write(//c/Mgr/secretary/toggles.json)', 'Write(//c/Mgr/secretary/settings.json)', 'Edit(//c/Mgr/secretary/settings.json)']))
   // "az:*" (off) is not denied, as it would block the upload; in dontAsk mode it is refused anyway.
   expect(settings.permissions.deny).not.toContain('Bash(az:*)')
   // Sent to the session by its id (session.json), not by a name it may no longer carry.
@@ -321,7 +323,7 @@ test('secretary requests are never lost or sent twice: two allowed 2 s apart bef
   expect(sends).toHaveLength(2)
   expect(sends[1]?.text).toContain('[secretary] request rcomment1 ')
   expect(lastOf('rcomment1')?.sentAt).toEqual(expect.any(String))
-  const settings = JSON.parse(files.get(`${dir}\\.claude\\settings.local.json`) ?? '{}') as { permissions: { allow: string[] } }
+  const settings = JSON.parse(files.get(`${dir}\\settings.json`) ?? '{}') as { permissions: { allow: string[] } }
   expect(settings.permissions.allow).toContain('mcp__claude_ai_Atlassian_Rovo__addCommentToJiraIssue')
   await report('rcomment1')
   expect(sends).toHaveLength(2)
@@ -415,7 +417,7 @@ test('a renamed secretary (as on 2026-12-10, listed as "secretary-jira-comment-a
   // Found by session.json's id though renamed: stopped for the new settings (never a second one), a fresh one started with its full options (never --resume), and the request goes to that one by its id.
   const said = await call('#1')
   expect(said).toContain('Sent to the secretary (started fresh with the permissions now in force)')
-  expect(starts()).toEqual([['claude', '--bg', '--name', 'dispatch-secretary', '--permission-mode', 'dontAsk', '--append-system-prompt-file', `${dir}\\rules.md`]])
+  expect(starts()).toEqual([['claude', '--bg', '--name', 'dispatch-secretary', '--permission-mode', 'dontAsk', '--settings', `${dir}\\settings.json`, '--append-system-prompt-file', `${dir}\\rules.md`]])
   expect(runs.filter(run => run.argv[1] === 'stop').map(run => run.argv[2])).toEqual(['abcd0000'])
   expect(sends).toHaveLength(1)
   expect(sends[0]?.to).toBe(CA_SESSION)
@@ -431,7 +433,7 @@ test('a renamed secretary (as on 2026-12-10, listed as "secretary-jira-comment-a
   listed.push({ id: 'c0bb0000', name: 'secretary-jira-comment-approval', sessionId: 'c0bb0000-0000-0000-0000-000000000002', pid: 4, status: 'idle', cwd: dir })
   // It has a conversation file (it ran a request): session.json may keep it.
   files.set('C:\\Home\\.claude\\projects\\C--Mgr-secretary\\c0bb0000-0000-0000-0000-000000000002.jsonl', '{}\n')
-  const settingsNow = files.get(`${dir}\\.claude\\settings.local.json`) ?? ''
+  const settingsNow = `--settings ${dir}\\settings.json\n${files.get(`${dir}\\settings.json`) ?? ''}`
   files.set(`${dir}\\session.json`, JSON.stringify({ sessionId: session, settings: settingsNow }))
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
   await settled()
@@ -580,7 +582,7 @@ test('secretary: an approved request whose start throws (the mod cannot write th
   // The mod's write of the secretary's settings is refused (the fake disk throws for that one file).
   class Refusing extends Map<string, string> {
     override set(path: string, text: string): this {
-      if (path.toLowerCase() === 'c:\\mgr\\secretary\\.claude\\settings.local.json') throw new Error('EACCES: a settings file')
+      if (path.toLowerCase() === 'c:\\mgr\\secretary\\settings.json') throw new Error('EACCES: a settings file')
 
       return super.set(path, text)
     }

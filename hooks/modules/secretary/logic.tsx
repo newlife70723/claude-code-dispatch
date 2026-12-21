@@ -138,7 +138,7 @@ export function secretarySettingsOf(folder: string, catalog: readonly Capability
     ...['status', 'log', 'show', 'diff', 'branch'].map(cmd => `Bash(git ${cmd}:*)`),
     ...allowed,
   ]
-  const control = ['.claude/**', 'capabilities.json', 'toggles.json', 'requests.jsonl', 'log.jsonl', 'proposals.jsonl', 'rules.md', 'session.json'].map(name => dir.replace(/\*\*$/, name))
+  const control = ['.claude/**', SECRETARY_SETTINGS, 'capabilities.json', 'toggles.json', 'requests.jsonl', 'log.jsonl', 'proposals.jsonl', 'rules.md', 'session.json'].map(name => dir.replace(/\*\*$/, name))
   const deny = [
     ...SECRETARY_NEVER,
     ...control.flatMap(path => [`Write(${path})`, `Edit(${path})`]),
@@ -174,13 +174,32 @@ export function secretaryRulesOf(folder: string): string {
   ].join('\n')
 }
 
-/** Writes the secretary's folder files that follow the code: its rules and its settings from the catalog and toggles. Answers the settings text. */
+/**
+ * The secretary's settings file, passed with --settings at its start. Not in a .claude folder: Claude Code refuses a
+ * plugin's write to its settings files (the cause of "permissions not written" before 0.1.13). Its own rules deny the
+ * secretary any change to it.
+ */
+export const SECRETARY_SETTINGS = 'settings.json'
+export const secretarySettingsPathOf = (folder: string): string => fileOf(folder, SECRETARY_SETTINGS)
+
+/**
+ * Writes the secretary's folder files that follow the code: its rules and its settings from the catalog and toggles.
+ * Answers what the secretary must run with: the settings file's path and its text (session.json keeps it, so a
+ * secretary started some other way, as before 0.1.13 without --settings, is started again). A settings file that
+ * cannot be written, or reads back otherwise, throws: the secretary is then not started, and the reason is said.
+ */
 export async function keepSecretaryFiles($: EngineInterface, folder: string): Promise<string> {
   const catalog = await catalogOf($, folder)
   const toggles = await readToggles($, folder)
-  const settings = `${JSON.stringify(secretarySettingsOf(folder, catalog, activeOf(catalog, toggles, Date.now())), null, 2)}\n`
-  const settingsPath = join(secretaryDirOf(folder), '.claude', 'settings.local.json')
-  if ((await readText($, settingsPath)) !== settings) await $.fs.write(settingsPath, settings)
+  const text = `${JSON.stringify(secretarySettingsOf(folder, catalog, activeOf(catalog, toggles, Date.now())), null, 2)}\n`
+  const settingsPath = secretarySettingsPathOf(folder)
+  if ((await readText($, settingsPath)) !== text) {
+    await $.fs.write(settingsPath, text).catch((error: unknown) => {
+      throw new Error(`the secretary's permissions could not be written to ${settingsPath}: ${error instanceof Error ? error.message : String(error)}`)
+    })
+    if ((await readText($, settingsPath)) !== text) throw new Error(`the secretary's permissions in ${settingsPath} read back otherwise than written`)
+  }
+  const settings = `--settings ${settingsPath}\n${text}`
   const rulesPath = fileOf(folder, 'rules.md')
   const rules = `${secretaryRulesOf(folder)}\n`
   if ((await readText($, rulesPath)) !== rules) await $.fs.write(rulesPath, rules)
@@ -324,7 +343,7 @@ export async function readySecretary($: EngineInterface, folder: string): Promis
   // Never a second one: the running one is stopped before a fresh one starts with the new settings.
   if (live?.id !== undefined) await claude($, ['stop', live.id]).catch(() => undefined)
   const name = sessionNameOf(SECRETARY)
-  const ran = await claude($, ['--bg', '--name', name, '--permission-mode', 'dontAsk', '--append-system-prompt-file', fileOf(folder, 'rules.md')], dir, 60_000)
+  const ran = await claude($, ['--bg', '--name', name, '--permission-mode', 'dontAsk', '--settings', secretarySettingsPathOf(folder), '--append-system-prompt-file', fileOf(folder, 'rules.md')], dir, 60_000)
   if (ran === undefined) return 'not started: the claude command could not be run'
   if (/not trusted/i.test(ran.out)) return `not started: Claude does not trust ${dir} yet (open Claude there once and accept)`
   // Found by the id claude names (whatever the session is called), else by its name; a job that failed is said at once, with Claude's reason.

@@ -1,16 +1,22 @@
 import type { EngineInterface } from 'claude-code'
 import { readText } from './config'
 import { join } from './util'
+import { EXECUTOR_SETTINGS_FILE } from './constants'
 
 // ---- executor permission presets --------------------------------------------------
 //
 // A brief picks `- Permissions: read-only` or `- Permissions: code` (none: code).
-// On every start and wake the mod writes the preset into the executor's
-// working folder's .claude\settings.local.json (the task folder, which is no
-// repo; in a repo only where git ignores that file), keeping every rule and
-// key it did not write: the rules it wrote are recorded beside the brief in
-// .dispatch-permissions.json. The NEVER list is denied in both presets: a
-// refused call goes back to the person through the manager.
+// On every start and wake the mod writes the task's settings file,
+// <manager>\.dispatch\presets\<id>.json: the person's executor-settings.json
+// with the preset's rules added, and the executor is started with
+// --settings <that file>. Not in a .claude folder: Claude Code refuses a
+// plugin's write to its settings files, which left every executor before
+// 0.1.13 with no preset ("permissions not written"). A file that cannot be
+// written, or reads back otherwise, stops the start, said in the answer, a
+// toast and on the card. The NEVER list is denied in both presets, and so is
+// any change to the manager's .dispatch folder (the presets themselves): a
+// refused call goes back to the person through the manager. What was applied
+// is noted beside the brief in .dispatch-permissions.json, for the card.
 
 export type Preset = 'read-only' | 'code'
 export const PERMISSIONS_RECORD = '.dispatch-permissions.json'
@@ -20,12 +26,17 @@ export function presetOf(brief: string): Preset {
   return /^- Permissions:\s*read-only\b/im.test(brief) ? 'read-only' : 'code'
 }
 
-/** A Windows folder as a permission rule's path: `E:\wt\x` → `//e/wt/x/**`. */
+/**
+ * A folder as a permission rule's path, absolute: `E:\wt\x` → `//e/wt/x/**`, `/Users/me/x` → `//Users/me/x/**`. A rule
+ * with one leading slash is read from the settings file's folder, so `/Users/…` matched nothing (tried 2026-12-21: such
+ * a deny let Edit and Write through; with two slashes they were refused).
+ */
 export function rulePathOf(folder: string): string {
   const path = folder.replace(/\\/g, '/').replace(/\/+$/, '')
   const drive = /^([A-Za-z]):\/(.*)$/.exec(path)
+  if (drive !== null) return `//${(drive[1] as string).toLowerCase()}/${drive[2] as string}/**`
 
-  return drive === null ? `${path}/**` : `//${(drive[1] as string).toLowerCase()}/${drive[2] as string}/**`
+  return path.startsWith('/') && !path.startsWith('//') ? `/${path}/**` : `${path}/**`
 }
 
 /** Read-only git, in the repo and with -C. */
@@ -69,50 +80,69 @@ export function presetRulesOf(preset: Preset, taskDir: string, repos: readonly s
   return { allow, deny }
 }
 
-/** A settings file's text with the mod's old rules taken out and its new ones put in; every other rule and key kept. */
-export function mergedSettingsOf(before: string | undefined, old: { allow: string[]; deny: string[] }, next: { allow: string[]; deny: string[] }): string | undefined {
+/** Where the mod keeps a task's settings file (outside any .claude folder). */
+export const PRESETS_DIR = ['.dispatch', 'presets'] as const
+export const presetFileOf = (folder: string, id: string): string => join(folder, ...PRESETS_DIR, `${id}.json`)
+
+/**
+ * A task's settings: the person's executor-settings.json (every key kept), its permission rules first, then the
+ * preset's and the guard's, nothing twice. Undefined where executor-settings.json is no JSON object.
+ */
+export function presetSettingsOf(base: string | undefined, rules: { allow: string[]; deny: string[] }, guard: readonly string[]): string | undefined {
   let settings: Record<string, unknown>
   try {
-    settings = before === undefined || before.trim() === '' ? {} : (JSON.parse(before) as Record<string, unknown>)
+    settings = base === undefined || base.trim() === '' ? {} : (JSON.parse(base) as Record<string, unknown>)
   } catch {
     return undefined
   }
   if (settings === null || typeof settings !== 'object' || Array.isArray(settings)) return undefined
   const permissions = typeof settings.permissions === 'object' && settings.permissions !== null ? { ...(settings.permissions as Record<string, unknown>) } : {}
-  for (const kind of ['allow', 'deny'] as const) {
-    const kept = (Array.isArray(permissions[kind]) ? (permissions[kind] as unknown[]) : []).filter((rule): rule is string => typeof rule === 'string' && !old[kind].includes(rule))
-    permissions[kind] = [...kept, ...next[kind].filter(rule => !kept.includes(rule))]
-  }
+  const listed = (kind: 'allow' | 'deny'): string[] => (Array.isArray(permissions[kind]) ? (permissions[kind] as unknown[]).filter((rule): rule is string => typeof rule === 'string') : [])
+  permissions.allow = [...new Set([...listed('allow'), ...rules.allow])]
+  permissions.deny = [...new Set([...listed('deny'), ...rules.deny, ...guard])]
 
   return `${JSON.stringify({ ...settings, permissions }, null, 2)}\n`
 }
 
-/**
- * Writes the task's preset into its executor's working folder (start and
- * wake). Answers what was done, or why nothing was written (a repo that does
- * not ignore the file, a settings file that is no JSON).
- */
-export async function writePreset($: EngineInterface, place: { cwd: string; isTaskDir: boolean }, taskDir: string, repos: readonly string[], brief: string): Promise<string> {
-  const preset = presetOf(brief)
-  const path = join(place.cwd, '.claude', 'settings.local.json')
-  if (!place.isTaskDir) {
-    // In a repo only where git ignores the file: the preset is never committed.
-    const ignored = await $.process.run(['git', 'check-ignore', '-q', '.claude/settings.local.json'], { cwd: place.cwd, timeoutMs: 30_000 }).catch(() => undefined)
-    if (ignored === undefined || ignored.exitCode !== 0) return `permissions: ${preset} not written (${path} is not ignored by git in that repo)`
-  }
-  const recordPath = join(taskDir, PERMISSIONS_RECORD)
-  let old: { allow: string[]; deny: string[] } = { allow: [], deny: [] }
-  try {
-    const parsed = JSON.parse((await readText($, recordPath)) ?? '{}') as { allow?: unknown; deny?: unknown }
-    old = { allow: Array.isArray(parsed.allow) ? parsed.allow.filter((one): one is string => typeof one === 'string') : [], deny: Array.isArray(parsed.deny) ? parsed.deny.filter((one): one is string => typeof one === 'string') : [] }
-  } catch {
-    // no record: nothing of the mod's to take out
-  }
-  const next = presetRulesOf(preset, taskDir, repos)
-  const text = mergedSettingsOf(await readText($, path), old, next)
-  if (text === undefined) return `permissions: ${preset} not written (${path} is not a JSON object)`
-  await $.fs.write(path, text)
-  await $.fs.write(recordPath, `${JSON.stringify({ preset, ...next }, null, 2)}\n`)
+/** What writePreset did: the preset, its file, whether it is in force for the next start; said in a few words. */
+export type PresetResult = { preset: Preset; file: string; isApplied: boolean; said: string }
 
-  return `permissions: ${preset}`
+/**
+ * Writes a task's settings file (start and wake) and notes what was applied beside the brief. Answers whether it is in
+ * force; never throws. A failure (no JSON in executor-settings.json, a write refused, a file that reads back otherwise)
+ * leaves isApplied false with the reason.
+ */
+export async function writePreset($: EngineInterface, folder: string, id: string, taskDir: string, repos: readonly string[], brief: string): Promise<PresetResult> {
+  const preset = presetOf(brief)
+  const file = presetFileOf(folder, id)
+  const guard = [rulePathOf(join(folder, '.dispatch'))].flatMap(path => [`Write(${path})`, `Edit(${path})`])
+  const settingsPath = join(folder, ...EXECUTOR_SETTINGS_FILE)
+  const text = presetSettingsOf(await readText($, settingsPath), presetRulesOf(preset, taskDir, repos), guard)
+  let reason = ''
+  if (text === undefined) reason = `${settingsPath} is not a JSON object`
+  else {
+    try {
+      await $.fs.write(file, text)
+      if ((await readText($, file)) !== text) reason = `${file} reads back otherwise than written`
+    } catch (error) {
+      reason = `${file} could not be written: ${error instanceof Error ? error.message : String(error)}`
+    }
+  }
+  const isApplied = reason === ''
+  await $.fs.write(join(taskDir, PERMISSIONS_RECORD), `${JSON.stringify({ preset, file, isApplied, ...(isApplied ? {} : { reason }), at: new Date().toISOString() }, null, 2)}\n`).catch(() => undefined)
+
+  return { preset, file, isApplied, said: isApplied ? `permissions: ${preset} (${file})` : `permissions: ${preset} NOT APPLIED (${reason})` }
+}
+
+/** What the card says of a task's permissions, from its note beside the brief: in force, not applied (why), or none for a session started before 0.1.13. */
+export function presetNoteOf(record: string | undefined, hasSession: boolean): { text: string; isBad: boolean } | undefined {
+  try {
+    const note = JSON.parse(record ?? '') as { preset?: unknown; isApplied?: unknown; reason?: unknown }
+    if (typeof note.isApplied === 'boolean' && typeof note.preset === 'string')
+      return note.isApplied ? { text: `${note.preset} · enforced`, isBad: false } : { text: `${note.preset} · NOT APPLIED: ${typeof note.reason === 'string' ? note.reason : '?'}`, isBad: true }
+  } catch {
+    // none, or from before 0.1.13
+  }
+
+  return hasSession ? { text: 'not enforced: started before 0.1.13; stop it and start it again', isBad: true } : undefined
 }

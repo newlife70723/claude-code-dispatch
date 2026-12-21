@@ -1,4 +1,5 @@
 import type { EngineInterface } from 'claude-code'
+import { PERMISSIONS_RECORD, presetNoteOf } from './permissions'
 import type { Board, ExecutorModel, Look, Progress, Task } from './types'
 import { readText } from './config'
 import { AMBER, COMMIT_PLAN_FILE, CTX_FILE, EXECUTOR_MODELS, GREEN, MUTED, PUSH_PLAN_FILE, RULES_FILE, SHARED_RULES, WAITING, here } from './constants'
@@ -368,6 +369,7 @@ export async function readBoard($: EngineInterface, folder: string, chosen: stri
   const sessions: Record<string, string> = {}
   const repoLists: Record<string, string[]> = {}
   const plans: Record<string, { commit: boolean; push: boolean }> = {}
+  const presets: Record<string, { text: string; isBad: boolean }> = {}
   for (const one of tasks) {
     const brief = (await readText($, join(dirs[one.id] ?? '', 'brief.md'))) ?? ''
     const repo = repoOf(brief)
@@ -378,6 +380,8 @@ export async function readBoard($: EngineInterface, folder: string, chosen: stri
     if (ids.length > 0) agentIds[one.id] = ids
     const session = sessionOf(brief)
     if (session !== undefined) sessions[one.id] = session.resume
+    const presetNote = presetNoteOf(await readText($, join(dirs[one.id] ?? '', PERMISSIONS_RECORD)), session !== undefined)
+    if (presetNote !== undefined) presets[one.id] = presetNote
     const ctxText = (await readText($, join(dirs[one.id] ?? '', CTX_FILE))) ?? ''
     const kept = lastCtxOf(ctxText)
     if (kept !== undefined) lastCtx[one.id] = kept
@@ -391,7 +395,7 @@ export async function readBoard($: EngineInterface, folder: string, chosen: stri
     if (commit || push) plans[one.id] = { commit, push }
   }
 
-  return { tasks, chosen: task?.id, detail: text === undefined ? undefined : progressOf(text), repos, lastCtx, lastCtxAt, executors, agentIds, sessions, dirs, repoLists, plans }
+  return { tasks, chosen: task?.id, detail: text === undefined ? undefined : progressOf(text), repos, lastCtx, lastCtxAt, executors, agentIds, sessions, dirs, repoLists, plans, presets }
 }
 
 /**

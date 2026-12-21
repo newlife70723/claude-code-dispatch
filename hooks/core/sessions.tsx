@@ -1,5 +1,5 @@
 import type { EngineInterface } from 'claude-code'
-import { writePreset } from './permissions'
+import { presetFileOf, writePreset } from './permissions'
 import type { ExecutorMode, Listed } from './types'
 import { dirOf, isInManager, setTaskStatus, withoutMailOf } from './board'
 import { envFolder, readText } from './config'
@@ -313,13 +313,13 @@ const modelArgs = (): string[] => (here.model === 'inherit' ? [] : ['--model', h
  */
 export const START_FILE = '.dispatch-start.json'
 
-export type StartOptions = { mode: string; model: string; pluginDir: string }
+export type StartOptions = { mode: string; model: string; pluginDir: string; settings?: string }
 
-/** The options a session started now gets: the permission mode, the model ('inherit': the CLI's own), the plugin folder ('' none). */
-export async function startOptionsOf($: EngineInterface): Promise<StartOptions> {
+/** The options a session started now gets: the permission mode, the model ('inherit': the CLI's own), the plugin folder ('' none), the task's settings file (its preset). */
+export async function startOptionsOf($: EngineInterface, id?: string): Promise<StartOptions> {
   const mode = permissionModeOf(here.folder === undefined ? undefined : await readText($, join(here.folder, ...EXECUTOR_SETTINGS_FILE)))
 
-  return { mode, model: here.model, pluginDir: (await pluginDirArgs($))[1] ?? '' }
+  return { mode, model: here.model, pluginDir: (await pluginDirArgs($))[1] ?? '', ...(id === undefined || here.folder === undefined ? {} : { settings: presetFileOf(here.folder, id) }) }
 }
 
 /** What differs between the options a session was started with and those in force now, in words; '' where nothing does (or nothing was kept). */
@@ -329,6 +329,8 @@ export function startDifferenceOf(kept: Partial<StartOptions> | undefined, now: 
     kept.mode !== undefined && kept.mode !== now.mode ? `permission mode ${kept.mode} (now ${now.mode})` : '',
     kept.model !== undefined && kept.model !== now.model ? `model ${kept.model} (now ${now.model})` : '',
     kept.pluginDir !== undefined && kept.pluginDir !== now.pluginDir ? `mod copy ${kept.pluginDir === '' ? 'the installed one' : kept.pluginDir} (now ${now.pluginDir === '' ? 'the installed one' : now.pluginDir})` : '',
+    // Started before 0.1.13 (no settings file of its own): its permission preset is not in force.
+    now.settings !== undefined && kept.settings !== now.settings ? `no permission preset in force (it was started ${kept.settings === undefined ? 'before 0.1.13' : `with ${kept.settings}`})` : '',
   ].filter(one => one !== '')
 
   return changes.join(', ')
@@ -357,8 +359,14 @@ export async function startExecutor($: EngineInterface, id: string, message: str
   const { cwd, addDirs } = place
   const name = sessionNameOf(id)
   if (liveOf(await listSessions($), id) !== undefined) return `${name} is already running: send it the message with ${TOOL_PREFIX}send_executor.`
-  // The brief's permission preset, into the executor's working folder (every start and wake).
-  const permissions = await writePreset($, place, dirOf(id), place.isTaskDir ? addDirs : [cwd, ...addDirs], await briefOf($, id)).catch((error: unknown) => `permissions not written: ${String(error)}`)
+  // The brief's permission preset, into the task's settings file, given with --settings (every start and wake). Not written: no start.
+  const preset = await writePreset($, here.folder, id, dirOf(id), place.isTaskDir ? addDirs : [cwd, ...addDirs], await briefOf($, id))
+  if (!preset.isApplied) {
+    $.ui.toast(`${id}: not started, ${preset.said}`)
+
+    return `Not started: ${name} would run without its permission preset: ${preset.said}. Fix that first (the card says it too); nothing was started.`
+  }
+  const permissions = preset.said
   if (place.isTaskDir) {
     const isRepoMdOn = (await $.store.get(REPO_MD_CHOICE).catch(() => undefined)) !== 'off'
     await $.fs.write(join(cwd, 'CLAUDE.md'), taskClaudeMdOf(id, addDirs, isRepoMdOn)).catch(() => undefined)
@@ -377,8 +385,9 @@ export async function startExecutor($: EngineInterface, id: string, message: str
       '--permission-mode',
       permissionModeOf(await readText($, join(here.folder, ...EXECUTOR_SETTINGS_FILE))),
       ...(await pluginDirArgs($)),
+      // The person's executor-settings.json with the preset's rules (writePreset).
       '--settings',
-      join(here.folder, ...EXECUTOR_SETTINGS_FILE),
+      preset.file,
       '--append-system-prompt-file',
       join(here.folder, ...EXECUTOR_RULES_FILE),
       ...modelArgs(),
@@ -395,7 +404,7 @@ export async function startExecutor($: EngineInterface, id: string, message: str
   const sessionId = listed?.sessionId?.toLowerCase()
   if (sessionId === undefined) return `${name} started (${short}) but does not show in the session list yet; try ${TOOL_PREFIX}send_executor in a moment.`
   await keepConversation($, id, sessionId, sessionId)
-  await $.fs.write(join(dirOf(id), START_FILE), `${JSON.stringify({ ...(await startOptionsOf($)), at: new Date().toISOString() }, null, 2)}\n`).catch(() => undefined)
+  await $.fs.write(join(dirOf(id), START_FILE), `${JSON.stringify({ ...(await startOptionsOf($, id)), at: new Date().toISOString() }, null, 2)}\n`).catch(() => undefined)
   const sent = await $.session.send({ to: name, text: firstMessageOf(message, taskFolderOf(id)) }).catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
   if (sent.isDelivered) await markRunning($, id)
 
@@ -415,20 +424,26 @@ async function markRunning($: EngineInterface, id: string): Promise<void> {
 export async function sendExecutor($: EngineInterface, id: string, message: string): Promise<string> {
   const name = sessionNameOf(id)
   let woke = ''
+  let presetWarning = ''
   if (liveOf(await listSessions($), id) === undefined) {
     const kept = sessionOf(await briefOf($, id))
     if (kept === undefined) return `${id} has no executor session yet: start one with ${TOOL_PREFIX}start_executor.`
     const place = await placeOf($, id)
     const cwd = place?.cwd ?? here.folder
-    if (place !== undefined) await writePreset($, place, dirOf(id), place.isTaskDir ? place.addDirs : [place.cwd, ...place.addDirs], await briefOf($, id)).catch(() => undefined)
+    // The settings file again (a woken session reads the file it was started with): a failure is said with the delivery.
+    const preset = place === undefined || here.folder === undefined ? undefined : await writePreset($, here.folder, id, dirOf(id), place.isTaskDir ? place.addDirs : [place.cwd, ...place.addDirs], await briefOf($, id))
+    if (preset !== undefined && !preset.isApplied) {
+      $.ui.toast(`${id}: ${preset.said}`)
+      presetWarning = `. WARNING: ${preset.said}; it runs with the settings file as it was`
+    }
     // Its full first id and no other flag: the same session, with its saved options (a short id or any flag starts a copy).
     const ran = await claude($, ['--bg', '--resume', kept.resume], cwd, 60_000)
     if (ran !== undefined && /not trusted/i.test(ran.out)) return refusedForTrust(id, cwd ?? '', ran.out)
     delete here.untrusted[id.toLowerCase()]
     if ((await waitListed($, one => (one.name ?? '').toLowerCase() === name.toLowerCase())) === undefined)
       return `Not delivered: ${name} could not be woken (claude answered "${(ran?.out ?? '').trim().slice(0, 300)}").`
-    woke = ' (woken from its saved session first)'
-    const differs = startDifferenceOf(await keptStartOf($, id), await startOptionsOf($))
+    woke = ` (woken from its saved session first)${presetWarning}`
+    const differs = startDifferenceOf(await keptStartOf($, id), await startOptionsOf($, id))
     if (differs !== '')
       woke += `. It still runs with the options it was started with: ${differs}. A wake cannot change them; to use the new ones, ${moduleRestartAdvice() ?? 'stop it and start a new executor'}`
   }
