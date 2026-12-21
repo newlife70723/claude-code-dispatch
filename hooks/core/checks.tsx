@@ -91,8 +91,27 @@ export async function runCheck($: EngineInterface, repo: string, check: Check): 
   }
 }
 
-/** Whether a failed check's output says its command was not found (cmd 9009, sh 127, or the words). */
-const isNotFound = (run: CheckRun): boolean => run.code === 9009 || run.code === 127 || /is not recognized as an internal or external command|command not found|not found/i.test(`${run.err}\n${run.out}`)
+/**
+ * The shell's own line for a program it cannot find, as sh (dash or bash) and
+ * zsh print it on stderr: "sh: 1: npm: not found", "sh: npm: command not
+ * found", "sh: line 1: npm: command not found", "zsh: command not found: npm".
+ * Only a line that starts with the shell's name counts.
+ */
+const SHELL_NOT_FOUND = /^(?:\/(?:usr\/)?bin\/)?(?:sh|bash|dash|zsh):(?: line \d+:| \d+:)? (?:\S.*: (?:command )?not found|command not found: \S.*)$/i
+
+/**
+ * Whether the shell itself said the check's program was not found. Decided by
+ * the exit code and the shell's own stderr line only, never by words
+ * elsewhere in the output (a failing test run that prints a test titled
+ * "… a command not found …" is no such sign):
+ * - cmd: exit 9009 (its code for a name it cannot find, in any language);
+ * - sh: exit 127 and a stderr line of SHELL_NOT_FOUND.
+ */
+export function isNotFound(run: CheckRun): boolean {
+  if (run.code === 9009) return true
+
+  return run.code === 127 && run.err.split(/\r?\n/).some(line => SHELL_NOT_FOUND.test(line.trim()))
+}
 
 /** Why a check failed, in one line; undefined where it passed. */
 export function failureOf(run: CheckRun): string | undefined {

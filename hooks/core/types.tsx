@@ -71,7 +71,7 @@ export type Listed = { id?: string; name?: string; sessionId?: string; status?: 
 export type Note = { date: string; task?: string; text: string; isPinned: boolean; line: string }
 
 /** hashes: each changed file's content as planned (git hash-object), null for a file deleted. */
-export type CommitPlan = { repo: string; branch: string; head: string; files: string[]; hashes: Record<string, string | null>; message: string; author: { name: string; email: string }; checks?: string[]; checksTimeoutS?: number }
+export type CommitPlan = { repo: string; branch: string; head: string | null; files: string[]; hashes: Record<string, string | null>; message: string; author: { name: string; email: string }; checks?: string[]; checksTimeoutS?: number }
 
 export type PushPlan = { repo: string; branch: string; remote: string }
 

@@ -262,7 +262,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                     $.ui.toast(done)
                     // The outcome stays on the card a while: ✓ when git ran, ✗ when it was refused or failed (a plain "not now" leaves none).
                     const isOk = /^[^:]+: (committed|pushed) /.test(done)
-                    if (isOk || !done.includes('(your answer)')) here.gitMarks[one.id.toLowerCase()] = { text: `${isOk ? '✓' : '✗'} ${kind === 'commit' ? 'commit' : isOk ? 'pushed' : 'push'}`, isOk, at: Date.now() }
+                    if (isOk || !done.includes('(your answer)')) here.gitMarks[one.id.toLowerCase()] = { text: `${isOk ? '✓' : '✗'} ${kind === 'commit' ? 'commit' : isOk ? 'pushed' : 'push'}`, isOk, at: Date.now(), ...(isOk ? {} : { why: done.replace(`${one.id}: `, '') }) }
                     for (const each of repos) here.git.set(each, { state: await readGit($, each).catch(() => undefined), at: Date.now() })
                     // The plan is marked done now: the key follows git again.
                     if (here.folder !== undefined) here.board = await readBoard($, here.folder, here.chosen)
@@ -358,6 +358,8 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                     }
                     // What the task waits on (tasks.md), here only: the row shows none (README, Design: a card row).
                     const waiting = withoutMailOf(one.waiting)
+                    const mark = here.gitMarks[one.id.toLowerCase()]
+                    const failedMark = mark !== undefined && !mark.isOk && mark.why !== undefined && Date.now() - mark.at < GIT_MARK_MS ? mark : undefined
                     // The TASK tab's facts as a table of grounds only (README, Design: info tables), then one empty row before the actions.
                     const facts = [
                       ...(/^[-—–\s]*$/.test(waiting) ? [] : [{ name: 'waiting', value: waiting }]),
@@ -367,6 +369,8 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                       ...(here.board.sessions[one.id] !== undefined ? [{ name: 'session', value: `${(here.board.sessions[one.id] ?? '').slice(0, 8)} · ${sessionStateOf(here.sessionsLive[one.id])}` }] : []),
                       // Its permission preset: in force, or why not (red).
                       ...(here.board.presets?.[one.id] !== undefined ? [{ name: 'permissions', value: here.board.presets[one.id]?.text ?? '', ...(here.board.presets[one.id]?.isBad === true ? { ink: RED } : {}) }] : []),
+                      // The last ✓ / ↑ that failed, while its mark shows: the real reason (red).
+                      ...(failedMark !== undefined ? [{ name: failedMark.text.replace(/^✗\s*/, ''), value: failedMark.why ?? '', ink: RED }] : []),
                     ]
                     const taskRows = facts.length === 0 ? [] : [infoTableOf(`info-${one.id}`, facts, inner - 4, infoLookOf(edgeColourOf(one.id)))]
                     // A tab's actions: one width per row (its widest label and a cell each side), right-aligned rows, whole keys wrap.

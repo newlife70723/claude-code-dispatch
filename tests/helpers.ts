@@ -5,15 +5,19 @@ import { test as engineTest } from 'claude-code/testing'
 import type { TestBody, TestOptions, TestRest } from 'claude-code/testing'
 import type { TaskMarks } from '../types'
 
-/**
- * Each test's time limit. The default 5 s was passed once (#880) by a test
- * that takes about 0.6 s, while the machine was busy and the file loaded
- * cold; the whole file takes about 30 s, so 20 s still catches a hang.
- */
+
 /** The fields an agent of $.agent.list() carries since Claude Code 2.1.347 that the tests do not look at. */
 export const AGENT_DEFAULTS = { kind: 'local_agent' as const, taskStatus: 'running' as const, label: '', startTime: 0, cwd: '', tokenCount: 0, tokenSamples: [] as number[], hasRow: false }
 
-export const TIME_LIMIT_MS = 20_000
+/**
+ * Each test's time limit. The default 5 s was passed once (#880) by a test
+ * that takes about 0.6 s, while the machine was busy and the file loaded
+ * cold. 20 s was passed too (2026-12-21, a ✓ press): three pane tests that
+ * take 3 to 4 s ran over it while the Mac was loaded (load average 12), and
+ * ✓ refused the commit. 90 s leaves room for a machine ten times as slow
+ * and still catches a hang well within a check's 600 s.
+ */
+export const TIME_LIMIT_MS = 90_000
 
 /** test, with TIME_LIMIT_MS unless the test gives its own. */
 export function test(name: string, ...rest: TestRest): void {
@@ -250,7 +254,10 @@ export function checkRunOf(standIn: CheckStandIn | undefined, argv: readonly str
 /** A plan's "hashes": each path on disk as the test git hashes it, each deleted one null. */
 export const pinsOf = (paths: string[], deleted: string[] = []): Record<string, string | null> => Object.fromEntries([...paths.map(path => [path, blobOf(path)] as const), ...deleted.map(path => [path, null] as const)])
 
-export function planGit(on: Parameters<TestBody>[1], state: { head: string; branch: string; ahead: number; changes: string[]; pushed: boolean; staged?: string[]; removed?: string[]; blobs?: Record<string, string>; upstream?: string | null; failPush?: boolean; check?: CheckStandIn }, calls: { argv: string[]; stdin?: string; cwd?: string }[], clean?: string): void {
+/** How a test's git commit answers instead of making the commit: Claude Code refusing the process (it throws), or git failing. */
+export type CommitAnswer = { refused: string } | { code: number; out?: string; err?: string }
+
+export function planGit(on: Parameters<TestBody>[1], state: { head: string; branch: string; ahead: number; changes: string[]; pushed: boolean; staged?: string[]; removed?: string[]; blobs?: Record<string, string>; upstream?: string | null; failPush?: boolean; check?: CheckStandIn; unborn?: boolean; commitAnswer?: CommitAnswer }, calls: { argv: string[]; stdin?: string; cwd?: string }[], clean?: string): void {
   on('process.run', (_, e) => {
     // A check run by ✓ through the shell: answered by the test's stand-in.
     if (e.argv[0] !== 'git') return checkRunOf(state.check, e.argv, winPath(e.init?.cwd) ?? '', calls, e.init?.timeoutMs)
@@ -261,6 +268,13 @@ export function planGit(on: Parameters<TestBody>[1], state: { head: string; bran
     const args = e.argv.slice(1).filter((one, at, all) => one !== '-c' && all[at - 1] !== '-c')
     const line = args.join(' ')
     if (line === 'status --porcelain=v2 --branch') return ok([`# branch.oid ${state.head}`, `# branch.head ${state.branch}`, '# branch.upstream origin/main', `# branch.ab +${state.ahead} -0`, ...state.changes.map(path => `1 .M N... 100644 100644 100644 abc abc ${path}`), ''].join('\n'))
+    // A repo with no commit yet: HEAD names none; git says so as real git does (exit 128, or exit 1 and nothing with --verify --quiet).
+    if (state.unborn === true) {
+      if (line === 'rev-parse HEAD' || line === 'rev-parse --abbrev-ref HEAD') return { value: { exitCode: 128, stdout: '', stderr: "fatal: ambiguous argument 'HEAD': unknown revision or path not in the working tree.", isStdoutTruncated: false, isStderrTruncated: false } }
+      if (line === 'rev-parse --verify --quiet HEAD') return { value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+      if (args[0] === 'ls-tree') return { value: { exitCode: 128, stdout: '', stderr: 'fatal: Not a valid object name HEAD', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    if (line === 'symbolic-ref --short HEAD') return ok(`${state.branch}\n`)
     if (line === 'rev-parse --abbrev-ref HEAD') return ok(`${state.branch}\n`)
     if (line === 'rev-parse HEAD') return ok(`${state.head}\n`)
     // Changed files are in the index and on disk; `staged` were removed by git rm (in HEAD only), `removed` were deleted on disk (still in the index).
@@ -285,6 +299,10 @@ export function planGit(on: Parameters<TestBody>[1], state: { head: string; bran
       return ok('')
     }
     if (args[0] === 'commit') {
+      const answer = state.commitAnswer
+      if (answer !== undefined && 'refused' in answer) throw new Error(answer.refused)
+      if (answer !== undefined) return { value: { exitCode: answer.code, stdout: answer.out ?? '', stderr: answer.err ?? '', isStdoutTruncated: false, isStderrTruncated: false } }
+      state.unborn = false
       state.head = 'c0ffee1234567890c0ffee1234567890c0ffee12'
       state.changes = []
       state.staged = []
@@ -516,7 +534,7 @@ export function stateWrites(on: Parameters<TestBody>[1], held: { value?: TaskMar
 }
 
 /** Two repos for the multi-repo tests: each its own HEAD, changes and commits ahead; `fail` makes one git step fail in one repo. */
-export type TwoRepo = { head: string; branch: string; changes: string[]; ahead: number; upstream?: string | null }
+export type TwoRepo = { head: string; branch: string; changes: string[]; ahead: number; upstream?: string | null; unborn?: boolean }
 
 export function twoRepoGit(
   on: Parameters<TestBody>[1],
@@ -537,8 +555,23 @@ export function twoRepoGit(
     const line = args.join(' ')
     const asked = args.slice(args.indexOf('--') + 1)
     if (line === 'status --porcelain=v2 --branch') return ok([`# branch.oid ${repo.head}`, `# branch.head ${repo.branch}`, '# branch.upstream origin/main', `# branch.ab +${repo.ahead} -0`, ...repo.changes.map(path => `1 .M N... 100644 100644 100644 abc abc ${path}`), ''].join('\n'))
+    // A repo with no commit yet (see planGit).
+    if (repo.unborn === true) {
+      if (line === 'rev-parse HEAD' || line === 'rev-parse --abbrev-ref HEAD') return { value: { exitCode: 128, stdout: '', stderr: "fatal: ambiguous argument 'HEAD'", isStdoutTruncated: false, isStderrTruncated: false } }
+      if (line === 'rev-parse --verify --quiet HEAD') return { value: { exitCode: 1, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+      if (args[0] === 'ls-tree') return no('fatal: Not a valid object name HEAD')
+    }
+    if (line === 'symbolic-ref --short HEAD') return ok(`${repo.branch}\n`)
     if (line === 'rev-parse --abbrev-ref HEAD') return ok(`${repo.branch}\n`)
     if (line === 'rev-parse HEAD') return ok(`${repo.head}\n`)
+    // A first commit undone: the branch's ref deleted while it still names that commit, so the repo has none again.
+    if (args[0] === 'update-ref' && args[1] === '-d') {
+      if (args[2] !== `refs/heads/${repo.branch}` || args[3] !== repo.head) return no('error: cannot lock ref')
+      repo.unborn = true
+      repo.head = ''
+
+      return ok('')
+    }
     if (line.startsWith('status --porcelain=v1')) return ok(repo.changes.map(path => ` M ${path}`).join('\n'))
     if (args[0] === 'ls-files' || args[0] === 'ls-tree') return ok(repo.changes.filter(path => asked.includes(path)).map(path => `${path}\0`).join(''))
     if (args[0] === 'hash-object') return ok(`${blobOf(asked[0] ?? '')}\n`)
@@ -552,6 +585,7 @@ export function twoRepoGit(
         return no('error: hook declined the commit')
       }
       made += 1
+      repo.unborn = false
       repo.head = `c0ffee${made}`.padEnd(40, '0')
       repo.changes = []
       repo.ahead += 1

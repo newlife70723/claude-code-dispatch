@@ -10,7 +10,9 @@ import { pixelLinesOf } from '../hooks/core/draw'
 import { MANAGER_ICON } from '../hooks/manager/view'
 import type { CheckStandIn, Files, Repo, TwoRepo } from './helpers'
 import { executorPrompt } from '../hooks/core/rules'
-import { ENV_TEMPLATES, envTemplateProblemOf, planFileProblemOf } from '../hooks/core/plans'
+import { ENV_TEMPLATES, engineRefusalOf, envTemplateProblemOf, gitFailureOf, planFileProblemOf, readCommitPlan } from '../hooks/core/plans'
+import { isNotFound } from '../hooks/core/checks'
+import type { CheckRun } from '../hooks/core/checks'
 import { drawableOf, drawableText } from '../hooks/shell/pane'
 import { lookOf, nextOf, rankOf, rowOfNext, rowWithStatusOf, STALE_MS, withMailOf, withoutMailOf } from '../hooks/core/board'
 import { grownOf, isInToolCallOf, staleOf, STUCK_MS, STUCK_TOOL_MS, stuckStateOf } from '../hooks/core/reports'
@@ -19,6 +21,7 @@ import { ageOf, barColourOf, BASE, chipCellsOf, chipGroundOf, chipTextOf, contra
 import { cellsOf } from '../hooks/core/util'
 import { shortPathOf, wrapCellsOf } from '../hooks/core/draw'
 import { coloursOf, idColourOf, TASK_COLOURS } from '../hooks/core/marks'
+import type { CommitAnswer } from './helpers'
 import { test, AGENT_DEFAULTS, RUN, PANE, TASKS, PROGRESS, lastOpen, edgeColourOf, engine, CONFIG, briefFiles, git, settled, gitKeys, blobOf, pinsOf, planGit, handoffFiles, refEngine, CA_SESSION, sessionEngine, sessionFiles, noticesOf, stateWrites, twoRepoGit, rowTextOf, boxTextOf, mergedTextsOf } from './helpers'
 
 test('setup <folder> keeps the folder, lays out the task files, and keeps a file already there', async ($, on) => {
@@ -847,6 +850,11 @@ test('checks inside ✓: the brief\'s "- Checks:" commands and the plan\'s own r
   results['npm test'] = { code: 127, err: 'sh: npm: command not found' }
   await press()
   expect(toasts.at(-1)).toContain('check failed: npm test (exit 127) (the command was not found: is it installed, and on PATH for Claude?)')
+  // A failing test run whose output holds the words (a test titled "… a command not found …"): exit 1, no guess about PATH.
+  results['npm test'] = { code: 1, out: '(pass) checks inside ✓: … or a command not found …\n(fail) the pane lists the tasks [20255.94ms]\n', err: 'error: test "the pane lists the tasks" timed out after 20000 ms\n' }
+  await press()
+  expect(toasts.at(-1)).toContain('check failed: npm test (exit 1); output in ')
+  expect(toasts.at(-1)).not.toContain('the command was not found')
   delete results['npm test']
 
   // A check that changes a planned file (a formatter): refused, naming it.
@@ -1187,7 +1195,7 @@ test('a malformed plan lights the key and its press says what is wrong, naming t
   files.set(planPath, JSON.stringify({ repo: base.repo, branch: 'main', message: 'Fix it', head: 'HEAD', author: 'just a name', committer: 'no email here' }))
   await press()
   const said = toasts.at(-1) ?? ''
-  expect(said).toContain('"head" is not a commit sha (7 to 40 hex digits): "HEAD"')
+  expect(said).toContain('"head" is not a commit sha (7 to 40 hex digits), nor null for a repo with no commit yet: "HEAD"')
   expect(said).toContain('"files" missing')
   expect(said).toContain('"author" is neither {"name": "...", "email": "..."} nor "Name <email>"')
   expect(said).toContain('"committer" is neither')
@@ -3319,7 +3327,7 @@ test('a plan of several repos is all or nothing: a commit failing part-way undoe
   await press()
   expect(calls.filter(one => one.argv[1] === 'reset').map(one => [one.cwd, ...one.argv.slice(2)])).toEqual([[front, '--soft', 'aaaa'.repeat(10)]])
   expect(repos[front]?.head).toBe('aaaa'.repeat(10))
-  expect(toasts.at(-1)).toBe(`hand-off-repos: not committed: git commit failed: error: hook declined the commit in ${back}; ${front}: commit c0ffee1 undone (reset --soft to aaaaaaa; its files stay changed, staged)`)
+  expect(toasts.at(-1)).toBe(`hand-off-repos: not committed: git commit failed (exit 1): error: hook declined the commit in ${back}; ${front}: commit c0ffee1 undone (reset --soft to aaaaaaa; its files stay changed, staged)`)
   // The plan still waits (no done record), so the person can press again once the cause is fixed.
   expect(JSON.parse(files.get(planPath) ?? '{}')).not.toHaveProperty('done')
 
@@ -3331,6 +3339,19 @@ test('a plan of several repos is all or nothing: a commit failing part-way undoe
   await press()
   expect(calls.some(one => one.argv[1] === 'reset')).toBe(false)
   expect(toasts.at(-1)).toContain(`${front}: commit c0ffee2 kept (its HEAD is beef000 now, not this press's commit; not reset)`)
+
+  // A first commit (the frontend had no commit; its plan's head null), undone: its branch has no commit again (the ref deleted while it names this press's commit), never a reset.
+  repos = fresh()
+  calls.length = 0
+  delete failure.moveHeadOf
+  repos[front] = { head: '', branch: 'main', changes: ['src/ip.ts'], ahead: 0, unborn: true }
+  files.set(planPath, JSON.stringify((JSON.parse(plan()) as Record<string, unknown>[]).map((one, at) => (at === 0 ? { ...one, head: null } : one))))
+  await press()
+  const third = 'c0ffee3'.padEnd(40, '0')
+  expect(calls.filter(one => one.argv[1] === 'update-ref').map(one => [one.cwd, ...one.argv.slice(2)])).toEqual([[front, '-d', 'refs/heads/main', third]])
+  expect(calls.some(one => one.argv[1] === 'reset')).toBe(false)
+  expect(repos[front]?.unborn).toBe(true)
+  expect(toasts.at(-1)).toContain(`${front}: commit c0ffee3 undone (no commit again; its files stay changed, staged)`)
 })
 
 test('a push plan of several repos: a repo already on its remote is skipped; the others are tried with git push --dry-run first (one failing: nothing pushed), then pushed in order; a push failing part-way stops there and says what stays pushed (never forced)', async ($, on) => {
@@ -3377,14 +3398,14 @@ test('a push plan of several repos: a repo already on its remote is skipped; the
   await press()
   expect(asked[0]).toContain('Push 2 repos, in order?')
   expect(pushes()).toEqual([`${front} --dry-run origin refs/heads/main:refs/heads/main`, `${back} --dry-run origin refs/heads/main:refs/heads/main`])
-  expect(toasts.at(-1)).toBe(`hand-off-repos: not pushed (in no repo): git push --dry-run failed in ${back}: ! [rejected] main -> main (fetch first)`)
+  expect(toasts.at(-1)).toBe(`hand-off-repos: not pushed (in no repo): in ${back}: git push --dry-run failed (exit 1): ! [rejected] main -> main (fetch first)`)
 
   // The dry runs pass but the backend's push fails: the frontend's push stays, the toast says which is which; no --force anywhere.
   calls.length = 0
   failure.step = 'push'
   await press()
   expect(pushes()).toEqual([`${front} --dry-run origin refs/heads/main:refs/heads/main`, `${back} --dry-run origin refs/heads/main:refs/heads/main`, `${front} origin refs/heads/main:refs/heads/main`, `${back} origin refs/heads/main:refs/heads/main`])
-  expect(toasts.at(-1)).toBe(`hand-off-repos: push stopped at ${back}: git push failed: ! [rejected] main -> main (fetch first). Pushed (stays; a push is not taken back without forcing): ${front}. Not pushed: ${back}`)
+  expect(toasts.at(-1)).toBe(`hand-off-repos: push stopped at ${back}: git push failed (exit 1): ! [rejected] main -> main (fetch first). Pushed (stays; a push is not taken back without forcing): ${front}. Not pushed: ${back}`)
   expect(calls.some(one => one.argv.some(arg => arg.startsWith('--force') || arg === '-f'))).toBe(false)
 
   // Pressed again once fixed: the frontend is already on its remote (skipped, said), the backend is pushed.
@@ -3436,7 +3457,7 @@ test('after ↑ pushes a branch, its upstream is <remote>/<same name>: set where
   // The push fails: the upstream is not touched.
   files.set(planPath, JSON.stringify({ repo: 'C:\\Users\\me\\claude-code-hand-off', branch: 'IUW-2012-client-ip', remote: 'origin' }))
   await press()
-  expect(toasts.at(-1)).toBe('hand-off-repos: not pushed: git push failed: ! [rejected] (fetch first)')
+  expect(toasts.at(-1)).toBe('hand-off-repos: not pushed: git push failed (exit 1): ! [rejected] (fetch first)')
   expect(branchRuns()).toEqual([])
   expect(state.upstream).toBe('origin/staging-master')
 
@@ -4122,3 +4143,198 @@ for (const [system, root, env] of [
     await pane.unmount()
   })
 }
+
+test('✓ says why git commit failed, never an empty reason: Claude Code refusing the process, or git failing (its stderr lines), in the toast, the prompt line and the open card (red)', async ($, on) => {
+  const files = briefFiles()
+  const toasts: string[] = []
+  const fills: string[] = []
+  engine(on, files, 'C:\\Mgr', [], new Map(), [], toasts)
+  const state: Parameters<typeof planGit>[1] = { head: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', branch: 'main', ahead: 0, changes: ['README.md'], pushed: false }
+  const calls: { argv: string[]; stdin?: string; cwd?: string }[] = []
+  planGit(on, state, calls)
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+
+    return { isFilled: true }
+  })
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+
+    return { result: { answers: { [question]: 'Commit' } } } as never
+  })
+  const planPath = 'C:\\Mgr\\tasks\\hand-off-repos\\commit-plan.json'
+  const plan = { repo: 'C:\\Users\\me\\claude-code-hand-off', branch: 'main', head: state.head, files: ['README.md'], hashes: pinsOf(['README.md']), message: 'Readme', author: { name: 'newlife70723', email: 'newlife70723@users.noreply.github.com' } }
+  const press = async (answer: CommitAnswer): Promise<void> => {
+    state.commitAnswer = answer
+    files.set(planPath, JSON.stringify(plan))
+    const pane = await $.ui.mount(PANE)
+    const before = toasts.length
+    await pane.press({ key: 'commit-hand-off-repos' })
+    for (let turn = 0; turn < 400 && toasts.length === before; turn++) await Promise.resolve()
+    await settled()
+    await pane.unmount()
+  }
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // Claude Code refuses the git process (it throws): its own reason, not "git commit failed: ".
+  const refusal = 'a Claude Code settings file is not for plugins outside policy to write; read settings with $.settings.read'
+  await press({ refused: `stdintest: $.process.run: ${refusal}` })
+  // (The test engine reports a hook that throws with its own words, so only the shape is checked here; gitFailureOf below passes the reason on as given.)
+  expect(toasts.at(-1)).toMatch(/^hand-off-repos: not committed: git commit was not run: Claude Code refused it: \S.+$/)
+  expect(fills.at(-1)).toMatch(/^\[hand-off-repos\] not committed: git commit was not run: Claude Code refused it: \S.+ \(by ✓\)$/)
+  // The open card says it too, in red, while the ✗ shows.
+  await $.command.run({ command: 'dispatch', args: 'show hand-off-repos', ...RUN })
+  await settled()
+  const pane = await $.ui.mount(PANE)
+  const texts = (await pane.findAll({ type: 'Text' })) as { text?: string; props?: { color?: string } }[]
+  const red = texts.find(one => (one.text ?? '').includes('Claude Code refused it'))
+  expect(red?.props?.color).toBe(RED)
+  await pane.unmount()
+
+  // git fails: its first stderr line in the toast, its lines in the prompt.
+  await press({ code: 128, err: 'error: gpg failed to sign the data\nfatal: failed to write commit object\n' })
+  expect(toasts.at(-1)).toBe('hand-off-repos: not committed: git commit failed (exit 128): error: gpg failed to sign the data')
+  expect(fills.at(-1)).toBe('[hand-off-repos] not committed: git commit failed (exit 128): error: gpg failed to sign the data (by ✓)\nerror: gpg failed to sign the data\nfatal: failed to write commit object')
+
+  // git fails and says nothing: still a reason.
+  await press({ code: 1 })
+  expect(toasts.at(-1)).toBe('hand-off-repos: not committed: git commit failed (exit 1): no output from git')
+  expect(toasts.every(one => !/failed: ?$/.test(one))).toBe(true)
+
+  // The plan still waits, so the person can press again once the cause is fixed.
+  expect(JSON.parse(files.get(planPath) ?? '{}')).not.toHaveProperty('done')
+  // Pure: every kind of failure has a reason.
+  expect(gitFailureOf('git push', { code: 1, out: 'To origin\n ! [rejected]\n', err: '' }).line).toBe('git push failed (exit 1): To origin')
+  expect(gitFailureOf('git commit', { refused: `$.process.run: ${refusal}` }).line).toBe(`git commit was not run: Claude Code refused it: $.process.run: ${refusal}`)
+})
+
+test('✓ checks the plan\'s message before the checks: one naming a Claude Code settings file stops at once, with the line (the path not repeated); nothing run, nothing asked; the executor rules warn of it', async ($, on) => {
+  const files = briefFiles()
+  files.set('C:\\Mgr\\tasks\\hand-off-repos\\brief.md', '# hand-off-repos\n\n- Repo / worktree: C:\\Users\\me\\claude-code-hand-off (the hand-off mod)\n- Branch: main\n- Checks: npm test (timeout 600)\n')
+  const toasts: string[] = []
+  const asked: string[] = []
+  engine(on, files, 'C:\\Mgr', [], new Map(), [], toasts)
+  const state: Parameters<typeof planGit>[1] = { head: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', branch: 'main', ahead: 0, changes: ['README.md'], pushed: false }
+  const calls: { argv: string[]; stdin?: string; cwd?: string }[] = []
+  planGit(on, state, calls)
+  on('prompt.fill', () => ({ isFilled: true }))
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+    asked.push(question)
+
+    return { result: { answers: { [question]: 'Not now' } } } as never
+  })
+  const planPath = 'C:\\Mgr\\tasks\\hand-off-repos\\commit-plan.json'
+  const planOf = (message: string) => JSON.stringify({ repo: 'C:\\Users\\me\\claude-code-hand-off', branch: 'main', head: state.head, files: ['README.md'], hashes: pinsOf(['README.md']), message, author: { name: 'newlife70723', email: 'newlife70723@users.noreply.github.com' } })
+  const press = async (): Promise<void> => {
+    const pane = await $.ui.mount(PANE)
+    const before = toasts.length + asked.length
+    await pane.press({ key: 'commit-hand-off-repos' })
+    for (let turn = 0; turn < 400 && toasts.length + asked.length === before; turn++) await Promise.resolve()
+    await settled()
+    await pane.unmount()
+  }
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  for (const path of ['.claude\\settings.local.json', '.claude/settings.json', 'E:\\wt\\x\\.Claude\\Settings.local.json']) {
+    calls.length = 0
+    files.set(planPath, planOf(`Presets\n\nThe preset written into the task folder's\n${path} never landed.\n\nCo-Authored-By: Claude`))
+    await press()
+    expect(toasts.at(-1)).toBe('hand-off-repos: not committed: line 4 of the message names a Claude Code settings file (a settings file in a .claude folder); Claude Code refuses a plugin\'s git commit whose message holds such a path. Ask the executor to reword it (say "the settings file" in words, no path).')
+    // No check ran, git was only read (no add, no commit), nothing asked.
+    expect(calls.filter(one => one.argv[0] !== 'git')).toEqual([])
+    expect(calls.some(one => ['add', 'commit'].includes(one.argv.filter((part, at, all) => part !== '-c' && all[at - 1] !== '-c')[1] ?? ''))).toBe(false)
+    expect(asked).toEqual([])
+  }
+
+  // The same said in words passes on to the checks and the question.
+  files.set(planPath, planOf("Presets\n\nThe preset written into the task folder's Claude Code settings file (in .claude) never landed; settings.local.json alone is fine."))
+  await press()
+  expect(asked).toHaveLength(1)
+  expect(calls.some(one => one.argv[0] !== 'git')).toBe(true)
+
+  // Pure: the author too; the executor's rules say not to write such a path.
+  const read = readCommitPlan(planOf('ok'))
+  const plan = read !== undefined && 'plan' in read ? read.plan : undefined
+  expect(plan === undefined ? 'no plan' : engineRefusalOf(plan)).toBeUndefined()
+  expect(plan === undefined ? 'no plan' : engineRefusalOf({ ...plan, author: { name: 'x', email: 'a@b/.claude/settings.json' } })).toContain('the author names a Claude Code settings file')
+  expect(executorPrompt('C:\\Mgr')).toContain('Never write the path of a Claude Code settings file (a settings file in a .claude folder) in the message')
+  expect(executorPrompt('C:\\Mgr')).toContain('"head": "<full HEAD sha>" (null in a repo with no commit yet)')
+})
+
+test('a first commit: a plan whose head is null commits in a repo with no commit yet; refused where the repo has one, and a sha plan where it has none', async ($, on) => {
+  const files = briefFiles()
+  const toasts: string[] = []
+  const asked: string[] = []
+  engine(on, files, 'C:\\Mgr', [], new Map(), [], toasts)
+  const state: Parameters<typeof planGit>[1] = { head: '', branch: 'main', ahead: 0, changes: ['README.md', 'src/main.ts'], pushed: false, unborn: true }
+  const calls: { argv: string[]; stdin?: string; cwd?: string }[] = []
+  planGit(on, state, calls)
+  on('prompt.fill', () => ({ isFilled: true }))
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+    asked.push(question)
+
+    return { result: { answers: { [question]: 'Commit' } } } as never
+  })
+  const planPath = 'C:\\Mgr\\tasks\\hand-off-repos\\commit-plan.json'
+  const planOf = (head: string | null) => JSON.stringify({ repo: 'C:\\Users\\me\\claude-code-hand-off', branch: 'main', head, files: ['README.md', 'src/main.ts'], hashes: pinsOf(['README.md', 'src/main.ts']), message: 'First commit', author: { name: 'newlife70723', email: 'newlife70723@users.noreply.github.com' } })
+  const press = async (): Promise<void> => {
+    // The board read again (the plan file and git), as a new look does.
+    await $.command.run({ command: 'dispatch', args: '', ...RUN })
+    await settled()
+    const pane = await $.ui.mount(PANE)
+    const before = toasts.length
+    await pane.press({ key: 'commit-hand-off-repos' })
+    for (let turn = 0; turn < 400 && toasts.length === before; turn++) await Promise.resolve()
+    await settled()
+    await pane.unmount()
+  }
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // A sha plan in a repo with no commit: refused, saying so.
+  files.set(planPath, planOf('aaaa1111bbbb2222cccc3333dddd4444eeee5555'))
+  await press()
+  expect(toasts.at(-1)).toBe('hand-off-repos: not committed: the repo moved since the plan (plan main at aaaa1111, repo main at no commit yet). Ask the executor for a new plan.')
+
+  // head null in a repo with no commit: asked, then committed (no ls-tree of a HEAD that is not there).
+  files.set(planPath, planOf(null))
+  await press()
+  expect(asked).toHaveLength(1)
+  expect(toasts.at(-1)).toBe('hand-off-repos: committed c0ffee1')
+  expect(calls.some(one => one.argv[1] === 'ls-tree')).toBe(false)
+  expect(calls.find(one => one.argv.includes('commit'))?.argv.slice(-6)).toEqual(['--only', '-F', '-', '--', 'README.md', 'src/main.ts'])
+  expect(JSON.parse(files.get(planPath) ?? '{}')).toMatchObject({ done: 'c0ffee1234567890c0ffee1234567890c0ffee12', plan: { head: null } })
+
+  // head null where the repo now has a commit: refused.
+  state.changes = ['README.md', 'src/main.ts']
+  files.set(planPath, planOf(null))
+  await press()
+  expect(toasts.at(-1)).toBe('hand-off-repos: not committed: the repo moved since the plan (plan main at no commit yet, repo main at c0ffee12). Ask the executor for a new plan.')
+  expect(asked).toHaveLength(1)
+})
+
+test('the "command not found" guess (pure): only exit 9009 (cmd) or exit 127 with the shell\'s own line; never words in the output', () => {
+  const run = (code: number | undefined, err: string, out = ''): CheckRun => ({ repo: 'C:\\r', check: { command: 'npm test', timeoutS: 300 }, code, out, err, seconds: 1 })
+  expect(isNotFound(run(127, 'sh: npm: command not found'))).toBe(true)
+  expect(isNotFound(run(127, 'sh: 1: npm: not found'))).toBe(true)
+  expect(isNotFound(run(127, '/bin/sh: line 1: npx: command not found'))).toBe(true)
+  expect(isNotFound(run(127, 'zsh: command not found: npm'))).toBe(true)
+  expect(isNotFound(run(9009, "'npm' n'est pas reconnu en tant que commande interne"))).toBe(true)
+  // Words anywhere else: no.
+  expect(isNotFound(run(1, 'sh: npm: command not found'))).toBe(false)
+  expect(isNotFound(run(1, '', '(pass) checks inside ✓: … a command not found …'))).toBe(false)
+  expect(isNotFound(run(1, 'error: module not found'))).toBe(false)
+  expect(isNotFound(run(127, 'error: file not found'))).toBe(false)
+  expect(isNotFound(run(127, '', 'sh: npm: command not found'))).toBe(false)
+  expect(isNotFound(run(undefined, 'sh: npm: command not found'))).toBe(false)
+})

@@ -336,7 +336,7 @@ async function runOne($: EngineInterface, scope: ProxyScope, one: Task, kind: 'c
   here.checking.delete(name)
   if (done === undefined) return false
   const isOk = /^[^:]+: (committed|pushed) /.test(done)
-  here.gitMarks[one.id.toLowerCase()] = { text: `${isOk ? '✓' : '✗'} auto ${kind === 'commit' ? '✓' : '↑'}`, isOk, at: Date.now() }
+  here.gitMarks[one.id.toLowerCase()] = { text: `${isOk ? '✓' : '✗'} auto ${kind === 'commit' ? '✓' : '↑'}`, isOk, at: Date.now(), ...(isOk ? {} : { why: done.replace(`${one.id}: `, '') }) }
   $.ui.toast(`proxy: ${done}`)
   keepRecent(`${new Date(seenNow || Date.now()).toISOString().slice(11, 16)} ${done}`)
   await logLine($, `${kind} ${one.id}: ${done.replace(`${one.id}: `, '')} (plan ${planPath})`)

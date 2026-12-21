@@ -88,8 +88,8 @@ export const here = {
   /** The notes in the manager folder's notes.md, as last read. */
   /** The session list as recentSessions last read it, with when; a claude command that may change the sessions clears it. */
   sessionsRead: undefined as { at: number; listed: Listed[] } | undefined,
-  /** Per task (id in lower case): the outcome of the last ✓ / ↑ press, shown on its card for GIT_MARK_MS. */
-  gitMarks: {} as Record<string, { text: string; isOk: boolean; at: number }>,
+  /** Per task (id in lower case): the outcome of the last ✓ / ↑ press, shown on its card for GIT_MARK_MS; `why`: a failure's reason, shown in the open card. */
+  gitMarks: {} as Record<string, { text: string; isOk: boolean; at: number; why?: string }>,
   notes: [] as Note[],
   /** The NOTES header pressed open: the unpinned notes show too. */
   isNotesOpen: false,

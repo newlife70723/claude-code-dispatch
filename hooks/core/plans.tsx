@@ -84,9 +84,10 @@ export function readCommitPlan(text: string | undefined): PlanRead<CommitPlan> {
   if (read === undefined || 'problems' in read) return read
   const plan = read.object
   const problems = ['repo', 'branch', 'message'].map(key => textProblemOf(plan, key)).filter((one): one is string => one !== undefined)
-  const head = textOf(plan.head)
+  // null: the repo has no commit yet (its first commit); ✓ then checks that it still has none.
+  const head = plan.head === null ? null : textOf(plan.head)
   if (plan.head === undefined) problems.push('"head" missing')
-  else if (head === undefined || !/^[0-9a-f]{7,40}$/i.test(head)) problems.push(`"head" is not a commit sha (7 to 40 hex digits): ${JSON.stringify(plan.head)}`)
+  else if (head !== null && (head === undefined || !/^[0-9a-f]{7,40}$/i.test(head))) problems.push(`"head" is not a commit sha (7 to 40 hex digits), nor null for a repo with no commit yet: ${JSON.stringify(plan.head)}`)
   const files = Array.isArray(plan.files) ? plan.files.map(textOf) : undefined
   if (plan.files === undefined) problems.push('"files" missing')
   else if (files === undefined || files.length === 0) problems.push('"files" is not a list of paths')
@@ -113,7 +114,7 @@ export function readCommitPlan(text: string | undefined): PlanRead<CommitPlan> {
     plan: {
       repo: textOf(plan.repo) as string,
       branch: textOf(plan.branch) as string,
-      head: head.toLowerCase(),
+      head: head === null ? null : head.toLowerCase(),
       files: files as string[],
       hashes,
       message: textOf(plan.message) as string,
@@ -226,11 +227,62 @@ export function remoteOwnerOf(url: string): string | undefined {
 /** The repo of the brief's Repo line a plan names (matched ignoring case, slash direction and a trailing slash), as the line writes it. */
 export const repoOnLineOf = (planned: string, repos: readonly string[]): string | undefined => repos.find(one => keyOf(one) === keyOf(planned))
 
+/** A git run: its answer, or `refused`: why it did not run at all (Claude Code refused the process, or it could not start). */
+type GitRun = { code: number; out: string; err: string } | { refused: string }
+
+/** git in `repo`: its answer, or why it did not run (never swallowed: see gitFailureOf). */
+async function gitRun($: EngineInterface, repo: string, args: string[], stdin?: string): Promise<GitRun> {
+  try {
+    const ran = await $.process.run(['git', ...args], { cwd: repo, timeoutMs: 60_000, ...(stdin === undefined ? {} : { stdin }) })
+
+    return { code: ran.exitCode, out: ran.stdout, err: ran.stderr }
+  } catch (error) {
+    return { refused: firstLineOf(error instanceof Error ? error.message : String(error)) || 'no reason given' }
+  }
+}
+
 /** git in `repo`: its answer, or undefined where it could not run. */
 async function git($: EngineInterface, repo: string, args: string[], stdin?: string): Promise<{ code: number; out: string; err: string } | undefined> {
-  const ran = await $.process.run(['git', ...args], { cwd: repo, timeoutMs: 60_000, ...(stdin === undefined ? {} : { stdin }) }).catch(() => undefined)
+  const ran = await gitRun($, repo, args, stdin)
 
-  return ran === undefined ? undefined : { code: ran.exitCode, out: ran.stdout, err: ran.stderr }
+  return 'refused' in ran ? undefined : ran
+}
+
+/** How many lines of git's own output a failure puts in the prompt. */
+const GIT_LINES = 12
+
+/**
+ * Why a git step failed, never empty: `line` for the toast and the card (the
+ * engine's refusal, else git's first line of stderr, else of stdout, else the
+ * exit code), `detail` for the prompt (git's stderr and stdout, first lines).
+ */
+export function gitFailureOf(step: string, ran: GitRun): { line: string; detail: string } {
+  if ('refused' in ran) return { line: `${step} was not run: Claude Code refused it: ${ran.refused}`, detail: '' }
+  const lines = `${ran.err}\n${ran.out}`.split(/\r?\n/).map(one => one.trimEnd()).filter(one => one.trim() !== '')
+  const first = lines[0]?.trim()
+
+  return { line: `${step} failed (exit ${ran.code}): ${first ?? 'no output from git'}`, detail: lines.slice(0, GIT_LINES).join('\n') }
+}
+
+/**
+ * A Claude Code settings file path: Claude Code refuses a plugin's process
+ * whose input names one ("a Claude Code settings file is not for plugins
+ * outside policy to write"), so git commit with such a message never starts.
+ */
+const SETTINGS_PATH = /\.claude[\\/]+[\w.-]*settings/i
+
+/**
+ * Why Claude Code would refuse the git commit of a plan, found before any
+ * check runs: its message (given on stdin), or its author (given in argv),
+ * names a Claude Code settings file. The path itself is not repeated (that
+ * text would be refused wherever it is passed on); the line is named.
+ */
+export function engineRefusalOf(plan: CommitPlan): string | undefined {
+  const at = plan.message.split(/\r?\n/).findIndex(line => SETTINGS_PATH.test(line))
+  if (at >= 0) return `line ${at + 1} of the message names a Claude Code settings file (a settings file in a .claude folder); Claude Code refuses a plugin's git commit whose message holds such a path. Ask the executor to reword it (say "the settings file" in words, no path).`
+  if (SETTINGS_PATH.test(`${plan.author.name} ${plan.author.email}`)) return 'the author names a Claude Code settings file; Claude Code refuses a plugin\'s git process that holds such a path. Ask the executor for a new plan.'
+
+  return undefined
 }
 
 export const firstLineOf = (text: string): string => text.trim().split(/\r?\n/)[0]?.trim() ?? ''
@@ -332,15 +384,24 @@ export type AutoPart = { repo: string; files?: readonly string[]; deleted?: read
 export type AutoRun = { refusal: (parts: readonly AutoPart[]) => string | undefined; say: (text: string) => Promise<void> }
 
 /** A commit checked against its repo and ready to run, or why not (`isNothing`: no change in its files). */
-type CommitReady = { plan: CommitPlan; notes: string[]; repo: string; head: string; status: string; toAdd: string[] }
+type CommitReady = { plan: CommitPlan; notes: string[]; repo: string; head: string | null; status: string; toAdd: string[] }
 
 async function readyCommitOf($: EngineInterface, plan: CommitPlan, notes: string[], repos: readonly string[]): Promise<CommitReady | { why: string; isNothing?: true }> {
   const repo = repoOnLineOf(plan.repo, repos)
   if (repo === undefined) return { why: `the plan names ${plan.repo}, which is not on the brief's Repo line (${repos.join(', ') || 'none'})` }
-  const branch = await gitLine($, repo, ['rev-parse', '--abbrev-ref', 'HEAD'])
+  // What Claude Code would refuse to run: said now, before the checks take their minutes.
+  const refusal = engineRefusalOf(plan)
+  if (refusal !== undefined) return { why: refusal }
+  // A repo with no commit yet: its branch is HEAD's symbolic ref, and HEAD names no commit.
   const head = await gitLine($, repo, ['rev-parse', 'HEAD'])
-  // A shortened head is taken where it starts the repo's HEAD.
-  if (branch !== plan.branch || head === undefined || !head.toLowerCase().startsWith(plan.head)) return { why: `the repo moved since the plan (plan ${plan.branch} at ${plan.head.slice(0, 8)}, repo ${branch ?? '?'} at ${(head ?? '?').slice(0, 8)}). Ask the executor for a new plan.` }
+  // No HEAD read: taken as "no commit yet" only where git says so (verify --quiet: exit 1, nothing printed); else git could not read the repo.
+  const unborn = head === undefined ? await gitRun($, repo, ['rev-parse', '--verify', '--quiet', 'HEAD']) : undefined
+  if (unborn !== undefined && ('refused' in unborn || unborn.code !== 1 || unborn.out.trim() !== '')) return { why: `git could not read ${repo} (${'refused' in unborn ? gitFailureOf('git rev-parse', unborn).line : 'HEAD unreadable'})` }
+  const branch = head === undefined ? await gitLine($, repo, ['symbolic-ref', '--short', 'HEAD']) : await gitLine($, repo, ['rev-parse', '--abbrev-ref', 'HEAD'])
+  const said = (sha: string | null | undefined): string => (sha === null || sha === undefined ? 'no commit yet' : sha.slice(0, 8))
+  // A shortened head is taken where it starts the repo's HEAD; a plan's null head only where the repo still has no commit.
+  const isSame = plan.head === null ? head === undefined : head !== undefined && head.toLowerCase().startsWith(plan.head)
+  if (branch !== plan.branch || !isSame) return { why: `the repo moved since the plan (plan ${plan.branch} at ${said(plan.head)}, repo ${branch ?? '?'} at ${said(head)}). Ask the executor for a new plan.` }
   const problems = plan.files.map(planFileProblemOf).filter((one): one is string => one !== undefined)
   if (problems.length > 0) return { why: problems.join('; ') }
   const status = await git($, repo, ['status', '--porcelain=v1', '--untracked-files=all', '--', ...plan.files])
@@ -352,7 +413,7 @@ async function readyCommitOf($: EngineInterface, plan: CommitPlan, notes: string
    * HEAD), else nowhere (refused). A path with wildcards is left to git.
    */
   const present = await git($, repo, ['ls-files', '-z', '--cached', '--others', '--', ...plan.files])
-  const committed = await git($, repo, ['ls-tree', '-r', '-z', '--name-only', 'HEAD', '--', ...plan.files])
+  const committed = head === undefined ? { code: 0, out: '', err: '' } : await git($, repo, ['ls-tree', '-r', '-z', '--name-only', 'HEAD', '--', ...plan.files])
   if (present === undefined || present.code !== 0 || committed === undefined || committed.code !== 0) return { why: `git could not read ${repo}` }
   const listOf = (out: string): string[] => out.split('\0').filter(one => one !== '')
   const [here, inHead] = [listOf(present.out), listOf(committed.out)]
@@ -382,7 +443,7 @@ async function readyCommitOf($: EngineInterface, plan: CommitPlan, notes: string
   }
   if (envProblems.length > 0) return { why: envProblems.join('; ') }
 
-  return { plan, notes, repo, head, status: status.out, toAdd }
+  return { plan, notes, repo, head: head ?? null, status: status.out, toAdd }
 }
 
 /**
@@ -460,15 +521,23 @@ function commitPartOf(one: CommitReady): string[] {
   ]
 }
 
-/** Runs one checked commit: git add, then git commit --only those files; its sha, or why it failed. */
-async function runCommit($: EngineInterface, one: CommitReady): Promise<{ sha: string } | { why: string }> {
+/** Runs one checked commit: git add, then git commit --only those files; its sha, or why it failed (never empty) and git's own lines. */
+async function runCommit($: EngineInterface, one: CommitReady): Promise<{ sha: string } | { why: string; detail: string }> {
   if (one.toAdd.length > 0) {
-    const added = await git($, one.repo, ['add', '--', ...one.toAdd])
-    if (added === undefined || added.code !== 0) return { why: `git add failed: ${firstLineOf(added?.err ?? '')}` }
+    const added = await gitRun($, one.repo, ['add', '--', ...one.toAdd])
+    if ('refused' in added || added.code !== 0) {
+      const failed = gitFailureOf('git add', added)
+
+      return { why: failed.line, detail: failed.detail }
+    }
   }
   const identity = ['-c', `user.name=${one.plan.author.name}`, '-c', `user.email=${one.plan.author.email}`]
-  const made = await git($, one.repo, [...identity, 'commit', '--only', '-F', '-', '--', ...one.plan.files], `${one.plan.message.trim()}\n`)
-  if (made === undefined || made.code !== 0) return { why: `git commit failed: ${firstLineOf(made?.err || made?.out || '')}` }
+  const made = await gitRun($, one.repo, [...identity, 'commit', '--only', '-F', '-', '--', ...one.plan.files], `${one.plan.message.trim()}\n`)
+  if ('refused' in made || made.code !== 0) {
+    const failed = gitFailureOf('git commit', made)
+
+    return { why: failed.line, detail: failed.detail }
+  }
 
   return { sha: (await gitLine($, one.repo, ['rev-parse', 'HEAD'])) ?? '?' }
 }
@@ -487,8 +556,10 @@ async function undoCommits($: EngineInterface, made: { one: CommitReady; sha: st
       said.push(`${one.repo}: commit ${sha.slice(0, 7)} kept (its HEAD is ${(now ?? '?').slice(0, 7)} now, not this press's commit; not reset)`)
       continue
     }
-    const reset = await git($, one.repo, ['reset', '--soft', one.head])
-    said.push(reset !== undefined && reset.code === 0 ? `${one.repo}: commit ${sha.slice(0, 7)} undone (reset --soft to ${one.head.slice(0, 7)}; its files stay changed, staged)` : `${one.repo}: undo failed (${firstLineOf(reset?.err ?? '')}); commit ${sha.slice(0, 7)} stays`)
+    // A first commit: the branch goes back to having none (its ref deleted while it still names this commit); the index is kept.
+    const reset = one.head === null ? await gitRun($, one.repo, ['update-ref', '-d', `refs/heads/${one.plan.branch}`, sha]) : await gitRun($, one.repo, ['reset', '--soft', one.head])
+    const to = one.head === null ? 'no commit again' : `reset --soft to ${one.head.slice(0, 7)}`
+    said.push(!('refused' in reset) && reset.code === 0 ? `${one.repo}: commit ${sha.slice(0, 7)} undone (${to}; its files stay changed, staged)` : `${one.repo}: undo failed (${gitFailureOf('git', reset).line}); commit ${sha.slice(0, 7)} stays`)
   }
 
   return said
@@ -549,10 +620,10 @@ export async function commitByPlan($: EngineInterface, id: string, repos: readon
   for (const one of readies) {
     const ran = await runCommit($, one)
     if ('why' in ran) {
-      if (!read.isList) return `${id}: not committed: ${ran.why}`
-      const undone = await undoCommits($, made)
-      const said = `${id}: not committed: ${ran.why} in ${one.repo}${undone.length === 0 ? '' : `; ${undone.join('; ')}`}`
-      await tell(`[${id}] ${said.replace(`${id}: `, '')} (${by})`).catch(() => undefined)
+      const undone = read.isList ? await undoCommits($, made) : []
+      const said = `${id}: not committed: ${ran.why}${read.isList ? ` in ${one.repo}` : ''}${undone.length === 0 ? '' : `; ${undone.join('; ')}`}`
+      // The prompt line holds git's own output too (stderr first), so the person sees the real reason.
+      await tell(`[${id}] ${said.replace(`${id}: `, '')} (${by})${ran.detail === '' ? '' : `\n${ran.detail}`}`).catch(() => undefined)
 
       return said
     }
@@ -674,16 +745,16 @@ export async function pushByPlan($: EngineInterface, id: string, repos: readonly
   // A single repo by proxy is tried with --dry-run first too (a press shows the person what it pushes; proxy mode tries it).
   if (read.isList || auto !== undefined) {
     for (const one of readies) {
-      const tried = await git($, one.repo, ['push', '--dry-run', one.plan.remote, refspecOf(one.plan.branch)])
-      if (tried === undefined || tried.code !== 0) return `${id}: not pushed (in no repo): git push --dry-run failed in ${one.repo}: ${firstLineOf(tried?.err || tried?.out || '')}`
+      const tried = await gitRun($, one.repo, ['push', '--dry-run', one.plan.remote, refspecOf(one.plan.branch)])
+      if ('refused' in tried || tried.code !== 0) return `${id}: not pushed (in no repo): in ${one.repo}: ${gitFailureOf('git push --dry-run', tried).line}`
     }
   }
   const pushed: PushReady[] = []
   const upstreams: string[] = []
   for (const one of readies) {
-    const ran = await git($, one.repo, ['push', one.plan.remote, refspecOf(one.plan.branch)])
-    if (ran === undefined || ran.code !== 0) {
-      const why = `git push failed: ${firstLineOf(ran?.err || ran?.out || '')}`
+    const ran = await gitRun($, one.repo, ['push', one.plan.remote, refspecOf(one.plan.branch)])
+    if ('refused' in ran || ran.code !== 0) {
+      const why = gitFailureOf('git push', ran).line
       if (!read.isList) return `${id}: not pushed: ${why}`
       const rest = readies.slice(pushed.length).map(other => other.repo)
       const said = `${id}: push stopped at ${one.repo}: ${why}. Pushed (stays; a push is not taken back without forcing): ${pushed.map((other, at) => `${other.repo}${upstreams[at] ?? ''}`).join(', ') || 'none'}. Not pushed: ${rest.join(', ')}`
