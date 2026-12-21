@@ -4781,7 +4781,7 @@ for (const [system, root, env] of [
     const key = await pane.find({ type: 'Button', key: 'tab-manager' })
     type Part = { props?: Record<string, unknown>; children?: unknown[] }
     const parts = ((key?.children?.[0] as Part | undefined)?.children ?? []) as (Part | string)[]
-    const runs = parts.slice(0, -1).flatMap(one => (typeof one === 'string' ? [] : [[one.children?.[0], one.props?.color, one.props?.backgroundColor, one.props?.inverse]]))
+    const runs = parts.flatMap(one => (typeof one === 'string' ? [] : [[one.children?.[0], one.props?.color, one.props?.backgroundColor, one.props?.inverse]]))
     expect(runs).toEqual(pixelLinesOf(MANAGER_ICON).flat().map(run => [run.text, run.colour, run.background, run.isInverse]))
     expect(texts.some(one => one.text?.includes('\u2588') === true)).toBe(false)
     // The main keys: each a block that is wholly the key (one Text, its ground on every cell), one empty row under the strip.

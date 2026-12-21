@@ -827,13 +827,14 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
 }
 
 /**
- * The Manager's tab icon: a person in a suit with a tie, head and shoulders, 12 × 8 pixels (4 rows of half blocks): hair
- * (h), face (s), a blue suit (a), a white shirt (w) and an amber tie, wider near its end (t). It belongs with the
- * Secretary's: the same face and height. Told apart by shape too: broader shoulders. The compass before is in git history up to e862ff4.
+ * The Manager's tab icon: a person in a suit with a tie, head and shoulders, 12 × 10 pixels (5 rows of half blocks, the
+ * row a label had under it given to the picture): hair (h), face (s) and eyes (e), a blue suit (a), a white shirt (w)
+ * and an amber tie, wider near its end (t). It belongs with the Secretary's: the same face and height. The compass
+ * before is in git history up to e862ff4.
  */
 export const MANAGER_ICON: PixelIcon = {
-  rows: ['...hhhhhh...', '...hssssh...', '....ssss....', '.aawwttwwaa.', 'aaaawttwaaaa', 'aaaawttwaaaa', 'aaaattttaaaa', 'aaaaattaaaaa'],
-  palette: { h: '#8a6238', s: '#f3d3a6', a: '#5b7fd0', w: '#f4f6fb', t: '#e0af4f' },
+  rows: ['....hhhh....', '...hhhhhh...', '...hssssh...', '...sesses...', '....ssss....', '.aawwttwwaa.', 'aaaawttwaaaa', 'aaaawttwaaaa', 'aaaattttaaaa', 'aaaaattaaaaa'],
+  palette: { h: '#8a6238', s: '#f3d3a6', e: '#4a2f20', a: '#5b7fd0', w: '#f4f6fb', t: '#e0af4f' },
 }
 
 /** The Manager's tab in the tab strip (its view: managerViewOf, drawn by the shell). */

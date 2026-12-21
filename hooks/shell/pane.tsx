@@ -1,7 +1,6 @@
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 import { AMBER, MUTED, WIDTH } from '../core/constants'
 import { shell } from './state'
-import { centredOf } from '../core/draw'
 import { errorTextOf } from '../core/refs'
 import { CALM, FRAME_CELLS, TRACK } from '../core/constants'
 import { chooseTab } from '../core/tabs'
@@ -91,7 +90,7 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
       )
     }
     const chosen = modules.find(one => one.id === shell.tab) ?? modules[0]
-    // Icons (pixels in half blocks) with their label where every module's fits (its width and a gap each); a narrower pane gets one glyph per tab.
+    // Icons (pixels in half blocks) where every module's column fits (as wide as its label would be, and a gap each); a narrower pane gets one glyph per tab.
     const iconWidthOf = (one: (typeof modules)[number]): number | undefined => (one.pixels === undefined ? undefined : pixelCellsOf(one.pixels))
     const tabCells = modules.map(one => {
       const width = iconWidthOf(one)
@@ -104,7 +103,7 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
         <Box flexDirection="row" columnGap={isIconTabs ? TAB_GAP : 1}>
           {modules.slice(0, isIconTabs ? modules.length : Math.max(1, Math.floor((room - FRAME_CELLS + 1) / 3))).map((one, at) => {
             const isChosen = one.id === chosen?.id
-            // The whole icon is the key: one Text of its rows (its colour, dimmed when not chosen), its English label under it.
+            // The whole icon is the key: one Text of its rows (its colour, dimmed when not chosen); no label under it, the rule below names the chosen tab.
             const cells = tabCells[at] ?? 8
             const dimTo = isChosen ? undefined : PANE_DIM
             const width = iconWidthOf(one) ?? 0
@@ -139,12 +138,9 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
                         )),
                         ' '.repeat(Math.max(0, right - corner.length)),
                         ...(corner === '' ? [] : [<Text key={`badge-${one.id}`} color={AMBER} weight="bold">{corner}</Text>]),
-                        '\n',
+                        ...(y < lines.length - 1 ? ['\n'] : []),
                       ]
                     })}
-                    <Text color={isChosen ? CALM : TRACK} weight={isChosen ? 'bold' : undefined}>
-                      {centredOf(one.label, cells)}
-                    </Text>
                   </Text>
                 )}
               </Button>

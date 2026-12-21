@@ -193,7 +193,7 @@ test('the secretary icon: a badge with the count of what waits for the person (r
     const rows = ['']
     const colours = new Set<string>()
     const badge: Part[] = []
-    for (const one of parts.slice(0, -1)) {
+    for (const one of parts) {
       if (one === '\n') rows.push('')
       else if (typeof one === 'string') rows[rows.length - 1] += one
       else {
@@ -202,7 +202,6 @@ test('the secretary icon: a badge with the count of what waits for the person (r
         if (one.props?.weight === 'bold') badge.push(one)
       }
     }
-    rows.pop()
 
     return { rows, badge, colours: [...colours], label: String(key[0]?.props?.label ?? '') }
   }
@@ -223,7 +222,7 @@ test('the secretary icon: a badge with the count of what waits for the person (r
   await look()
   icon = await iconParts()
   expect(icon.rows[0]).toBe('  ▄███▄ ' + '1')
-  expect(icon.rows.map(row => row.length)).toEqual([9, 9, 9, 9])
+  expect(icon.rows.map(row => row.length)).toEqual([9, 9, 9, 9, 9])
   expect(icon.badge.map(one => [one.children?.[0], one.props?.color])).toEqual([['1', '#e0af4f']])
   expect(icon.label).toBe('Show the secretary tab (1 waiting)')
   // Twelve: "9+", taking the icon's last cell too.

@@ -59,9 +59,9 @@ export type ModuleManifest = {
   id: string
   /** One glyph or emoji: the tab where the pane is too narrow for the pixel icons. */
   icon: string
-  /** The tab's icon: 8 pixels high (4 rows of half blocks), 8 or 9 across (as wide as its label where that is odd, so it sits in the middle), drawn by hand in one colour; bright when chosen, dimmed when not. */
+  /** The tab's icon: 10 pixels high (5 rows of half blocks; no label is drawn under it), its column as wide as the label would be, drawn by hand; bright when chosen, dimmed when not. */
   pixels?: PixelIcon
-  /** The English word under the icon. */
+  /** The English word for the tab: no longer drawn under the icon (its row went to the picture); it keeps the tab's column as wide as before. */
   label: string
   /** Shown under the tab row, and as the tab's label. */
   title: string

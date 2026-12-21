@@ -331,7 +331,7 @@ export const TAB_GAP = 3
 /**
  * One step of a tab icon's busy snake: the pane is drawn again this often,
  * only while a tab's work runs (4 redraws a second; the engine takes up to
- * 30 for a shown pane). A lap of the secretary's 24-pixel outline: 6 s.
+ * 30 for a shown pane). A lap of the secretary's 30-pixel outline: 7.5 s.
  */
 export const SNAKE_STEP_MS = 250
 

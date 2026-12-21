@@ -235,7 +235,7 @@ test('rules per module: the Secretary carries its own section of the session rul
   expect(headings()).not.toContain('## The secretary')
 })
 
-test('tabs: an icon per module at the top, 8 pixels high in half blocks, nothing drawn outside the shape (a person with a tie for manager, a blue tile with empty chevrons for jira, a woman with a scarf for secretary; no frame) with its English label under it, the chosen one bright, the rest dimmed, kept in the store; jira shows tickets.json one row each, cut by cells, or how it gets filled, or why it cannot be read; /dispatch tab', async ($, on) => {
+test('tabs: an icon per module at the top, 10 pixels high in half blocks, no name under it (the rule names the chosen tab), nothing drawn outside the shape (a person with a tie for manager, a blue tile with empty chevrons for jira, a woman with a scarf for secretary; no frame) the chosen one bright, the rest dimmed, kept in the store; jira shows tickets.json one row each, cut by cells, or how it gets filled, or why it cannot be read; /dispatch tab', async ($, on) => {
   const files = sessionFiles()
   // Jira is off by default: switched on in the settings, as in the person's own.
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', modules: { jira: true } }))
@@ -259,18 +259,17 @@ test('tabs: an icon per module at the top, 8 pixels high in half blocks, nothing
   await settled()
 
   // The tab row first: per module an icon of 8 cells × 4 rows (no frame) with its English label under it, in tab order, each one key; the manager's bright, the others dimmed.
-  const iconOf = async (id: string): Promise<{ rows: string[]; lit: string[]; off: string[]; marks: string[]; label: string; isBold: boolean }> => {
+  const iconOf = async (id: string): Promise<{ rows: string[]; lit: string[]; off: string[]; marks: string[]; texts: number }> => {
     const pane = await $.ui.mount(PANE)
     const key = (await pane.findAll({ type: 'Button', key: `tab-${id}` })) as unknown as { children: unknown[] }[]
     await pane.unmount()
     expect(key).toHaveLength(1)
-    // The key holds one Text: per row its padding, a Text per run of cells of one colour, a newline; then the label's Text.
+    // The key holds one Text: per row its padding, a Text per run of cells of one colour, a newline between rows; no label.
     type Part = { props?: Record<string, unknown>; children?: unknown[] }
     const parts = ((key[0]?.children[0] as Part | undefined)?.children ?? []) as (Part | string)[]
-    const label = parts.at(-1) as Part
     const rows = ['']
     const [lit, off, marks] = [new Set<string>(), new Set<string>(), new Set<string>()]
-    for (const one of parts.slice(0, -1)) {
+    for (const one of parts) {
       if (one === '\n') rows.push('')
       else if (typeof one === 'string') rows[rows.length - 1] += one
       else {
@@ -285,25 +284,27 @@ test('tabs: an icon per module at the top, 8 pixels high in half blocks, nothing
         if (!isFull && typeof one.props?.backgroundColor === 'string') marks.add(`${colour} on ${one.props.backgroundColor}`)
       }
     }
-    rows.pop()
+    // No word among the parts: every Text is a run of the picture (or the badge).
+    const texts = parts.filter(one => typeof one !== 'string' && /[A-Za-z]/.test(String(one.children?.[0] ?? ''))).length
 
-    return { rows, lit: [...lit], off: [...off], marks: [...marks], label: String(label.children?.[0] ?? ''), isBold: label.props?.weight === 'bold' }
+    return { rows, lit: [...lit], off: [...off], marks: [...marks], texts }
   }
   let manager = await iconOf('manager')
   let jira = await iconOf('jira')
   const secretary = await iconOf('secretary')
-  // Each icon: 8 pixels high in half blocks, 4 rows; nothing drawn outside the shape (no grey).
-  expect(manager.rows.map(row => row.trimEnd())).toEqual(['   █▄▄▄▄█', ' ▄▄▄▄▄▄▄▄▄▄', '████████████', '████▄██▄████'])
-  expect(jira.rows.map(row => row.trimEnd())).toEqual(['\u2584\u2588\u2588\u2588\u2580\u2580\u2580\u2584', '\u2588\u2588\u2580\u2580\u2580\u2588 \u2588', '\u2588\u2580\u2580\u2588 \u2588\u2588\u2588', '\u2580\u2588\u2584\u2588\u2588\u2588\u2588\u2580'])
-  expect(secretary.rows.map(row => row.trimEnd())).toEqual(['  ▄███▄', '  ▄███▄', ' ▄▄▄█▄▄▄', '███▄█▄███'])
-  // The secretary is as wide as its label (9): the same margin left and right on every row.
+  // Each icon: 10 pixels high in half blocks, 5 rows (the row the label had); nothing drawn outside the shape (no grey).
+  expect(manager.rows.map(row => row.trimEnd())).toEqual(['   ▄████▄', '   ▄▄██▄▄', ' ▄▄▄▄▄▄▄▄▄▄', '████████████', '████▄██▄████'])
+  expect(jira.rows.map(row => row.trimEnd())).toEqual([' ▄▄▄▄▄▄', '█▄▄▄▄▄ █', '██▄▄ █▄█', '█▄ █▄███', ' ▀▀▀▀▀▀'])
+  expect(secretary.rows.map(row => row.trimEnd())).toEqual(['  ▄███▄', '  ▄▄█▄▄', '  ▀███▀', ' ▄▄▄█▄▄▄', '███▄█▄███'])
+  // Each column as wide as the tab's name would be (12, 8, 9): the secretary the same margin left and right on every row.
   for (const row of secretary.rows) expect(row.length - row.trimEnd().length).toBe(row.length - row.trimStart().length)
   for (const one of [manager, jira, secretary]) expect(one.off).toEqual([])
-  // Cells of two colours: the manager's face under the hair, shirt and tie under the face, the tie's wider end beside the suit.
-  expect(manager.marks.sort()).toEqual(['#5b7fd0 on #e0af4f', '#e0af4f on #f3d3a6', '#f3d3a6 on #8a6238', '#f4f6fb on #f3d3a6'])
-  expect(jira.marks).toEqual([])
-  expect(secretary.rows.map(row => row.length)).toEqual([9, 9, 9, 9])
-  expect([manager.label, jira.label, secretary.label]).toEqual(['  Manager   ', '  Jira  ', 'Secretary'])
+  // Cells of two colours: the manager's face under the hair, the eyes, shirt and tie under the face, the tie's wider end beside the suit.
+  expect(manager.marks.sort()).toEqual(['#4a2f20 on #f3d3a6', '#5b7fd0 on #e0af4f', '#e0af4f on #f3d3a6', '#f3d3a6 on #8a6238', '#f4f6fb on #f3d3a6'])
+  // Jira, one pixel row lower now (an empty row above it): its mark under its lit edge in one cell, dimmed here.
+  expect(jira.marks).toEqual(['#26498f on #5a6f98'])
+  expect([manager, jira, secretary].map(one => one.rows.map(row => row.length))).toEqual([[12, 12, 12, 12, 12], [8, 8, 8, 8, 8], [9, 9, 9, 9, 9]])
+  expect([manager.texts, jira.texts, secretary.texts]).toEqual([0, 0, 0])
   // Tab order: Manager, Secretary, Jira, three cells apart.
   {
     const pane = await $.ui.mount(PANE)
@@ -314,16 +315,15 @@ test('tabs: an icon per module at the top, 8 pixels high in half blocks, nothing
     expect(row[0]?.children[0]?.props?.columnGap).toBe(3)
   }
   // The chosen tab: its shape in its own colour, its label bold; the others' shapes dimmed, not bold.
-  // Suit, hair, the amber tie, face and shirt.
-  expect([...manager.lit].sort()).toEqual(['#5b7fd0', '#8a6238', '#e0af4f', '#f3d3a6', '#f4f6fb'])
-  expect(manager.isBold).toBe(true)
+  // Eyes, suit, hair, the amber tie, face and shirt.
+  expect([...manager.lit].sort()).toEqual(['#4a2f20', '#5b7fd0', '#8a6238', '#e0af4f', '#f3d3a6', '#f4f6fb'])
   expect(jira.lit).toHaveLength(2)
   expect(jira.lit).not.toContain('#2f6fe4')
-  expect(jira.isBold).toBe(false)
   let shown = await texts()
   expect(await $.ui.mount(PANE).then(async one => { const frames = await one.findAll({ type: 'Box', key: 'tab-box-manager' }); await one.unmount(); return frames })).toEqual([])
   expect(shown.findIndex(one => one === ' FOLDER ')).toBeGreaterThan(-1)
-  expect(shown.findIndex(one => one === 'Secretary')).toBeLessThan(shown.findIndex(one => one === ' FOLDER '))
+  expect(shown.findIndex(one => one.startsWith('── manager ─'))).toBeLessThan(shown.findIndex(one => one === ' FOLDER '))
+  expect(shown).not.toContain('Secretary')
   expect(shown.some(one => one.startsWith('── manager ─'))).toBe(true)
   expect(shown).toContain('need you')
 
@@ -334,7 +334,6 @@ test('tabs: an icon per module at the top, 8 pixels high in half blocks, nothing
   manager = await iconOf('manager')
   jira = await iconOf('jira')
   expect([...jira.lit].sort()).toEqual(['#2f6fe4', '#8fb4f5'])
-  expect(jira.isBold).toBe(true)
   expect(manager.lit).not.toContain('#5b7fd0')
   shown = await texts()
   expect(shown).toContain('── jira '.padEnd(49, '─'))
@@ -365,7 +364,7 @@ test('tabs: an icon per module at the top, 8 pixels high in half blocks, nothing
   await settled()
   shown = await texts()
   expect(shown.some(one => one.startsWith(`${ticketsPath} could not be read: not valid JSON`))).toBe(true)
-  expect(shown).toContain('Secretary')
+  expect(shown.some(one => one.startsWith('── jira'))).toBe(true)
 
   // /dispatch tab: back to the manager; an unknown tab says which there are and shows the manager.
   const said = ((await $.command.run({ command: 'dispatch', args: 'tab nope', ...RUN })) as { text?: string }).text ?? ''
@@ -426,8 +425,8 @@ test('an icon has no seams: every pixel in its colour, a full cell a ground with
 
 test('the manager and the secretary are a pair: one height and one face, the manager with a tie, the two told apart by shape alone; the tabs keep their size; the snake runs round the secretary', () => {
   const [manager, secretary] = [MANAGER_ICON.rows, SECRETARY_ICON.rows]
-  // The sizes the tabs had: 12 and 9 cells, 4 rows.
-  expect([manager.length, secretary.length]).toEqual([8, 8])
+  // The widths the tabs had (12 and 9 cells), 5 rows: the label's row went to the picture.
+  expect([manager.length, secretary.length]).toEqual([10, 10])
   expect([...new Set(manager.map(row => row.length)), ...new Set(secretary.map(row => row.length))]).toEqual([12, 9])
   // Every pixel has a colour or is none; both stand even, left and right alike.
   for (const icon of [MANAGER_ICON, SECRETARY_ICON]) {
@@ -436,16 +435,16 @@ test('the manager and the secretary are a pair: one height and one face, the man
       expect([...row].reverse().join('')).toBe(row)
     }
   }
-  expect(MANAGER_ICON.palette.s).toBe(SECRETARY_ICON.palette.s)
+  expect([MANAGER_ICON.palette.s, MANAGER_ICON.palette.e]).toEqual([SECRETARY_ICON.palette.s, SECRETARY_ICON.palette.e])
   // The tie: in the middle from the collar to the bottom, wider before its end, the white shirt beside its top; the secretary has none.
-  expect(manager.slice(3).map(row => row.slice(4, 8))).toEqual(['wttw', 'wttw', 'wttw', 'tttt', 'atta'])
+  expect(manager.slice(5).map(row => row.slice(4, 8))).toEqual(['wttw', 'wttw', 'wttw', 'tttt', 'atta'])
   expect(secretary.join('')).not.toContain('t')
   // In one colour: the manager broad, with wide shoulders right under the face; the secretary slim, with a longer neck.
   const widthsOf = (rows: string[]): number[] => rows.map(row => [...row].filter(pixel => pixel !== '.').length)
-  expect(widthsOf(manager)).toEqual([6, 6, 4, 10, 12, 12, 12, 12])
-  expect(widthsOf(secretary)).toEqual([3, 5, 5, 5, 3, 7, 9, 9])
-  // The snake's path: 24 pixels (a lap in 6 s), each on the shape and at its edge, each next to the one before, closed, none twice.
-  expect([SECRETARY_OUTLINE.length, new Set(SECRETARY_OUTLINE.map(String)).size]).toEqual([24, 24])
+  expect(widthsOf(manager)).toEqual([4, 6, 6, 6, 4, 10, 12, 12, 12, 12])
+  expect(widthsOf(secretary)).toEqual([3, 5, 5, 5, 5, 3, 3, 7, 9, 9])
+  // The snake's path: 30 pixels (a lap in 7.5 s), each on the shape and at its edge, each next to the one before, closed, none twice.
+  expect([SECRETARY_OUTLINE.length, new Set(SECRETARY_OUTLINE.map(String)).size]).toEqual([30, 30])
   const at = (x: number, y: number): string => secretary[y]?.[x] ?? '.'
   SECRETARY_OUTLINE.forEach(([x, y], step) => {
     expect(at(x, y)).not.toBe('.')

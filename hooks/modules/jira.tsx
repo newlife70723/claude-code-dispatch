@@ -100,9 +100,9 @@ export function drawJira($: EngineInterface, e: RenderInput<'Pane'>, room: numbe
 }
 
 /** The jira tab's icon: 8 × 8 pixels in half blocks (8 cells × 4 rows), one colour: a blue tile, three chevrons stepping down to the left and the corners left empty. */
-/** The Jira tab icon, two tones: the mark (B) lit along its top and left edge (L). The one-colour drawing is in git history up to 6c474aa. */
+/** The Jira tab icon, 8 × 8 pixels with an empty pixel row above and below (as high as the others, 5 rows), two tones: the mark (B) lit along its top and left edge (L). The one-colour drawing is in git history up to 6c474aa. */
 export const JIRA_ICON: PixelIcon = {
-  rows: ['.LLLLLL.', 'LLLL...B', 'LBBBBB.B', 'LB...B.B', 'LBBB.BBB', 'L..B.BBB', 'LB.BBBBB', '.BBBBBB.'],
+  rows: ['........', '.LLLLLL.', 'LLLL...B', 'LBBBBB.B', 'LB...B.B', 'LBBB.BBB', 'L..B.BBB', 'LB.BBBBB', '.BBBBBB.', '........'],
   palette: { B: '#2f6fe4', L: '#8fb4f5' },
 }
 

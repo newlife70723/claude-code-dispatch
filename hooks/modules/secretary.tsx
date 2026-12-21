@@ -20,22 +20,20 @@ const RED = '#e5534b'
 // the last log lines, and the batches in the trash.
 
 /**
- * The Secretary's tab icon: a woman with short hair, head and shoulders, 9 × 8 pixels in half blocks (as wide as its
- * label, so it sits in the middle of its column): hair (h), face (s), a green blouse (g) and a pale scarf (c). It
+ * The Secretary's tab icon: a woman with short hair, head and shoulders, 9 × 10 pixels in half blocks (5 rows, the row a
+ * label had under it given to the picture): hair (h), face (s) and eyes (e), a green blouse (g) and a pale scarf (c). It
  * belongs with the Manager's. The clipboard before is in git history up to e862ff4.
  */
 export const SECRETARY_ICON: PixelIcon = {
-  rows: ['...hhh...', '..hhhhh..', '..hsssh..', '..sssss..', '...sss...', '.ggcscgg.', 'gggcccggg', 'ggggcgggg'],
-  palette: { h: '#8a5238', s: '#f3d3a6', g: '#2f9e6f', c: '#a9efd0' },
+  rows: ['...hhh...', '..hhhhh..', '..hsssh..', '..seses..', '..sssss..', '...sss...', '...sss...', '.ggcscgg.', 'gggcccggg', 'ggggcgggg'],
+  palette: { h: '#8a5238', s: '#f3d3a6', e: '#4a2f20', g: '#2f9e6f', c: '#a9efd0' },
 }
 
-/** Its outline, clockwise from the top of the hair, in at the neck, over the shoulder and back: where the busy snake runs (24 pixels, as the clipboard's). */
+/** Its outline, clockwise from the top of the hair, in at the neck, over the shoulder and back: where the busy snake runs (30 pixels, a lap in 7.5 s). */
 export const SECRETARY_OUTLINE: readonly (readonly [number, number])[] = [
-  [3, 0], [4, 0], [5, 0], [6, 1], [6, 2], [6, 3],
-  [5, 4], [6, 5], [7, 5], [8, 6],
-  [7, 7], [6, 7], [5, 7], [4, 7], [3, 7], [2, 7], [1, 7],
-  [0, 6], [1, 5], [2, 5], [3, 4],
-  [2, 3], [2, 2], [2, 1],
+  [3, 0], [4, 0], [5, 0], [6, 1], [6, 2], [6, 3], [6, 4], [5, 5], [5, 6],
+  [6, 7], [7, 7], [8, 8], [8, 9], [7, 9], [6, 9], [5, 9], [4, 9], [3, 9], [2, 9], [1, 9], [0, 9],
+  [0, 8], [1, 7], [2, 7], [3, 6], [3, 5], [2, 4], [2, 3], [2, 2], [2, 1],
 ]
 
 /**
