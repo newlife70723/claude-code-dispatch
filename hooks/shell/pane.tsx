@@ -191,11 +191,8 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
     return (
       <Box key="pane-frame" flexDirection="column" paddingX={2} paddingY={1}>
         {tabRow}
-        {body[0]}
-        {body[1]}
-        {body[2]}
-        {body[3]}
-        {body[4]}
+        {/* Every part the view gives, however many (two module notices make six). */}
+        {body}
       </Box>
     )
 }

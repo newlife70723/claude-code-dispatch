@@ -371,3 +371,36 @@ test('archive by proxy: a done task with an Outcome line, no executor working an
     await pane.unmount()
   }
 })
+
+test('proxy mode sits above the FOLDER panel, not among the tasks: ≡ MAP and PROXY on the manager row; PROXY opens its panel there; START turns PROXY into the amber ON bar with OFF, ≡ MAP kept, the scope under it; the keys above the cards have neither', async ($, on) => {
+  const w = world($, on)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const look = async () => {
+    const pane = await $.ui.mount(PANE)
+    const boxes = (await pane.findAll({ type: 'Box' })).map(one => one.key ?? '')
+    const text = async (key: string): Promise<string> => ((await pane.find({ type: 'Box', key })) as { text?: string } | undefined)?.text ?? ''
+    const seen = { boxes, row: await text('manager-row'), keys: await text('work-keys'), maps: (await pane.findAll({ type: 'Button', key: 'map' })).length }
+    await pane.unmount()
+
+    return seen
+  }
+  const before = (boxes: string[], first: string, second: string): boolean => boxes.indexOf(first) >= 0 && boxes.indexOf(first) < boxes.indexOf(second)
+  let seen = await look()
+  expect(seen.row).toMatch(/^ ≡ MAP +PROXY +$/)
+  expect(before(seen.boxes, 'manager-row', 'folder-box')).toBe(true)
+  expect(seen.keys).not.toMatch(/PROXY|MAP/)
+  expect(seen.maps).toBe(1)
+  await press($, 'proxy')
+  seen = await look()
+  expect(before(seen.boxes, 'manager-row', 'proxy-panel') && before(seen.boxes, 'proxy-panel', 'folder-box')).toBe(true)
+  await press($, 'proxy-start')
+  seen = await look()
+  expect(seen.row).toMatch(/^ ≡ MAP +PROXY ON · 8h 00m left +OFF $/)
+  expect(before(seen.boxes, 'proxy-on-area', 'folder-box')).toBe(true)
+  expect(seen.keys).not.toMatch(/PROXY|MAP/)
+  expect(seen.maps).toBe(1)
+  await press($, 'proxy-off')
+  expect((await look()).row).toMatch(/^ ≡ MAP +PROXY +$/)
+  expect(w.toasts).toBeDefined()
+})

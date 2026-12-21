@@ -700,28 +700,20 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
       $.ui.invalidate('ui.render')
     }
     /**
-     * Proxy mode in the pane (README, Proxy mode): while on, one amber row (the
-     * scope, the time left, OFF); else, with the PROXY key pressed, its panel:
-     * the tasks, the level, the time, the company repos, START and CANCEL.
+     * Proxy mode in the pane (README, Proxy mode), above the FOLDER panel, under
+     * the PROXY / MAP row: while on, the scope and what it did lately; else, with
+     * the PROXY key pressed, its panel: the tasks, the level, the time, the
+     * company repos, START and CANCEL.
      */
+    const proxyOff = (): void => {
+      void stopProxy($, 'OFF pressed').then(() => $.ui.invalidate('ui.render'))
+    }
     const proxyArea = () => {
       if (!here.isManager) return null
       const scope = proxyNow()
       if (scope !== undefined) {
-        const off = (): void => {
-          void stopProxy($, 'OFF pressed').then(() => $.ui.invalidate('ui.render'))
-        }
-
         return (
-          <Box key="proxy-on-area" flexDirection="column" marginTop={1}>
-          <Box key="proxy-on" flexDirection="row">
-            <Box flexGrow={1} flexShrink={1}>
-              <Text backgroundColor={AMBER} color={INK_ON_KEY} weight="bold" wrap="truncate-end">{` PROXY ON · ${leftTextOf(scope, proxySeenNow())} left `.padEnd(Math.max(0, room - FRAME_CELLS - 6))}</Text>
-            </Box>
-            <Button key="proxy-off" plain label="Turn proxy mode off" onPress={off}>
-              <Text backgroundColor={RED} color={INK_ON_KEY} weight="bold">{' OFF '}</Text>
-            </Button>
-          </Box>
+          <Box key="proxy-on-area" flexDirection="column">
           {/* The scope chosen at START. */}
           <Text key="proxy-scope" color={AMBER} wrap="wrap">{` ${scopeTextOf(scope)}`}</Text>
           {/* What it did lately: commits, pushes, archives (all of it in .dispatch/proxy.log). */}
@@ -818,10 +810,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
               { key: 'new-task', name: 'New task', text: NEW_TASK, tint: GREEN, press: newTask },
               // The modules' keys.
               ...topKeys,
-              // PROXY (the manager's): opens its panel; while it is on, its row below says so instead.
-              // ≡ MAP (the manager's): the network map over the whole terminal.
-              ...(here.isManager ? [{ key: 'map', name: 'The network map: the machines, the head and their links (full screen; Esc closes it)', text: MAP_KEY, tint: CALM, press: () => void openMap($).catch(() => undefined) }] : []),
-              ...(here.isManager && proxyNow() === undefined ? [{ key: 'proxy', name: 'Proxy mode: choose what ✓ and ↑ may do by themselves, then START', text: PROXY_KEY, tint: AMBER, press: toggleProxyPanel }] : []),
+              // PROXY and ≡ MAP are the manager's, on their own row above the FOLDER panel (managerRow).
             ]
 
             return keys.map(one => {
@@ -836,17 +825,63 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
             {row.map(one => one.draw())}
           </Box>
         ))}
-        {proxyArea()}
         {/* What a module's key opened. */}
         {drawModuleTopLists($, e)}
       </Box>
     )
     // What the shell draws under the tab strip while the Manager's tab is chosen, top to bottom: the modules' notices,
-    // the FOLDER panel (manager folder and task root, each with ✎), a note, NOTES, then the counters, the status strip,
+    // the manager row (≡ MAP, PROXY or its ON bar) and the PROXY panel or scope, the FOLDER panel (manager folder and task root, each with ✎), a note, NOTES, then the counters, the status strip,
     // NEW TASK and the modules' top keys, and the cards. A function, so nothing of it is drawn while another tab is chosen.
+    /**
+     * The manager's own row, above the FOLDER panel (README, Design: the manager row): ≡ MAP (the network map over
+     * the whole terminal), then PROXY (opens its panel under this row); while proxy mode is on, PROXY gives way to the
+     * amber ON bar (the time left) and its red OFF. Not among the tasks: it is about this folder, not a task.
+     */
+    const managerRow = () => {
+      if (!here.isManager) return null
+      const scope = proxyNow()
+      const mapLabel = labelIn(MAP_KEY, keyCellsAll)
+      const map = () => blockKeyOf('map', 'The network map: the machines, the head and their links (full screen; Esc closes it)', mapLabel, CALM, () => void openMap($).catch(() => undefined))
+      if (scope === undefined) {
+        const proxyLabel = labelIn(PROXY_KEY, keyCellsAll)
+
+        // Off: ≡ MAP and PROXY, whole keys, the second on a row of its own where the pane is too narrow for both.
+        return (
+          <Box key="manager-row" flexDirection="column">
+            {keyRowsOf([
+              { label: mapLabel, draw: map },
+              { label: proxyLabel, draw: () => blockKeyOf('proxy', 'Proxy mode: choose what ✓ and ↑ may do by themselves, then START', proxyLabel, AMBER, toggleProxyPanel) },
+            ], room - FRAME_CELLS).map((row, at) => (
+              <Box key={`manager-row-${at}`} flexDirection="row" columnGap={1}>
+                {row.map(one => one.draw())}
+              </Box>
+            ))}
+          </Box>
+        )
+      }
+
+      // On: ≡ MAP, then the amber bar (the time left, cut where narrow) and OFF.
+      return (
+        <Box key="manager-row" flexDirection="row" columnGap={1}>
+          {map()}
+          <Box key="proxy-on" flexDirection="row" flexGrow={1} flexShrink={1}>
+            <Box flexGrow={1} flexShrink={1}>
+              <Text backgroundColor={AMBER} color={INK_ON_KEY} weight="bold" wrap="truncate-end">{` PROXY ON · ${leftTextOf(scope, proxySeenNow())} left `.padEnd(Math.max(0, room - FRAME_CELLS - keyCellsAll - 1 - 5))}</Text>
+            </Box>
+            <Button key="proxy-off" plain label="Turn proxy mode off" onPress={proxyOff}>
+              <Text backgroundColor={RED} color={INK_ON_KEY} weight="bold">{' OFF '}</Text>
+            </Button>
+          </Box>
+        </Box>
+      )
+    }
     return {
       body: () => [
         ...drawModuleNotices($, e),
+        // The manager row (MAP, PROXY) and what proxy mode shows, above the FOLDER panel.
+        here.isManager && managerRow(),
+        here.isManager && proxyArea(),
+        here.isManager && <Box key="manager-row-gap" height={1} />,
         panelOf('folder-box', 'FOLDER', [
           folderLine('manager', here.folder ?? '', 'folder-manager-edit', 'Change the manager folder', editManager),
           here.mode === 'session' && folderLine('tasks', here.isPicking ? 'choosing…' : (here.taskRoot ?? 'not chosen yet'), 'folder-tasks-edit', 'Change where task folders go', tasksRoot, here.taskRoot === undefined && !here.isPicking ? AMBER : MUTED),
