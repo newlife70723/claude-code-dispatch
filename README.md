@@ -2,6 +2,8 @@
 
 A manager folder for your work. A Claude session started in it is the **manager**: you tell it what you need, it hands each task to an **executor** agent, relays the executor's questions to you and your answers back, and keeps a task list. You talk to the manager alone, so its conversation stays short, and an urgent task is just one more executor while the others keep going.
 
+The idea behind it (the roles, how work flows, how several machines are linked, the safety rules) is explained in [docs/architecture.md](docs/architecture.md).
+
 This is an unofficial mod, not made or supported by Anthropic.
 
 ## Install
