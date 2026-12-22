@@ -16,6 +16,7 @@ import type { Machine, SshWay } from './network'
 import { hostKeyOf } from './network'
 import { hostNow, networkNow } from './roles'
 import { here } from './constants'
+import { markReach } from './reach'
 import { isWindowsPath } from './util'
 import { STDIN_RUNNER, attachScriptOf, encodedOf, isEntryId, prepareScriptOf, removeScriptOf } from './desktop'
 
@@ -90,7 +91,7 @@ export function windowArgvsOf(attach: string[], title: string, isWindows: boolea
 }
 
 /** Whether this machine is the one named (by host name); unknown host: not. */
-const isThisMachine = (machine: Machine): boolean => hostNow() !== '' && hostKeyOf(machine.host) === hostNow()
+export const isThisMachine = (machine: Machine): boolean => hostNow() !== '' && hostKeyOf(machine.host) === hostNow()
 
 /** The machines ⇄ SWITCH is offered for: a plain manager name and ssh entry, not this machine, this machine's own host name known. */
 export function switchableNow(): Set<string> {
@@ -126,7 +127,18 @@ export function preparedOf(stdout: string): { id: string; old: string[] } | { wh
 
 /** ⇄ SWITCH, the person's press in the map: opens the window on that machine's manager. Anything but that key's own press does nothing. */
 export async function switchTo($: EngineInterface, press: UiPressArgument | undefined, id: string): Promise<boolean> {
-  if (press?.element !== switchKeyOf(id) || !switchableNow().has(id)) return false
+  if (press?.element !== switchKeyOf(id)) return false
+
+  return openSwitch($, id)
+}
+
+/**
+ * Opens the window on a machine's manager, as ⇄ SWITCH does: only for a machine it is offered
+ * for (switchableNow). Reached from the person's own press only: ⇄ SWITCH's key (switchTo), or
+ * a click or key on that machine in the MAP block (hooks/manager/mapblock.tsx).
+ */
+export async function openSwitch($: EngineInterface, id: string): Promise<boolean> {
+  if (!switchableNow().has(id)) return false
   const machine = networkNow().machines.find(one => one.id === id)
   if (machine?.ssh === undefined || machine.manager === undefined) return false
   switches.old = undefined
@@ -138,6 +150,7 @@ export async function switchTo($: EngineInterface, press: UiPressArgument | unde
     switches.said = [`${machine.name}: checking its manager…`]
     const ran = await $.process.run(argv, { stdin: prepareScriptOf(machine.manager), timeoutMs: 90_000 }).catch((error: unknown) => ({ exitCode: -1, stdout: '', stderr: error instanceof Error ? error.message : String(error) }))
     const prepared = preparedOf(ran.stdout)
+    markReach(id, ran.exitCode)
     if (prepared === undefined || 'why' in prepared) {
       switches.said = [`${machine.name}: no window opened (${prepared === undefined ? reasonOf(ran) : prepared.why})`]
 

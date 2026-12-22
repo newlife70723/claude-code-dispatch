@@ -134,11 +134,14 @@ const BASE: Record<string, string> = { g: '#9aa3b5', s: '#c3cad8', d: '#6b7385',
 /** The screens of the machines that are not the head's or the company's, in turn. */
 const SCREENS = ['#3f9e8f', '#b0705a', '#5a8f3f', '#8a8f3f']
 
+/** A machine's own colour, its screen's in the pictures: the head's blue, the company's violet, the others' in turn (`at`: its place among the others). */
+export const screenOf = (machine: Machine, at: number): string => (machine.isHead ? '#5b7fd0' : isCompanyOf(machine) ? '#8a6cc9' : (SCREENS[at % SCREENS.length] as string))
+
 /** A machine's picture: its kind's pixels, its screen's colour; the head's wears a crown. */
 export function pictureOf(machine: Machine, at: number): PixelIcon {
   const rows = machine.kind === 'laptop' ? LAPTOP : machine.kind === 'server' ? SERVER : DESKTOP
   const isCompany = isCompanyOf(machine)
-  const palette = { ...BASE, b: machine.isHead ? '#5b7fd0' : isCompany ? '#8a6cc9' : (SCREENS[at % SCREENS.length] as string), ...(isCompany ? { k: '#4a3d66', m: '#6b5a90' } : {}) }
+  const palette = { ...BASE, b: screenOf(machine, at), ...(isCompany ? { k: '#4a3d66', m: '#6b5a90' } : {}) }
   if (!machine.isHead) return { rows, palette }
   const width = Math.max(...rows.map(row => row.length))
   const pad = Math.floor((width - (CROWN[0] as string).length) / 2)

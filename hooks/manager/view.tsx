@@ -14,6 +14,7 @@ import { keyOf as pathKeyOf } from '../core/util'
 import { INK as INK_ON_KEY } from '../core/constants'
 import { refresh } from '../core/refresh'
 import { openMap } from './map'
+import { drawMapBlock } from './mapblock'
 import { ROLES_KEPT, rolesFreedNow, rolesPathNow } from '../core/roles'
 import { errorTextOf } from '../core/refs'
 import { heldCountOf, isHeldWarnedOf, releaseHeld, sessionStateOf } from '../core/reports'
@@ -885,6 +886,8 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
     }
     return {
       body: () => [
+        // The MAP block first (README, Network map): machines, then the folder, then the tasks; [⤢ 大圖] the NETWORK view.
+        here.isManager && drawMapBlock($, e, room - FRAME_CELLS, () => void openMap($).catch(() => undefined)),
         ...drawModuleNotices($, e),
         // The manager row (MAP, PROXY) and what proxy mode shows, above the FOLDER panel.
         here.isManager && managerRow(),

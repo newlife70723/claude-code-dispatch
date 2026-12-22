@@ -8,8 +8,10 @@ import { attachArgvOf, isManagerName, preparedOf, removeKeyOf, scriptArgvOf, swi
 import { SWITCH_LABEL } from '../hooks/core/network'
 import { ACCEPT_KEY, SYNC_KEY, forgetHost, acceptRoles, base64Of, encodedCommandOf, isSelfCompany, readRoles, syncArgvOf, syncRoles } from '../hooks/core/roles'
 import { here } from '../hooks/core/constants'
-import { keyOf } from '../hooks/core/util'
+import { cellsOf, keyOf } from '../hooks/core/util'
 import { SLOP_X, keyTargetOf, switchTargetOf, viewAtOf } from '../hooks/manager/switchbar'
+import { blockLayoutOf, blockMachinesOf, blockTextOf, centredOf } from '../hooks/manager/mapblock'
+import { clickedOf, pageStepOf, targetAtOf, walkOf } from '../hooks/manager/mapblockclient'
 import type { Files } from './helpers'
 import { test, RUN, PANE as SMALL_PANE, engine, briefFiles, settled, lastOpen } from './helpers'
 
@@ -573,7 +575,7 @@ test('macOS: the DISPATCH ⇄ NETWORK bar on top of both panes: in DISPATCH a cl
   }
   // DISPATCH: the bar is drawn lit on its own half.
   let pane = await $.ui.mount(TALL)
-  expect(((await pane.findAll({ type: 'Client' })) as { key?: string; props?: { props?: { shown?: string } } }[]).map(one => [one.key, one.props?.props?.shown])).toEqual([['view-switch', 'dispatch']])
+  expect(((await pane.findAll({ type: 'Client' })) as { key?: string; props?: { props?: { shown?: string } } }[]).filter(one => one.key === 'view-switch').map(one => [one.key, one.props?.props?.shown])).toEqual([['view-switch', 'dispatch']])
   // A drag across the bar (more than the slop): nothing.
   w.opened.length = 0
   await pane.pointer({ type: 'down', x: 30, y: 1, button: 'left', in: 'view-switch' })
@@ -610,5 +612,189 @@ test('macOS: the DISPATCH ⇄ NETWORK bar on top of both panes: in DISPATCH a cl
   await pane.pointer({ type: 'up', x: 120, y: 1, button: 'left', in: 'view-switch' })
   await wait()
   expect(closed).toEqual(['dispatch-map'])
+  await pane.unmount()
+})
+
+
+/** The MAP block as Eric's mockup draws it (map-block-mockup.txt), 56 cells inside its frame. */
+const BLOCK_56 = [
+  '     HEAD             NODE              NODE',
+  '    ▗▄▄▄▄▄▄▄▄▄▄▖     ▗▄▄▄▄▄▄▄▖ ▗▄▄▖    ▗▄▄▄▄▄▄▄▖ ▗▄▄▖',
+  '    ▐▓▓▓▓▓▓▓▓▓▓▌     ▐▓▓▓▓▓▓▓▌ ▐▀▀▌    ▐▓▓▓▓▓▓▓▌ ▐▀▀▌',
+  '    ▐▓▓▓▓▓▓▓▓▓▓▌     ▐▓▓▓▓▓▓▓▌ ▐▄▄▌    ▐▓▓▓▓▓▓▓▌ ▐▄▄▌',
+  '  ▗▄▟▄▄▄▄▄▄▄▄▄▄▙▄▖   ▝▀▀▀█▀▀▀▘ ▐  ▌    ▝▀▀▀█▀▀▀▘ ▐  ▌',
+  '  ▝▀▀▀▀▀▀▀▀▀▀▀▀▀▀▘     ▄▄█▄▄   ▝▀▀▘      ▄▄█▄▄   ▝▀▀▘',
+  '     ★ MacBook          Home PC         Company PC',
+].join('\n')
+
+test('the MAP block (pure): the machines side by side in equal columns, the head first, a laptop for the Mac and monitor + tower for the PCs; HEAD amber, NODE in its machine\'s colour; the name alone, centred by display width (★ on this machine); lit while reachable or not tried, dim grey where the last ssh could not connect; too narrow for all, as many as fit a page with ‹ › to page through the rest (one a page: a carousel)', () => {
+  // The head listed last in network.json still comes first.
+  const net = networkOf({ ...SETUP, machines: [...SETUP.machines.slice(1), SETUP.machines[0]] }, false)
+  const machines = blockMachinesOf(net, one => one.id === 'mac', id => (id === 'company' ? false : undefined), new Set(['home', 'company']))
+  expect(machines.map(one => [one.id, one.isHere, one.isLit, one.canSwitch])).toEqual([['mac', true, true, false], ['home', false, true, true], ['company', false, false, true]])
+  // This machine is never one to switch to, even where a list names it.
+  expect(blockMachinesOf(net, one => one.id === 'mac', () => undefined, new Set(['mac', 'home'])).map(one => one.canSwitch)).toEqual([false, true, false])
+  const all = blockLayoutOf(machines, 56)
+  expect([all.arrows, all.pages.length, all.perPage]).toEqual([false, 1, 3])
+  const wide = all.pages[0] as (typeof all.pages)[number]
+  expect(blockTextOf(wide.rows)).toBe(BLOCK_56)
+  expect(wide.columns.map(one => [one.id, one.at, one.from, one.to])).toEqual([['mac', 0, 1, 19], ['home', 1, 19, 37], ['company', 2, 37, 55]])
+  // Every row is as wide as the block: no wide glyph or name pushes the columns.
+  for (const row of wide.rows) expect(row.reduce((sum, run) => sum + cellsOf(run.text), 0)).toBe(56)
+  // The tags: HEAD amber; NODE in the machine's colour (the home PC's green), dim grey where it was not reached.
+  const tags = wide.rows[0]?.filter(run => run.part === 'tag').map(run => [run.text, run.background])
+  expect(tags).toEqual([[' HEAD ', '#e0af4f'], [' NODE ', '#3f9e8f'], [' NODE ', '#4a5060']])
+  // The screens: lit in the machine's colour (the Mac blue, the home PC green); the company PC, not reached, dim grey.
+  const screens = wide.rows[2]?.filter(run => run.text.includes('▓')).map(run => run.colour)
+  expect(screens).toEqual(['#5b7fd0', '#3f9e8f', '#3a4050'])
+  // Lit once it is reached again: its own violet.
+  const lit = blockLayoutOf(blockMachinesOf(net, one => one.id === 'mac', () => true, new Set()), 56).pages[0]
+  expect(lit?.rows[2]?.filter(run => run.text.includes('▓')).map(run => run.colour)).toEqual(['#5b7fd0', '#3f9e8f', '#8a6cc9'])
+  // A CJK name is centred by its display width (two cells a character), and the row keeps its width.
+  const cjk = blockLayoutOf(blockMachinesOf(networkOf({ ...SETUP, machines: SETUP.machines.map(one => (one.id === 'home' ? { ...one, name: '家裡電腦' } : one)) }, false), () => false, () => undefined, new Set()), 56).pages[0] as { rows: { text: string }[][] }
+  const nameRow = cjk.rows[6] ?? []
+  expect(nameRow.reduce((sum, run) => sum + cellsOf(run.text), 0)).toBe(56)
+  expect(centredOf('家裡電腦', 17)).toEqual({ text: '家裡電腦', left: 4 })
+  expect(blockTextOf(cjk.rows).split('\n')[6]).toBe('      MacBook          家裡電腦         Company PC')
+  // The default dock (45 cells): two a page, ‹ › at the sides; the third on page 2.
+  const two = blockLayoutOf(machines, 45)
+  expect([two.arrows, two.pages.length, two.perPage]).toEqual([true, 2, 2])
+  expect(two.pages.map(page => page.columns.map(one => [one.id, one.at]))).toEqual([[['mac', 0], ['home', 1]], [['company', 2]]])
+  for (const page of two.pages) for (const row of page.rows) expect(row.reduce((sum, run) => sum + cellsOf(run.text), 0)).toBe(41)
+  expect(blockTextOf(two.pages[1]?.rows ?? []).split('\n')[6]?.trim()).toBe('Company PC')
+  // Narrower: one a page (a carousel).
+  const one = blockLayoutOf(machines, 30)
+  expect([one.arrows, one.pages.length, one.perPage]).toEqual([true, 3, 1])
+  expect(blockTextOf(one.pages[0]?.rows ?? []).split('\n')[6]?.trim()).toBe('★ MacBook')
+})
+
+test('the MAP block\'s clicks (pure): what is under the press: ‹ or › at the sides (where they show), else a machine of the page shown, by its place among all; a release within a few cells is a click, a longer drag or a press outside none; ‹ › wrap; ← → walk the machines', () => {
+  const page = (ids: string[], first: number) => ({ rows: [], columns: ids.map((id, at) => ({ id, at: first + at, from: at * 20, to: at * 20 + 20, canSwitch: true, isHere: false, hereText: '' })) })
+  const props = { pages: [page(['mac', 'home'], 0), page(['company'], 2)], arrows: true, width: 45 }
+  expect(targetAtOf(props, 0, 0, 3)).toEqual({ kind: 'prev' })
+  expect(targetAtOf(props, 0, 44, 3)).toEqual({ kind: 'next' })
+  expect(targetAtOf(props, 0, 25, 3)).toEqual({ kind: 'machine', at: 1 })
+  expect(targetAtOf(props, 1, 5, 3)).toEqual({ kind: 'machine', at: 2 })
+  expect(targetAtOf(props, 1, 30, 3)).toBeUndefined()
+  expect(targetAtOf(props, 0, 25, 7)).toBeUndefined()
+  expect(targetAtOf({ ...props, arrows: false }, 0, 0, 3)).toEqual({ kind: 'machine', at: 0 })
+  expect(clickedOf(props, 0, { x: 25, y: 2 }, { x: 28, y: 3 })).toEqual({ kind: 'machine', at: 1 })
+  expect(clickedOf(props, 0, { x: 43, y: 3 }, { x: 40, y: 3 })).toEqual({ kind: 'next' })
+  expect(clickedOf(props, 0, { x: 25, y: 2 }, { x: 35, y: 2 })).toBeUndefined()
+  expect(clickedOf(props, 0, undefined, { x: 25, y: 2 })).toBeUndefined()
+  expect(pageStepOf(2, 1, 1)).toBe(0)
+  expect(pageStepOf(2, 0, -1)).toBe(1)
+  expect(walkOf(3, undefined, 'right')).toBe(0)
+  expect(walkOf(3, 2, 'right')).toBe(0)
+  expect(walkOf(3, 0, 'left')).toBe(2)
+  expect(walkOf(0, undefined, 'right')).toBeUndefined()
+})
+
+test('macOS head: the MAP block in the DISPATCH pane: a click on the Company PC (with a small move) does what ⇄ SWITCH does, a drag nothing, a click on this Mac only "you are here"; ← → and Enter too; an ssh that cannot connect turns that machine dim; [⤢ 大圖] opens the NETWORK view', async ($, on) => {
+  const ran: string[][] = []
+  const answers: Record<string, { code: number; out: string }> = { 'Eric@100.121.7.107': { code: 0, out: 'SWITCH-OK 1a2b3c4d\r\n' }, 'wei@100.109.9.36': { code: 255, out: '' } }
+  const w = world($, on, {
+    mac: true,
+    host: 'Weis-MacBook-Pro',
+    ssh: to => answers[to] ?? { code: 0, out: '' },
+    other: argv => (argv[0] === 'osascript' || argv[0] === 'open' ? (ran.push(argv), { code: 0, out: '' }) : undefined),
+  })
+  w.setRoles(MANAGED)
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
+  for (let turn = 0; turn < 20; turn++) await settled()
+  const WIDE = { ...TALL, props: { ...TALL.props, bodyColumns: 64 } }
+  const wait = async (): Promise<void> => {
+    for (let turn = 0; turn < 20; turn++) await settled()
+  }
+  const blockOf = async (pane: { findAll: (query: { type: 'Client' }) => Promise<unknown> }) => ((await pane.findAll({ type: 'Client' })) as { key?: string; props?: { props?: { arrows?: boolean; pages?: { rows: { text: string; colour?: string; part: string }[][]; columns: { id: string; from: number; to: number }[] }[] } } }[]).find(one => one.key === 'map-block')?.props?.props
+  const sshes = () => w.ran.filter(one => one.argv[0] === 'ssh')
+  let pane = await $.ui.mount(WIDE)
+  const block = await blockOf(pane)
+  expect(block?.arrows).toBe(false)
+  expect(block?.pages?.[0]?.columns.map(one => one.id)).toEqual(['mac', 'home', 'company'])
+  expect(await texts(pane)).toContain('≡ MAP')
+  // A drag across the Company PC: nothing.
+  await pane.pointer({ type: 'down', x: 40, y: 2, button: 'left', in: 'map-block' })
+  await pane.pointer({ type: 'up', x: 50, y: 2, button: 'left', in: 'map-block' })
+  await wait()
+  expect(sshes()).toHaveLength(0)
+  // This Mac: nothing run (it flashes "you are here").
+  await pane.pointer({ type: 'down', x: 8, y: 3, button: 'left', in: 'map-block' })
+  await pane.pointer({ type: 'up', x: 9, y: 3, button: 'left', in: 'map-block' })
+  await wait()
+  expect(sshes()).toHaveLength(0)
+  expect(ran).toHaveLength(0)
+  // The Company PC, a click that moved 2 cells and a row: checked over SSH, then the window opens, as ⇄ SWITCH.
+  await pane.pointer({ type: 'down', x: 44, y: 2, button: 'left', in: 'map-block' })
+  await pane.pointer({ type: 'up', x: 46, y: 3, button: 'left', in: 'map-block' })
+  await wait()
+  expect(sshes()).toHaveLength(1)
+  expect(sshes()[0]?.stdin).toBe(prepareScriptOf('company-manager'))
+  expect(ran[0]?.slice(0, 6)).toEqual(['open', '-na', 'Ghostty', '--args', '--title=Company PC manager', '-e'])
+  // The keys: → lights the Mac, → the Home PC, Enter switches to it; its ssh cannot connect (255): no window, and it turns dim.
+  await pane.key({ key: 'right', in: 'map-block' })
+  await pane.key({ key: 'right', in: 'map-block' })
+  await pane.key({ key: 'return', in: 'map-block' })
+  await wait()
+  expect(sshes()).toHaveLength(2)
+  expect(ran).toHaveLength(1)
+  await pane.unmount()
+  pane = await $.ui.mount(WIDE)
+  const after = await blockOf(pane)
+  expect(after?.pages?.[0]?.rows[2]?.filter(run => run.text.includes('▓')).map(run => run.colour)).toEqual(['#5b7fd0', '#3a4050', '#8a6cc9'])
+  expect(await texts(pane)).toContain('Home PC: no window opened')
+  // [⤢ 大圖]: the NETWORK view, as it is.
+  w.opened.length = 0
+  await pane.press({ key: 'map-block-big' })
+  await wait()
+  expect(w.opened).toContain('dispatch-map')
+  await pane.unmount()
+})
+
+test('macOS head: the MAP block at the default dock width: on top of the DISPATCH pane\'s content, above the folder; two machines a page with ‹ ›; › (a tap with a small move) shows the Company PC, a click on it switches; ← walks back and the page follows; Enter on the Home PC switches to it', async ($, on) => {
+  const ran: string[][] = []
+  const w = world($, on, {
+    mac: true,
+    host: 'Weis-MacBook-Pro',
+    ssh: () => ({ code: 0, out: 'SWITCH-OK 1a2b3c4d\r\n' }),
+    other: argv => (argv[0] === 'osascript' || argv[0] === 'open' ? (ran.push(argv), { code: 0, out: '' }) : undefined),
+  })
+  w.setRoles(MANAGED)
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
+  for (let turn = 0; turn < 20; turn++) await settled()
+  const wait = async (): Promise<void> => {
+    for (let turn = 0; turn < 20; turn++) await settled()
+  }
+  const titles = () => ran.map(argv => argv.find(arg => arg.startsWith('--title=')))
+  const pane = await $.ui.mount(TALL)
+  const all = await texts(pane)
+  // Machines, then the folder: the block comes before the FOLDER panel.
+  expect(all.indexOf('≡ MAP')).toBeGreaterThan(-1)
+  expect(all.indexOf('≡ MAP')).toBeLessThan(all.indexOf('FOLDER'))
+  const block = ((await pane.findAll({ type: 'Client' })) as { key?: string; props?: { props?: { arrows?: boolean; pages?: { columns: { id: string }[] }[] } } }[]).find(one => one.key === 'map-block')?.props?.props
+  expect(block?.arrows).toBe(true)
+  expect(block?.pages?.map(page => page.columns.map(one => one.id))).toEqual([['mac', 'home'], ['company']])
+  // ›, tapped with a small move: page 2; a click on the Company PC there switches to it.
+  await pane.pointer({ type: 'down', x: 44, y: 3, button: 'left', in: 'map-block' })
+  await pane.pointer({ type: 'up', x: 42, y: 3, button: 'left', in: 'map-block' })
+  await pane.pointer({ type: 'down', x: 20, y: 2, button: 'left', in: 'map-block' })
+  await pane.pointer({ type: 'up', x: 21, y: 2, button: 'left', in: 'map-block' })
+  await wait()
+  expect(titles()).toEqual(['--title=Company PC manager'])
+  // A press on the same place after ‹ (page 1): that is the Home PC.
+  await pane.pointer({ type: 'down', x: 0, y: 3, button: 'left', in: 'map-block' })
+  await pane.pointer({ type: 'up', x: 0, y: 3, button: 'left', in: 'map-block' })
+  await pane.pointer({ type: 'down', x: 30, y: 2, button: 'left', in: 'map-block' })
+  await pane.pointer({ type: 'up', x: 30, y: 2, button: 'left', in: 'map-block' })
+  await wait()
+  expect(titles()).toEqual(['--title=Company PC manager', '--title=Home PC manager'])
+  // Keys: ← from none lights the last (the Company PC, page 2), ← again the Home PC (page 1), Enter switches to it.
+  await pane.key({ key: 'left', in: 'map-block' })
+  await pane.key({ key: 'left', in: 'map-block' })
+  await pane.key({ key: 'return', in: 'map-block' })
+  await wait()
+  expect(titles()).toEqual(['--title=Company PC manager', '--title=Home PC manager', '--title=Home PC manager'])
   await pane.unmount()
 })
