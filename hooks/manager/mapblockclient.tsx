@@ -24,7 +24,7 @@ export type BlockProps = { pages: BlockPage[]; arrows: boolean; perPage: number;
 
 type BlockState = { down?: { x: number; y: number }; page?: number; hover?: number; flash?: number; flashLeft?: number }
 
-/** How far a press may move before its release and still be a click (as the switch bar). */
+/** How far a press may move before its release and still be a click. */
 export const BLOCK_SLOP_X = 4
 export const BLOCK_SLOP_Y = 1
 

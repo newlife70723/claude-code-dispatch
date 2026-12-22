@@ -38,4 +38,4 @@ export function drawSettingsHeading($: EngineInterface, e: RenderInput<'Pane'>):
 }
 
 /** Escape in the DISPATCH pane (0.1.24): from SETTINGS, the view to show (DISPATCH); undefined where the key should go on. */
-export const escapeTargetOf = (requestId: string, view: string): 'dispatch' | undefined => (requestId === PANE && view === 'settings' ? 'dispatch' : undefined)
+export const escapeTargetOf = (requestId: string, view: string): 'dispatch' | undefined => (requestId === PANE && (view === 'settings' || view === 'mousetest' || view === 'network') ? 'dispatch' : undefined)

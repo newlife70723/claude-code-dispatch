@@ -36,15 +36,17 @@ import { taskFolderOf } from './core/sessions'
 import { moduleCommand, moduleCommandHelps, modulePaneClosed, moduleSessionOf, moduleSessionPrompt, moduleSessionStarted, moduleSessionTool, moduleSessionToolDone, moduleToolNotes } from './shell/registry'
 import { cellsOf, fit, fitCells, join } from './core/util'
 import { addNote, changeNote, readNotes } from './manager/notes'
-import { MAP_PANE, drawMap, openMap } from './manager/map'
+import { backToDock, isCloseBack, openMap } from './manager/map'
 import { escapeTargetOf } from './manager/settings'
-import { MOUSE_PANE, drawMouseTest, mouseTestMessage, openMouseTest } from './manager/mousetest'
+import { mouseTestMessage, openMouseTest } from './manager/mousetest'
 import { mapBlockMessage } from './manager/mapblock'
 import { chooseTab, refreshModules } from './core/tabs'
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
+    // A session starts on DISPATCH: NETWORK and MOUSE TEST are views a press or a command shows.
+    if (here.view === 'network' || here.view === 'mousetest') here.view = 'dispatch'
     await $.command
       .register({ name: 'dispatch', description: `The manager folder: its tasks; setup [folder] chooses it, show <id> opens a task, map the network map (full screen), ${moduleCommandHelps().map(help => `${help}, `).join('')}model [opus|sonnet|haiku|fable|inherit] the executors' model, executors [session|subagent] how they run, taskroot [folder] where new task folders go, repomd on|off whether executors read their repos' CLAUDE.md` })
       .catch(() => undefined)
@@ -97,13 +99,13 @@ export const register: Register = on => {
     if (/^mousetest$/i.test(args)) {
       await openMouseTest($)
 
-      return { text: 'MOUSE TEST is open: tap the blue area and the keys; the log is .dispatch/mousetest.log in the manager folder. Esc closes it.' }
+      return { text: 'MOUSE TEST shows in the DISPATCH pane: tap the blue area and the keys; the log is .dispatch/mousetest.log in the manager folder. Esc goes back.' }
     }
-    // /dispatch map: the network map over the whole terminal (Escape closes it).
+    // /dispatch map: the DISPATCH pane over the whole terminal, showing the network map (Escape goes back).
     if (/^map$/i.test(args)) {
       await openMap($)
 
-      return { text: 'The network map fills the terminal; Esc closes it.' }
+      return { text: 'The network map fills the terminal; Esc goes back.' }
     }
     const model = /^model\b\s*(.*)$/i.exec(args)
     if (model !== null) return chooseModel($, (model[1] ?? '').trim().toLowerCase())
@@ -305,6 +307,12 @@ export const register: Register = on => {
 
   // Closed by the person while nothing is assigned: it opens by itself no more (/dispatch opens it).
   on('ui.close', async ($, e, next) => {
+    // ✕ on NETWORK or MOUSE TEST (0.1.25): back to DISPATCH in the dock, the pane kept.
+    if (isCloseBack(e.id, e.origin.kind, here.view)) {
+      await backToDock($, 'dispatch')
+
+      return
+    }
     if (e.id === PANE && e.origin.kind === 'person' && here.folder === undefined) await $.store.set(DISMISSED, true).catch(() => undefined)
     // Closed while moving an assigned manager: the folder stays, and the pane shows the tasks again.
     if (e.id === PANE && here.folder !== undefined) here.isChoosing = false
@@ -322,9 +330,8 @@ export const register: Register = on => {
   // The MAP block's press (a Client: a click with a small move, a tap, or its keys).
   on('ui.message', async ($, e, next) => ((await mapBlockMessage($, e.element, e.data, () => $.ui.invalidate('ui.render'))) || (await mouseTestMessage($, e.element, e.data)) ? {} : next(e)))
 
-  on('ui.render', { component: 'Pane', requestId: MOUSE_PANE }, async ($, e) => drawableOf(drawMouseTest($, e)))
-
-  // Escape in the DISPATCH pane while SETTINGS shows: back to DISPATCH (0.1.24), the key taken; NETWORK closes on Escape by itself.
+  // Escape in the DISPATCH pane while SETTINGS or MOUSE TEST shows: back to DISPATCH, the key taken. In the whole window (NETWORK)
+  // the engine raises no key: Escape returns the pane to its dock seat, and drawPane sees it leave (leftFullSeat).
   on('ui.key', { component: 'Pane', key: 'escape' }, async ($, e, next) => {
     const to = escapeTargetOf(e.requestId, here.view)
     if (to === undefined) return next(e)
@@ -332,17 +339,6 @@ export const register: Register = on => {
     $.ui.invalidate('ui.render')
 
     return {}
-  })
-
-  on('ui.render', { component: 'Pane', requestId: MAP_PANE }, async ($, e) => {
-    try {
-      // The figure row over the map (drawPane's NETWORK), so the same figures lead back.
-      return drawableOf(drawPane($, e, drawMap($, e)))
-    } catch (error) {
-      const { Text } = $.ui.resolve(e)
-
-      return <Text color={AMBER} wrap="wrap">{`DISPATCH could not draw the map: ${errorTextOf(error)}. Esc closes it.`}</Text>
-    }
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {

@@ -10,6 +10,7 @@ import { ACCEPT_KEY, SYNC_KEY, forgetHost, acceptRoles, base64Of, encodedCommand
 import { here } from '../hooks/core/constants'
 import { cellsOf, keyOf } from '../hooks/core/util'
 import { GEAR_ICON, escapeTargetOf } from '../hooks/manager/settings'
+import { isCloseBack } from '../hooks/manager/map'
 import { pixelLinesOf } from '../hooks/core/draw'
 import { pageOf, blockLayoutOf, blockMachinesOf, blockTextOf, centredOf } from '../hooks/manager/mapblock'
 import { clickedOf, counterOf, cutRunsOf, pageStepOf, targetAtOf, walkOf } from '../hooks/manager/mapblockclient'
@@ -93,7 +94,19 @@ test('SYNC (pure): fixed ssh options (no prompt, known hosts only, its key alone
 })
 
 /** The map's pane as the engine seats it: the whole terminal. */
-const MAP = { ...SMALL_PANE, requestId: 'dispatch-map', viewport: { columns: 160, rows: 60 }, props: { ...SMALL_PANE.props, title: 'NETWORK', bodyColumns: 158, placement: 'full', scroll: { offset: 0, bodyRows: 58 } } }
+const MAP = { ...SMALL_PANE, requestId: 'dispatch', viewport: { columns: 160, rows: 60 }, props: { ...SMALL_PANE.props, title: 'NETWORK', bodyColumns: 158, placement: 'full', scroll: { offset: 0, bodyRows: 58 } } }
+/** NETWORK (0.1.25: the DISPATCH pane itself, full): /dispatch map, as the person asks it, then the pane mounted full. */
+async function mountMap($: Parameters<Parameters<typeof test>[1]>[0], target: typeof MAP = MAP) {
+  await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
+  for (let turn = 0; turn < 10; turn++) await settled()
+
+  return $.ui.mount(target)
+}
+/** The roles read as the map reads them, then back on DISPATCH: /dispatch map, the full pane drawn once (the next dock drawing leaves NETWORK). */
+async function rolesRead($: Parameters<Parameters<typeof test>[1]>[0]): Promise<void> {
+  const pane = await mountMap($)
+  await pane.unmount()
+}
 /** The DISPATCH pane, tall enough for the PROXY panel. */
 const TALL = { ...SMALL_PANE, viewport: { columns: 160, rows: 200 }, props: { ...SMALL_PANE.props, scroll: { offset: 0, bodyRows: 200 } } }
 
@@ -148,15 +161,16 @@ async function proxyPanelText($: Parameters<Parameters<typeof test>[1]>[0]): Pro
   return text
 }
 
-test('macOS: /dispatch map and the MAP block\'s [⤢ Expand] open the map over the whole terminal (placement full, Escape closes it); it draws network.json\'s machines; a name pressed shows its line; too narrow, a list', async ($, on) => {
+test('macOS: /dispatch map and the MAP block\'s [⤢ Expand] show the map in the DISPATCH pane over the whole terminal (placement full, Escape goes back); it draws network.json\'s machines; a name pressed shows its line; too narrow, a list', async ($, on) => {
   const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro' })
   w.setRoles(SETUP)
   await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
   await settled()
   const said = await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
-  expect(said?.text).toBe('The network map fills the terminal; Esc closes it.')
-  expect(lastOpen).toMatchObject({ id: 'dispatch-map', placement: 'full', closeOnEscape: true })
-  let pane = await $.ui.mount(MAP)
+  expect(said?.text).toBe('The network map fills the terminal; Esc goes back.')
+  expect(lastOpen).toMatchObject({ id: 'dispatch', title: 'NETWORK', placement: 'full' })
+  expect(lastOpen?.closeOnEscape).toBeUndefined()
+  let pane = await mountMap($)
   const text = await texts(pane)
   for (const words of ['MacBook', 'Home PC', 'Company PC', 'runs llama.cpp · ComfyUI', ' HEAD ', ' NODE ', 'Roles: /Mgr/network.json']) expect(text).toContain(words)
   expect([...text].filter(char => char.charCodeAt(0) >= 0x2e80)).toEqual([])
@@ -164,11 +178,11 @@ test('macOS: /dispatch map and the MAP block\'s [⤢ Expand] open the map over t
   expect(company).toBeDefined()
   await pane.press({ key: company as string })
   await pane.unmount()
-  pane = await $.ui.mount(MAP)
+  pane = await mountMap($)
   expect(await texts(pane)).toContain('▸ Company PC · NODE · EricChunag · company')
   await pane.unmount()
   // Narrow: one line a machine.
-  pane = await $.ui.mount({ ...MAP, props: { ...MAP.props, bodyColumns: 50 } })
+  pane = await mountMap($, { ...MAP, props: { ...MAP.props, bodyColumns: 50 } })
   expect(await texts(pane)).toContain('Too narrow for the map')
   await pane.unmount()
   // [⤢ Expand] on the MAP block in the DISPATCH pane opens it too; the old ≡ MAP key is gone (0.1.21).
@@ -178,7 +192,8 @@ test('macOS: /dispatch map and the MAP block\'s [⤢ Expand] open the map over t
   await pane.press({ key: 'map-block-big' })
   for (let turn = 0; turn < 10; turn++) await settled()
   await pane.unmount()
-  expect(w.opened).toContain('dispatch-map')
+  expect(w.opened.at(-1)).toBe('dispatch')
+  expect(lastOpen).toMatchObject({ id: 'dispatch', title: 'NETWORK', placement: 'full' })
 })
 
 test('Windows, the company PC: network.json says which machine is the company\'s (by host name), not "any Windows"; a change that takes the mark away waits for the person\'s ACCEPT in the map (no command, no file, no other press accepts); one that adds counts at once', async ($, on) => {
@@ -198,7 +213,7 @@ test('Windows, the company PC: network.json says which machine is the company\'s
   await $.command.run({ command: 'dispatch', args: 'map accept', ...RUN })
   expect(await proxyPanelText($)).toContain('this machine counts as the company PC')
   // ACCEPT, pressed in the map: the file counts.
-  let pane = await $.ui.mount(MAP)
+  let pane = await mountMap($)
   expect(await texts(pane)).toContain('The roles file changed and would make proxy mode freer')
   await pane.press({ key: 'map-accept' })
   for (let turn = 0; turn < 10; turn++) await settled()
@@ -210,7 +225,7 @@ test('Windows, the company PC: network.json says which machine is the company\'s
   // Adding the mark again counts at once, with no ACCEPT.
   w.setRoles(SETUP)
   expect(await proxyPanelText($)).toContain('this machine counts as the company PC')
-  pane = await $.ui.mount(MAP)
+  pane = await mountMap($)
   expect(await pane.findAll({ type: 'Button', key: 'map-accept' })).toHaveLength(0)
   await pane.unmount()
 })
@@ -228,7 +243,7 @@ test('Windows, the home PC (not company in network.json): the old rule made ever
   text = await proxyPanelText($)
   expect(text).toContain('this machine counts as the company PC')
   expect(text).toContain('desktop-dfkjb6o would no longer be company')
-  let pane = await $.ui.mount(MAP)
+  let pane = await mountMap($)
   await pane.press({ key: 'map-accept' })
   for (let turn = 0; turn < 10; turn++) await settled()
   await pane.unmount()
@@ -239,7 +254,7 @@ test('Windows, the home PC (not company in network.json): the old rule made ever
   expect(text).toContain('the roles file is gone or empty')
   // Until ACCEPT the roles accepted stand (this machine not company); after it, the old rule again.
   expect(text).not.toContain('this machine counts as the company PC')
-  pane = await $.ui.mount(MAP)
+  pane = await mountMap($)
   expect(await pane.findAll({ type: 'Button', key: 'map-accept' })).toHaveLength(1)
   await pane.press({ key: 'map-accept' })
   for (let turn = 0; turn < 10; turn++) await settled()
@@ -259,7 +274,7 @@ test('macOS head: SYNC, pressed in the map, copies network.json to each other ma
   await $.command.run({ command: 'dispatch', args: 'map sync', ...RUN })
   for (let turn = 0; turn < 20; turn++) await settled()
   expect(w.ran.filter(one => one.argv[0] === 'ssh')).toHaveLength(0)
-  let pane = await $.ui.mount(MAP)
+  let pane = await mountMap($)
   await pane.press({ key: 'map-sync' })
   for (let turn = 0; turn < 40; turn++) await settled()
   await pane.unmount()
@@ -267,7 +282,7 @@ test('macOS head: SYNC, pressed in the map, copies network.json to each other ma
   expect(ssh.map(one => one.argv.find(part => part.includes('@')))).toEqual(['wei@100.109.9.36', 'Eric@100.121.7.107'])
   expect(ssh.every(one => one.stdin === base64Of(new TextEncoder().encode(JSON.stringify(roles))))).toBe(true)
   expect(ssh.every(one => one.argv.includes('BatchMode=yes') && one.argv.includes('StrictHostKeyChecking=yes'))).toBe(true)
-  pane = await $.ui.mount(MAP)
+  pane = await mountMap($)
   const text = await texts(pane)
   await pane.unmount()
   expect(text).toContain('Home PC: copied')
@@ -284,10 +299,10 @@ test('a node\'s copy: where the manager folder has no network.json, ~/.claude/di
   expect(text).toContain('this machine counts as the company PC')
   expect(text).toContain('roles: …\\dispatch-network.json (NETWORK view)')
   // The map names the whole path.
-  const map = await $.ui.mount(MAP)
+  const map = await mountMap($)
   expect(await texts(map)).toContain('Roles: C:\\Home\\.claude\\dispatch-network.json')
   await map.unmount()
-  const pane = await $.ui.mount(MAP)
+  const pane = await mountMap($)
   expect(await pane.findAll({ type: 'Button', key: 'map-sync' })).toHaveLength(0)
   await pane.unmount()
 })
@@ -398,7 +413,7 @@ test('macOS head: ⇄ SWITCH under the Home and Company PCs (manager and ssh giv
   await settled()
   await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
   for (let turn = 0; turn < 20; turn++) await settled()
-  let pane = await $.ui.mount(MAP)
+  let pane = await mountMap($)
   const keys = ((await pane.findAll({ type: 'Button' })) as { key?: string }[]).map(one => one.key ?? '')
   expect(keys.filter(key => key.startsWith('map-switch-')).sort()).toEqual([switchKeyOf('company'), switchKeyOf('home')])
   expect(await texts(pane)).toContain('⇄ SWITCH opens a terminal window here (Ghostty where installed)')
@@ -415,7 +430,7 @@ test('macOS head: ⇄ SWITCH under the Home and Company PCs (manager and ssh giv
   expect(ran).toHaveLength(1)
   expect(ran[0]?.slice(0, 6)).toEqual(['open', '-na', 'Ghostty', '--args', '--title=Company PC manager', '-e'])
   expect(ran[0]?.at(-1)).toBe(`powershell -NoProfile -EncodedCommand ${encodedOf(attachScriptOf('1a2b3c4d'))}`)
-  pane = await $.ui.mount(MAP)
+  pane = await mountMap($)
   const said = await texts(pane)
   expect(said).toContain('Company PC: a window opened on its manager (Eric@100.121.7.107, claude attach company-manager, session 1a2b3c4d)')
   expect(said).toContain('Company PC: 1 old entry of company-manager that do not run (9f8e7d6c): REMOVE takes them away (claude rm there)')
@@ -425,7 +440,7 @@ test('macOS head: ⇄ SWITCH under the Home and Company PCs (manager and ssh giv
   for (let turn = 0; turn < 10; turn++) await settled()
   await pane.unmount()
   expect(w.ran.filter(one => one.argv[0] === 'ssh').at(-1)?.stdin).toBe(removeScriptOf('company-manager', ['9f8e7d6c']))
-  pane = await $.ui.mount(MAP)
+  pane = await mountMap($)
   expect(await texts(pane)).toContain('Company PC: 9f8e7d6c: removed 9f8e7d6c')
   expect(((await pane.findAll({ type: 'Button' })) as { key?: string }[]).map(one => one.key ?? '')).not.toContain(removeKeyOf('company'))
   // The Home PC's check says no: said, in amber, and no window.
@@ -433,7 +448,7 @@ test('macOS head: ⇄ SWITCH under the Home and Company PCs (manager and ssh giv
   for (let turn = 0; turn < 10; turn++) await settled()
   await pane.unmount()
   expect(ran).toHaveLength(1)
-  pane = await $.ui.mount(MAP)
+  pane = await mountMap($)
   expect(await texts(pane)).toContain('Home PC: no window opened (home-manager did not wake in the desktop session (a one-off task): is the person logged on at the PC?)')
   // No Ghostty: Terminal.
   isGhostty = false
@@ -442,18 +457,18 @@ test('macOS head: ⇄ SWITCH under the Home and Company PCs (manager and ssh giv
   for (let turn = 0; turn < 10; turn++) await settled()
   await pane.unmount()
   expect(ran.slice(1).map(one => one[0])).toEqual(['open', 'osascript'])
-  pane = await $.ui.mount(MAP)
+  pane = await mountMap($)
   expect(await texts(pane)).toContain('Home PC: a window opened on its manager (wei@100.109.9.36, claude attach home-manager, session 0a0b0c0d)')
   // Narrow: the list, with a ⇄ SWITCH key for each.
   await pane.unmount()
-  pane = await $.ui.mount({ ...MAP, props: { ...MAP.props, bodyColumns: 50 } })
+  pane = await mountMap($, { ...MAP, props: { ...MAP.props, bodyColumns: 50 } })
   expect(((await pane.findAll({ type: 'Button' })) as { key?: string }[]).map(one => one.key ?? '').filter(key => key.startsWith('map-switch-'))).toEqual([switchKeyOf('home'), switchKeyOf('company')])
   await pane.unmount()
   // No manager names: no switch.
   w.setRoles(SETUP)
   await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
   for (let turn = 0; turn < 20; turn++) await settled()
-  pane = await $.ui.mount(MAP)
+  pane = await mountMap($)
   expect(((await pane.findAll({ type: 'Button' })) as { key?: string }[]).filter(one => (one.key ?? '').startsWith('map-switch-'))).toHaveLength(0)
   await pane.unmount()
 })
@@ -502,14 +517,14 @@ test('Windows, the company PC: no switch to itself; the Mac (manager and ssh giv
   await settled()
   await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
   for (let turn = 0; turn < 20; turn++) await settled()
-  let pane = await $.ui.mount(MAP)
+  let pane = await mountMap($)
   expect(((await pane.findAll({ type: 'Button' })) as { key?: string }[]).map(one => one.key ?? '').filter(key => key.startsWith('map-switch-'))).toEqual([switchKeyOf('mac'), switchKeyOf('home')])
   await pane.press({ key: switchKeyOf('mac') })
   for (let turn = 0; turn < 10; turn++) await settled()
   await pane.unmount()
   expect(ran.map(one => one[0])).toEqual(['wt.exe', 'cmd.exe'])
   expect(ran[1]).toEqual(['cmd.exe', '/d', '/c', 'start', 'MacBook manager', 'ssh', '-t', '-C', '-i', '~/.ssh/mac', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=~/.ssh/known_hosts_mac', 'wei@100.64.0.1', "/bin/zsh -lc 'claude attach mac-manager'"])
-  pane = await $.ui.mount(MAP)
+  pane = await mountMap($)
   expect(await texts(pane)).toContain('MacBook: a window opened on its manager (wei@100.64.0.1, claude attach mac-manager)')
   await pane.unmount()
 })
@@ -564,8 +579,9 @@ test('0.1.24: no switch bar; NETWORK opens from the MAP block\'s [⤢ Expand] (a
   w.opened.length = 0
   await pane.press({ key: 'map-block-big' })
   await wait()
-  expect(w.opened).toEqual(['dispatch-map'])
-  expect(lastOpen).toMatchObject({ id: 'dispatch-map', placement: 'full', closeOnEscape: true })
+  // 0.1.25: no second pane (so Claude Code draws no tab row): the DISPATCH pane itself asks for the whole window.
+  expect(w.opened).toEqual(['dispatch'])
+  expect(lastOpen).toMatchObject({ id: 'dispatch', title: 'NETWORK', placement: 'full' })
   await pane.unmount()
   // NETWORK: the figure row (the modules' and the gear), none lit, the rule naming network, then the map.
   pane = await $.ui.mount(MAP)
@@ -573,25 +589,34 @@ test('0.1.24: no switch bar; NETWORK opens from the MAP block\'s [⤢ Expand] (a
   expect(tabs).toEqual(['tab-manager', 'tab-secretary', 'tab-settings'])
   expect(await texts(pane)).toMatch(/── network ─/)
   expect(await clientsOf(pane)).not.toContain('view-switch')
-  // The gear: the map closes and SETTINGS shows.
+  // The gear: the pane goes back to its dock seat (opened again, no placement) and SETTINGS shows; nothing closes.
   await pane.press({ key: 'tab-settings' })
   await wait()
   await pane.unmount()
-  expect(closed).toEqual(['dispatch-map'])
+  expect(closed).toEqual([])
+  expect(lastOpen).toMatchObject({ id: 'dispatch', title: 'DISPATCH' })
+  expect(lastOpen?.placement).toBeUndefined()
   pane = await $.ui.mount(TALL)
   expect(await pane.find({ type: 'Box', key: 'settings-heading' })).toBeDefined()
   await pane.unmount()
   // Escape in the pane (the ui.key hook's test; the harness raises no ui.key): DISPATCH again; elsewhere, or on DISPATCH, the key goes on.
-  expect([escapeTargetOf('dispatch', 'settings'), escapeTargetOf('dispatch', 'dispatch'), escapeTargetOf('dispatch-map', 'settings')]).toEqual(['dispatch', undefined, undefined])
+  expect([escapeTargetOf('dispatch', 'settings'), escapeTargetOf('dispatch', 'mousetest'), escapeTargetOf('dispatch', 'dispatch'), escapeTargetOf('other', 'settings')]).toEqual(['dispatch', 'dispatch', undefined, undefined])
+  // ✕ (the person's close) on NETWORK or MOUSE TEST is back (the ui.close hook's rule; the harness closes as a plugin): elsewhere a close.
+  expect([isCloseBack('dispatch', 'person', 'network'), isCloseBack('dispatch', 'person', 'mousetest'), isCloseBack('dispatch', 'person', 'dispatch'), isCloseBack('dispatch', 'plugin', 'network'), isCloseBack('other', 'person', 'network')]).toEqual([true, true, false, false, false])
   await viewTo($, 'd', TALL)
-  // From NETWORK the Manager's figure: the map closes, DISPATCH shows.
+  // From NETWORK the Manager's figure: the dock seat again, DISPATCH shows.
   await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
   await wait()
   pane = await $.ui.mount(MAP)
   await pane.press({ key: 'tab-manager' })
   await wait()
   await pane.unmount()
-  expect(closed).toEqual(['dispatch-map', 'dispatch-map'])
+  expect(closed).toEqual([])
+  expect(lastOpen).toMatchObject({ id: 'dispatch', title: 'DISPATCH' })
+  pane = await $.ui.mount(TALL)
+  expect(await texts(pane)).toMatch(/── manager ─/)
+  expect(await pane.find({ type: 'Box', key: 'map-block-box' })).toBeDefined()
+  await pane.unmount()
 })
 
 /** The MAP block as Eric's mockup draws it (map-block-mockup.txt), 56 cells inside its frame. */
@@ -684,7 +709,7 @@ test('macOS head: the MAP block in the DISPATCH pane: a click on the Company PC 
   })
   w.setRoles(MANAGED)
   await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
-  await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
+  await rolesRead($)
   for (let turn = 0; turn < 20; turn++) await settled()
   const WIDE = { ...TALL, props: { ...TALL.props, bodyColumns: 64 } }
   const wait = async (): Promise<void> => {
@@ -734,7 +759,7 @@ test('macOS head: the MAP block in the DISPATCH pane: a click on the Company PC 
   w.opened.length = 0
   await pane.press({ key: 'map-block-big' })
   await wait()
-  expect(w.opened).toContain('dispatch-map')
+  expect(lastOpen).toMatchObject({ id: 'dispatch', title: 'NETWORK', placement: 'full' })
   await pane.unmount()
 })
 
@@ -748,7 +773,7 @@ test('macOS head: the MAP block at the default dock width: on top of the DISPATC
   })
   w.setRoles(MANAGED)
   await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
-  await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
+  await rolesRead($)
   for (let turn = 0; turn < 20; turn++) await settled()
   const wait = async (): Promise<void> => {
     for (let turn = 0; turn < 20; turn++) await settled()
@@ -792,7 +817,7 @@ test('macOS head: the MAP block at the default dock width: on top of the DISPATC
   await pane.unmount()
 })
 
-test('0.1.21: leaving the NETWORK view\'s full seat any way (✕, Escape, a dialog: the seat turns dock) closes it, so DISPATCH and its MAP block show again; a dock seat it never left full keeps it; its top line is the legend alone (the bar above names the view); the MAP block has no frame', async ($, on) => {
+test('0.1.21/0.1.25: leaving the NETWORK view\'s full seat any way (Escape, ctrl+x tab, a dialog: the seat turns dock) shows DISPATCH and its MAP block again, the pane kept; a dock seat it never left full keeps it; its top line is the legend alone (the bar above names the view); the MAP block has no frame', async ($, on) => {
   const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro' })
   w.setRoles(SETUP)
   const closed: string[] = []
@@ -807,12 +832,12 @@ test('0.1.21: leaving the NETWORK view\'s full seat any way (✕, Escape, a dial
     for (let turn = 0; turn < 20; turn++) await settled()
   }
   await wait()
-  // Opened in a dock seat and never full (a surface with no full seat): it stays.
+  // Opened in a dock seat and never full (a surface with no full seat): NETWORK stays.
   let pane = await $.ui.mount({ ...MAP, props: { ...MAP.props, placement: 'dock' } })
   await wait()
-  expect(closed).toEqual([])
+  expect(await texts(pane)).toMatch(/── network ─/)
   await pane.unmount()
-  // Full, then the seat turns dock (the person left it): closed.
+  // Full, then the seat turns dock (the person left it): DISPATCH again, under its own title; nothing closes (0.1.25: one pane).
   pane = await $.ui.mount(MAP)
   const all = await texts(pane)
   expect(all).not.toContain('DISPATCH · NETWORK')
@@ -820,8 +845,15 @@ test('0.1.21: leaving the NETWORK view\'s full seat any way (✕, Escape, a dial
   expect(all).toContain('the others')
   await pane.redraw({ ...MAP.props, placement: 'dock' } as never)
   await wait()
-  expect(closed).toEqual(['dispatch-map'])
+  expect(closed).toEqual([])
+  expect(lastOpen).toMatchObject({ id: 'dispatch', title: 'DISPATCH' })
+  expect(lastOpen?.placement).toBeUndefined()
   await pane.unmount()
+  pane = await $.ui.mount(TALL)
+  expect(await texts(pane)).toMatch(/── manager ─/)
+  await pane.unmount()
+  await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
+  await wait()
   // Too narrow for the map: no title chip either.
   pane = await $.ui.mount({ ...MAP, props: { ...MAP.props, bodyColumns: 50 } })
   expect(await texts(pane)).not.toContain('DISPATCH · NETWORK')
@@ -841,7 +873,7 @@ test('0.1.21: the mod\'s own words are English: no CJK in anything the DISPATCH 
   const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro' })
   w.setRoles(MANAGED)
   await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
-  await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
+  await rolesRead($)
   for (let turn = 0; turn < 20; turn++) await settled()
   const wordsOf = async (mount: Parameters<typeof $.ui.mount>[0]): Promise<string[]> => {
     const pane = await $.ui.mount(mount)
@@ -852,7 +884,10 @@ test('0.1.21: the mod\'s own words are English: no CJK in anything the DISPATCH 
 
     return words
   }
-  const words = [...(await wordsOf(TALL)), ...(await wordsOf({ ...TALL, props: { ...TALL.props, bodyColumns: 64 } })), ...(await wordsOf(MAP)), ...(await wordsOf({ ...MAP, props: { ...MAP.props, bodyColumns: 50 } }))]
+  const words = [...(await wordsOf(TALL)), ...(await wordsOf({ ...TALL, props: { ...TALL.props, bodyColumns: 64 } }))]
+  await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
+  for (let turn = 0; turn < 20; turn++) await settled()
+  words.push(...(await wordsOf(MAP)), ...(await wordsOf({ ...MAP, props: { ...MAP.props, bodyColumns: 50 } })))
   // SETTINGS (0.1.22), with the PROXY panel open.
   await viewTo($, 's', TALL)
   const settings = await $.ui.mount(TALL)
@@ -929,7 +964,7 @@ test('0.1.22: SETTINGS: a gear in pixel art (10 × 10 pixels, so four figures fi
   expect(await boxesOf()).toContain('settings-heading')
 })
 
-test('0.1.24: /dispatch mousetest opens a probe pane: each press, held move and release over its region and each press of its three keys is one line in .dispatch/mousetest.log (cells, the pixel fraction where given, the button); English; Escape closes it', async ($, on) => {
+test('0.1.24/0.1.25: /dispatch mousetest shows a probe view in the DISPATCH pane (no second pane): each press, held move and release over its region and each press of its three keys is one line in .dispatch/mousetest.log (cells, the pixel fraction where given, the button); English; a figure goes back', async ($, on) => {
   const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro' })
   w.setRoles(SETUP)
   await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
@@ -939,11 +974,11 @@ test('0.1.24: /dispatch mousetest opens a probe pane: each press, held move and 
   }
   await wait()
   w.opened.length = 0
-  expect((await $.command.run({ command: 'dispatch', args: 'mousetest', ...RUN }))?.text).toContain('MOUSE TEST is open')
-  expect(w.opened).toEqual(['dispatch-mousetest'])
-  expect(lastOpen).toMatchObject({ id: 'dispatch-mousetest', closeOnEscape: true })
-  const PROBE = { ...TALL, requestId: 'dispatch-mousetest' }
-  const pane = await $.ui.mount(PROBE)
+  expect((await $.command.run({ command: 'dispatch', args: 'mousetest', ...RUN }))?.text).toContain('MOUSE TEST shows in the DISPATCH pane')
+  expect(w.opened).toEqual(['dispatch'])
+  expect(lastOpen).toMatchObject({ id: 'dispatch', title: 'DISPATCH' })
+  let pane = await $.ui.mount(TALL)
+  expect(await texts(pane)).toMatch(/── mouse test ─/)
   await pane.pointer({ type: 'down', x: 10, y: 2, button: 'left', in: 'mouse-probe' })
   await pane.pointer({ type: 'move', x: 10, y: 2, button: 'left', in: 'mouse-probe' })
   await pane.pointer({ type: 'move', x: 12, y: 2, in: 'mouse-probe' })
@@ -951,6 +986,12 @@ test('0.1.24: /dispatch mousetest opens a probe pane: each press, held move and 
   await pane.press({ key: 'mouse-key-b' })
   await wait()
   expect(await texts(pane)).not.toMatch(/[\u3000-\u9fff]/)
+  await pane.press({ key: 'tab-manager' })
+  await wait()
+  await pane.unmount()
+  pane = await $.ui.mount(TALL)
+  expect(await pane.findAll({ type: 'Client', key: 'mouse-probe' })).toHaveLength(0)
+  expect(await texts(pane)).toMatch(/── manager ─/)
   await pane.unmount()
   const log = (w.files.get('/Mgr/.dispatch/mousetest.log') ?? '').split('\n').filter(line => line !== '')
   expect(log[0]).toMatch(/^mouse test started /)

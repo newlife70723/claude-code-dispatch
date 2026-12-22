@@ -1,15 +1,14 @@
-// ---- /dispatch mousetest: how a press really arrives (0.1.24) --------------------------------------
+// ---- /dispatch mousetest: how a press really arrives (0.1.24; a view of the DISPATCH pane since 0.1.25) ----
 //
-// A pane for finding why a tap on a MacBook trackpad in Ghostty selects text instead of pressing. It
+// A view for finding why a tap on a MacBook trackpad in Ghostty selects text instead of pressing. It
 // holds a probe region (a Client: every press, held move and release, with the pixel fraction where
 // the terminal gives one) and three plain Buttons that count their presses, as the pane's keys are
 // drawn. Every event goes to <manager folder>/.dispatch/mousetest.log, one line each, so it can be
-// read afterwards. It changes nothing else; Esc closes it.
+// read afterwards. It changes nothing else; Esc, ✕ or a figure goes back to DISPATCH.
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
-import { MUTED, here } from '../core/constants'
+import { MUTED, PANE, TITLE, WIDTH, here } from '../core/constants'
 import { join } from '../core/util'
 
-export const MOUSE_PANE = 'dispatch-mousetest'
 export const PROBE_KEY = 'mouse-probe'
 
 const test = { lines: [] as string[], presses: { a: 0, b: 0, c: 0 } as Record<string, number>, started: 0 }
@@ -23,13 +22,15 @@ async function keep($: EngineInterface, line: string): Promise<void> {
   await $.fs.write(join(here.folder, '.dispatch', 'mousetest.log'), `${test.lines.join('\n')}\n`).catch(() => undefined)
 }
 
-/** Opens the test pane, a fresh log. */
+/** Shows the test in the DISPATCH pane (no second pane, so no tab row), a fresh log. */
 export async function openMouseTest($: EngineInterface): Promise<void> {
   test.lines = []
   test.presses = { a: 0, b: 0, c: 0 }
   test.started = Date.now()
   await keep($, `mouse test started ${new Date(test.started).toISOString()}`)
-  await $.ui.open({ id: MOUSE_PANE, title: 'MOUSE TEST', closeOnEscape: true }).catch(() => undefined)
+  here.view = 'mousetest'
+  await $.ui.open({ id: PANE, title: TITLE, columns: WIDTH, backgroundColor: 'transparent' }).catch(() => undefined)
+  $.ui.invalidate('ui.render')
 }
 
 /** A probe event (a Client message): one log line. True where the message was the probe's. */
@@ -44,7 +45,7 @@ export async function mouseTestMessage($: EngineInterface, element: string, data
   return true
 }
 
-/** The test pane. */
+/** The test view, under the figure row. */
 export function drawMouseTest($: EngineInterface, e: RenderInput<'Pane'>): RenderElement {
   const { Box, Text, Button } = $.ui.resolve(e)
   const { Client } = $.ui.resolve(e) as unknown as { Client: (props: Record<string, unknown>) => RenderElement }
@@ -59,9 +60,8 @@ export function drawMouseTest($: EngineInterface, e: RenderInput<'Pane'>): Rende
   )
 
   return (
-    <Box flexDirection="column" paddingX={2} paddingY={1}>
-      <Text weight="bold">MOUSE TEST</Text>
-      <Text color={MUTED} wrap="wrap">Tap the blue area a few times with the trackpad, then click it, then tap each KEY. If text gets selected instead, note where. Every event is written to .dispatch/mousetest.log in the manager folder. Esc closes.</Text>
+    <Box flexDirection="column">
+      <Text color={MUTED} wrap="wrap">Tap the blue area a few times with the trackpad, then click it, then tap each KEY. If text gets selected instead, note where. Every event is written to .dispatch/mousetest.log in the manager folder. Esc or ✕ goes back.</Text>
       <Box key="probe-gap" height={1} />
       <Client key={PROBE_KEY} module="./mousetestclient.tsx" width={width} height={5} props={{ columns: width, rows: 5 }} />
       <Box key="keys-gap" height={1} />

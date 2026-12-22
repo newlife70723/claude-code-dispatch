@@ -1,6 +1,6 @@
 // ---- the network map: what it shows, laid out on the terminal's cells --------------------
 //
-// The map (/dispatch map, the MAP block's [⤢ Expand], or NETWORK on the switch bar) fills the whole terminal
+// The map (/dispatch map or the MAP block's [⤢ Expand]: the DISPATCH pane over the whole window) fills the whole terminal
 // with the person's machines: each a pixel picture (half blocks, as the tab
 // icons), its name and role under it, the HEAD on top with a crown, every
 // other machine a NODE in a row under it, and the links between them (SSH

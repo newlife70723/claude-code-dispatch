@@ -1,5 +1,5 @@
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
-import { AMBER, MUTED, WIDTH, here } from '../core/constants'
+import { AMBER, MUTED, PANE, TITLE, WIDTH, here } from '../core/constants'
 import { shell } from './state'
 import { errorTextOf } from '../core/refs'
 import { CALM, FRAME_CELLS, TRACK } from '../core/constants'
@@ -11,7 +11,8 @@ import { PANE_DIM, SNAKE_COLOUR, SNAKE_STEP_MS, TAB_GAP } from '../core/constant
 import { LIT, badgeTextOf, litOf, pixelCellsOf, pixelLinesOf, snakeAtOf, trimRunsOf } from '../core/draw'
 import { designKitOf } from './kit'
 import { managerViewOf } from '../manager/view'
-import { MAP_PANE } from '../manager/map'
+import { backToDock, drawMap, leftFullSeat } from '../manager/map'
+import { drawMouseTest } from '../manager/mousetest'
 
 /**
  * The shell: the whole DISPATCH pane. The gap round it (two cells each side,
@@ -76,17 +77,26 @@ type TabLike = Pick<ModuleContract, 'id' | 'title' | 'label' | 'icon' | 'pixels'
 /** The gear's tab: a peer of the modules' figures (hooks/manager/settings.tsx GEAR_ICON), not a module. */
 const SETTINGS_TAB: TabLike = { id: 'settings', title: 'settings', label: 'Settings', icon: '✻', pixels: GEAR_ICON }
 
-/** NETWORK's place in the figure row (0.1.24): no figure of its own (it opens from the MAP block's [⤢ Expand] alone); the rule names it. */
+/** NETWORK's and MOUSE TEST's places in the figure row: no figure of their own; the rule names them. */
 const NETWORK_TAB: TabLike = { id: 'network', title: 'network', label: 'Network', icon: '≡' }
+const MOUSE_TAB: TabLike = { id: 'mousetest', title: 'mouse test', label: 'Mouse test', icon: '◎' }
 
 /**
- * The whole DISPATCH pane; with `network` (0.1.24), the NETWORK view: the same figure row over the map, none
- * of the figures lit and the rule saying network. A figure pressed there closes the map and shows its view.
+ * The whole DISPATCH pane. Since 0.1.25 it is the only pane: NETWORK (the map, over the whole window) and
+ * MOUSE TEST are views of it, so Claude Code never draws its tab row for the mod. Over them the same figure
+ * row, none lit and the rule naming the view; a figure pressed there shows its view in the dock again.
  */
-export function drawPane($: EngineInterface, e: RenderInput<'Pane'>, network?: RenderElement): RenderElement {
+export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElement {
     const ui = $.ui.resolve(e)
     const { Box, Text, Button } = ui
     const room = Math.max(24, (e.props as { bodyColumns?: number }).bodyColumns ?? WIDTH)
+    // Left the whole window (Escape, ctrl+x tab, a dialog): NETWORK goes with it.
+    if (leftFullSeat(e.props.placement) && here.view === 'network') {
+      here.view = 'dispatch'
+      void $.ui.open({ id: PANE, title: TITLE, columns: WIDTH, backgroundColor: 'transparent' }).catch(() => undefined)
+    }
+    const isFull = e.props.placement === 'full'
+    const network = here.view === 'network' ? drawMap($, e) : here.view === 'mousetest' ? drawMouseTest($, e) : undefined
     const isNetwork = network !== undefined
     // The Manager, where it is on, may answer a gate view (no folder chosen yet, or not the manager session), drawn alone.
     const view = !isNetwork && isModuleOn(MANAGER_ID) ? managerViewOf($, e, designKitOf(ui), room) : undefined
@@ -123,7 +133,7 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>, network?: R
     const hasGear = (view !== undefined || isNetwork) && isModuleOn(MANAGER_ID)
     const isSettings = !isNetwork && hasGear && here.view === 'settings'
     const tabs: TabLike[] = [...modules, ...(hasGear ? [SETTINGS_TAB] : [])]
-    const chosen: TabLike | undefined = isNetwork ? NETWORK_TAB : isSettings ? SETTINGS_TAB : (modules.find(one => one.id === shell.tab) ?? modules[0])
+    const chosen: TabLike | undefined = isNetwork ? (here.view === 'mousetest' ? MOUSE_TAB : NETWORK_TAB) : isSettings ? SETTINGS_TAB : (modules.find(one => one.id === shell.tab) ?? modules[0])
     // Icons (pixels in half blocks) where every module's column fits (as wide as its label would be, and a gap each); a narrower pane gets one glyph per tab.
     const iconWidthOf = (one: TabLike): number | undefined => (one.pixels === undefined ? undefined : pixelCellsOf(one.pixels))
     const tabCells = tabs.map(one => {
@@ -151,8 +161,13 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>, network?: R
 
             return (
               <Button key={`tab-${one.id}`} plain label={one.id === SETTINGS_TAB.id ? 'Show the settings' : `Show the ${one.title} tab${badge === '' ? '' : ` (${badge} waiting)`}`} onPress={() => {
-                // The gear shows SETTINGS; a module's figure leaves it (the Manager's shows DISPATCH again). From NETWORK, either closes the map first.
-                if (isNetwork) void $.ui.close({ id: MAP_PANE }).catch(() => undefined)
+                // The gear shows SETTINGS; a module's figure leaves it (the Manager's shows DISPATCH again). From NETWORK or MOUSE TEST, or the whole window, the pane goes back to its dock seat.
+                if (isNetwork || isFull) {
+                  if (one.id !== SETTINGS_TAB.id) void chooseTab($, one.id).catch(() => undefined)
+                  void backToDock($, one.id === SETTINGS_TAB.id ? 'settings' : 'dispatch')
+
+                  return
+                }
                 if (one.id === SETTINGS_TAB.id) {
                   here.view = 'settings'
                   $.ui.invalidate('ui.render')
@@ -206,7 +221,7 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>, network?: R
         return <Text color={AMBER} wrap="wrap">{`The ${chosen.title} tab could not be drawn: ${errorTextOf(error)}`}</Text>
       }
     })()
-    // NETWORK: the figure row over the map.
+    // NETWORK or MOUSE TEST: the figure row over the view.
     if (isNetwork) {
       return (
         <Box key="pane-frame" flexDirection="column" paddingX={2} paddingY={1}>

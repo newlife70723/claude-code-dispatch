@@ -1,29 +1,26 @@
-// ---- the network map's pane: the whole terminal --------------------------------------------
+// ---- NETWORK: the network map, the DISPATCH pane over the whole window (0.1.25) -----------------
 //
-// Opened by /dispatch map or the MAP block's [⤢ Expand] (both the person's), with
-// placement 'full' and closeOnEscape: the engine gives it the whole terminal
-// (one row stays its own) and Escape closes it. It draws layoutOf's cells
-// (hooks/core/network.tsx), the machine pressed, and under the map the roles
-// file: where it is read, ACCEPT while a change waits, SYNC on the head. ⇄ SWITCH under
-// a machine opens a terminal window on its manager (hooks/core/switch.tsx).
+// Opened by /dispatch map or the MAP block's [⤢ Expand] (both the person's): the DISPATCH pane itself
+// shows the map and asks for placement 'full', so no second pane opens and Claude Code draws no tab
+// row. The engine gives it the whole terminal (one row stays its own); Escape, a figure or ✕ brings
+// it back to its dock seat and DISPATCH. It draws layoutOf's cells (hooks/core/network.tsx), the
+// machine pressed, and under the map the roles file: where it is read, ACCEPT while a change waits,
+// SYNC on the head. ⇄ SWITCH under a machine opens a terminal window on its manager (hooks/core/switch.tsx).
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 import type { Cell } from '../core/network'
 import { SWITCH_LABEL, layoutOf, listLinesOf } from '../core/network'
 import { oldEntriesNow, removeKeyOf, removeOld, switchKeyOf, switchTo, switchableNow, switchedNow } from '../core/switch'
 import { ACCEPT_KEY, SYNC_KEY, acceptRoles, isSyncingNow, networkNow, readRoles, rolesFreedNow, rolesPathNow, syncRoles, syncedNow } from '../core/roles'
 import { isOldCompanyMachine } from '../core/proxy'
-import { AMBER, CALM, INK, MUTED, TRACK, here } from '../core/constants'
+import { AMBER, CALM, INK, MUTED, PANE, TITLE, WIDTH, here } from '../core/constants'
 import { join } from '../core/util'
-
-/** The map pane's id. */
-export const MAP_PANE = 'dispatch-map'
 
 const view = { shown: undefined as string | undefined, wasFull: false }
 
 /**
- * Leaving the map's full seat any way (✕, Escape, ctrl+x tab, a dialog) would leave it a tab in the
- * dock in front of DISPATCH: it closes instead, so DISPATCH and its MAP block are shown again. The
- * engine draws the pane again when its seat changes; `placement` says the seat.
+ * Leaving the full window any way (Escape, ctrl+x tab, a dialog) returns the DISPATCH pane to its dock seat,
+ * which no hook can stop: the NETWORK view goes with it, so DISPATCH and its MAP block show again. The engine
+ * draws the pane again when its seat changes; `placement` says the seat. True once, as it leaves.
  */
 export function leftFullSeat(placement: string): boolean {
   if (placement === 'full') {
@@ -38,23 +35,36 @@ export function leftFullSeat(placement: string): boolean {
 }
 
 /**
- * Opens the map over the whole terminal (Escape closes it), then reads the
- * roles file and draws it again. The open comes first, in the person's own
- * press or command: an open made later counts as unasked and earns no full
- * seat. An open without `wait` resolves once placed.
+ * NETWORK (0.1.25): the DISPATCH pane itself shows the map and asks for the whole window, so no second
+ * pane opens and Claude Code draws no tab row. The open comes first, in the person's own press or
+ * command (an open made later counts as unasked and earns no full seat); then the roles file is read.
  */
 export async function openMap($: EngineInterface): Promise<void> {
   view.wasFull = false
-  const opened = $.ui.open({ id: MAP_PANE, title: 'NETWORK', placement: 'full', closeOnEscape: true, backgroundColor: 'transparent' }).catch(() => undefined)
+  here.view = 'network'
+  const opened = $.ui.open({ id: PANE, title: 'NETWORK', placement: 'full', backgroundColor: 'transparent' }).catch(() => undefined)
   await readRoles($, isOldCompanyMachine()).catch(() => undefined)
   await opened
+  $.ui.invalidate('ui.render')
+}
+
+/** ✕ (the person's close) on NETWORK or MOUSE TEST is "back": the DISPATCH pane stays and shows DISPATCH in the dock. */
+export const isCloseBack = (id: string, kind: string, view: string): boolean => id === PANE && kind === 'person' && (view === 'network' || view === 'mousetest')
+
+/**
+ * Back from NETWORK (or MOUSE TEST) to a view of the DISPATCH pane: the pane is opened again with no
+ * placement, which asks for its dock seat again (each open sets the seat anew), under its own title.
+ */
+export async function backToDock($: EngineInterface, to: 'dispatch' | 'settings'): Promise<void> {
+  view.wasFull = false
+  here.view = to
+  await $.ui.open({ id: PANE, title: TITLE, columns: WIDTH, backgroundColor: 'transparent' }).catch(() => undefined)
   $.ui.invalidate('ui.render')
 }
 
 /** The map pane's content, under the figure row the shell draws over it (drawPane's NETWORK). */
 export function drawMap($: EngineInterface, e: RenderInput<'Pane'>): RenderElement {
   const { Box, Text, Button } = $.ui.resolve(e)
-  if (leftFullSeat(e.props.placement)) void $.ui.close({ id: MAP_PANE }).catch(() => undefined)
   // The body less the shell's gap each side.
   const width = Math.max(20, e.props.bodyColumns - 4)
   const net = networkNow()
@@ -119,7 +129,7 @@ export function drawMap($: EngineInterface, e: RenderInput<'Pane'>): RenderEleme
     <Box flexDirection="column">
       {cells === undefined ? (
         <Box flexDirection="column">
-          <Text color={MUTED} wrap="wrap">{`Too narrow for the map (it needs ${Math.max(60, 30 * (net.machines.length - 1))} columns): one line a machine. Esc closes.`}</Text>
+          <Text color={MUTED} wrap="wrap">{`Too narrow for the map (it needs ${Math.max(60, 30 * (net.machines.length - 1))} columns): one line a machine. Esc goes back.`}</Text>
           {listLinesOf(net).map((line, at) => (
             <Text key={`map-list-${at}`} color={at === 0 ? AMBER : undefined} wrap="wrap">{`${at === 0 ? '★' : '·'} ${line}`}</Text>
           ))}
