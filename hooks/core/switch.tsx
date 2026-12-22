@@ -2,16 +2,22 @@
 //
 // README, Network map (Switch). A machine with a manager session name ("manager" in
 // network.json) and an ssh entry, other than this one, gets ⇄ SWITCH under its name.
-// The person's press opens a new terminal window here (Terminal on a Mac; Windows
-// Terminal, else a console window, on Windows) that runs ssh -t to that machine and
-// `claude attach <manager>` there: the person is put in front of that manager and
-// presses its keys there. Nothing is pressed or sent for them; the window is all.
+// The person's press opens a new terminal window here (Ghostty where installed, else
+// Terminal, on a Mac; Windows Terminal, else a console window, on Windows) that runs
+// ssh -t -C to that machine and `claude attach` there: the person is put in front of that
+// manager and presses its keys there. Nothing is pressed or sent for them.
+// A Windows machine first gets a check over SSH (hooks/core/desktop.tsx): its manager must
+// run as a background session in the desktop session; where it does not run, it is woken
+// there by a scheduled task, never over SSH. The window then attaches to that session by
+// its id (the name may also be on a foreground session), only while the service still runs
+// in the desktop session. Old entries of that name are offered for REMOVE.
 import type { EngineInterface, UiPressArgument } from 'claude-code'
 import type { Machine, SshWay } from './network'
 import { hostKeyOf } from './network'
 import { hostNow, networkNow } from './roles'
 import { here } from './constants'
 import { isWindowsPath } from './util'
+import { STDIN_RUNNER, attachScriptOf, encodedOf, isEntryId, prepareScriptOf, removeScriptOf } from './desktop'
 
 /** The press key of a machine's ⇄ SWITCH in the map. */
 export const switchKeyOf = (id: string): string => `map-switch-${id}`
@@ -22,36 +28,60 @@ export const isManagerName = (name: string): boolean => /^[A-Za-z0-9][A-Za-z0-9.
 /** Nothing that ssh would read as an option or a second host, nor a shell would split. */
 const isPlain = (text: string): boolean => text !== '' && !text.startsWith('-') && !/[\s"'`;|&<>$%^()]/.test(text)
 
+const isPlainWay = (way: SshWay): boolean => isPlain(way.address) && isPlain(way.user) && (way.key === '' || isPlain(way.key)) && (way.knownHosts === '' || isPlain(way.knownHosts))
+
+/** ssh's fixed options: its key alone, known hosts only, a time limit. */
+const sshOptionsOf = (way: SshWay): string[] => [
+  ...(way.key === '' ? [] : ['-i', way.key, '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none']),
+  '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=yes',
+  ...(way.knownHosts === '' ? [] : ['-o', `UserKnownHostsFile=${way.knownHosts}`]),
+]
+
 /**
- * The ssh call that attaches to a machine's manager: -t (a terminal there), the same fixed
- * options as SYNC (known hosts only, its key alone, a time limit) but no BatchMode, so a key's
- * passphrase or a password can be asked in the window. Undefined where the entry is not plain.
+ * The ssh call that attaches to a machine's manager (a Mac: its name; Windows: the session id
+ * the check gave): -t (a terminal there), -C (the screen's redraws are many; compressed they
+ * cross a slow link sooner), the same fixed options as SYNC but no BatchMode, so a key's
+ * passphrase or a password can be asked in the window. On Windows the attach runs only
+ * while the background service runs in the desktop session (else it would start it in
+ * session 0). Undefined where the entry is not plain.
  */
-export function attachArgvOf(way: SshWay, manager: string): string[] | undefined {
-  if (!isManagerName(manager) || !isPlain(way.address) || !isPlain(way.user) || (way.key !== '' && !isPlain(way.key)) || (way.knownHosts !== '' && !isPlain(way.knownHosts))) return undefined
+export function attachArgvOf(way: SshWay, target: string): string[] | undefined {
+  if (!isManagerName(target) || !isPlainWay(way)) return undefined
 
   return [
     'ssh',
     '-t',
-    ...(way.key === '' ? [] : ['-i', way.key, '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none']),
-    '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=yes',
-    ...(way.knownHosts === '' ? [] : ['-o', `UserKnownHostsFile=${way.knownHosts}`]),
+    '-C',
+    ...sshOptionsOf(way),
     `${way.user}@${way.address}`,
     // A Mac's ssh command runs in a shell that has not read the login files: a login zsh finds claude.
-    way.os === 'mac' ? `/bin/zsh -lc 'claude attach ${manager}'` : `claude attach ${manager}`,
+    way.os === 'mac' ? `/bin/zsh -lc 'claude attach ${target}'` : `powershell -NoProfile -EncodedCommand ${encodedOf(attachScriptOf(target))}`,
   ]
+}
+
+/** The ssh call that runs a PowerShell script from standard input on a Windows machine: no prompt (BatchMode), no terminal. */
+export function scriptArgvOf(way: SshWay): string[] | undefined {
+  if (!isPlainWay(way) || way.os !== 'windows') return undefined
+
+  return ['ssh', ...sshOptionsOf(way), '-o', 'BatchMode=yes', `${way.user}@${way.address}`, STDIN_RUNNER]
 }
 
 /** One word for a POSIX shell: single-quoted where it holds anything but plain characters. */
 const shellWordOf = (word: string): string => (/^[A-Za-z0-9@%+=:,./_~-]+$/.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`)
 
 /**
- * The ways to open the window, tried in order until one starts: on a Mac, Terminal (the
- * command given as osascript's argument, never written into the script); on Windows, Windows
- * Terminal in a new window, else a console window by `start`.
+ * The ways to open the window, tried in order until one starts: on a Mac, Ghostty (a new
+ * window, the command its -e words; `open` fails where it is not installed), else Terminal
+ * (the command given as osascript's argument, never written into the script); on Windows,
+ * Windows Terminal in a new window, else a console window by `start`.
  */
 export function windowArgvsOf(attach: string[], title: string, isWindows: boolean): string[][] {
-  if (!isWindows) return [['osascript', '-e', 'on run argv', '-e', 'tell application "Terminal"', '-e', 'activate', '-e', 'do script (item 1 of argv)', '-e', 'end tell', '-e', 'end run', attach.map(shellWordOf).join(' ')]]
+  if (!isWindows) {
+    return [
+      ['open', '-na', 'Ghostty', '--args', `--title=${title}`, '-e', ...attach],
+      ['osascript', '-e', 'on run argv', '-e', 'tell application "Terminal"', '-e', 'activate', '-e', 'do script (item 1 of argv)', '-e', 'end tell', '-e', 'end run', attach.map(shellWordOf).join(' ')],
+    ]
+  }
 
   return [
     ['wt.exe', '-w', 'new', '--title', title, ...attach],
@@ -69,29 +99,83 @@ export function switchableNow(): Set<string> {
   return new Set(networkNow().machines.filter(one => one.manager !== undefined && one.ssh !== undefined && !isThisMachine(one) && attachArgvOf(one.ssh, one.manager) !== undefined).map(one => one.id))
 }
 
-const switches = { said: [] as string[] }
+const switches = { said: [] as string[], old: undefined as { id: string; ids: string[] } | undefined }
 
 /** What the last ⇄ SWITCH did, a line. */
 export const switchedNow = (): string[] => switches.said
+
+/** The old entries of the manager the last ⇄ SWITCH found (Windows): REMOVE takes them away. */
+export const oldEntriesNow = (): { id: string; ids: string[] } | undefined => switches.old
+
+/** The press key of REMOVE (the old entries of a machine's manager). */
+export const removeKeyOf = (id: string): string => `map-remove-${id}`
+
+/** A failed run's first line. */
+const reasonOf = (ran: { exitCode: number; stdout: string; stderr: string }): string => (ran.stderr.trim().split(/\r?\n/)[0] ?? '') || `exit ${ran.exitCode}`
+
+/** What the Windows check said: the session to attach to and the old entries, or why not. */
+export function preparedOf(stdout: string): { id: string; old: string[] } | { why: string } | undefined {
+  const line = stdout.split(/\r?\n/).map(one => one.trim()).filter(one => one.startsWith('SWITCH-')).at(-1)
+  if (line === undefined) return undefined
+  if (line.startsWith('SWITCH-NO ')) return { why: line.slice('SWITCH-NO '.length) }
+  const [, id = '', old = ''] = line.split(' ')
+  if (!line.startsWith('SWITCH-OK ') || !isEntryId(id)) return undefined
+
+  return { id, old: old.split(',').filter(isEntryId) }
+}
 
 /** ⇄ SWITCH, the person's press in the map: opens the window on that machine's manager. Anything but that key's own press does nothing. */
 export async function switchTo($: EngineInterface, press: UiPressArgument | undefined, id: string): Promise<boolean> {
   if (press?.element !== switchKeyOf(id) || !switchableNow().has(id)) return false
   const machine = networkNow().machines.find(one => one.id === id)
-  const attach = machine?.ssh === undefined || machine.manager === undefined ? undefined : attachArgvOf(machine.ssh, machine.manager)
-  if (machine === undefined || attach === undefined) return false
+  if (machine?.ssh === undefined || machine.manager === undefined) return false
+  switches.old = undefined
+  // Windows: the manager in the desktop session first (woken there by a task where it does not run); the window attaches to that session.
+  let target = machine.manager
+  if (machine.ssh.os === 'windows') {
+    const argv = scriptArgvOf(machine.ssh)
+    if (argv === undefined) return false
+    switches.said = [`${machine.name}: checking its manager…`]
+    const ran = await $.process.run(argv, { stdin: prepareScriptOf(machine.manager), timeoutMs: 90_000 }).catch((error: unknown) => ({ exitCode: -1, stdout: '', stderr: error instanceof Error ? error.message : String(error) }))
+    const prepared = preparedOf(ran.stdout)
+    if (prepared === undefined || 'why' in prepared) {
+      switches.said = [`${machine.name}: no window opened (${prepared === undefined ? reasonOf(ran) : prepared.why})`]
+
+      return true
+    }
+    target = prepared.id
+    if (prepared.old.length > 0) switches.old = { id, ids: prepared.old }
+  }
+  const attach = attachArgvOf(machine.ssh, target)
+  if (attach === undefined) return false
   const title = `${machine.name} manager`
   let last = ''
   for (const argv of windowArgvsOf(attach, title, here.folder !== undefined && isWindowsPath(here.folder))) {
     const ran = await $.process.run(argv, { timeoutMs: 15_000 }).catch((error: unknown) => ({ exitCode: -1, stdout: '', stderr: error instanceof Error ? error.message : String(error) }))
     if (ran.exitCode === 0) {
-      switches.said = [`${machine.name}: a window opened on its manager (${machine.ssh?.user}@${machine.ssh?.address}, claude attach ${machine.manager})`]
+      switches.said = [`${machine.name}: a window opened on its manager (${machine.ssh.user}@${machine.ssh.address}, claude attach ${target === machine.manager ? target : `${machine.manager}, session ${target}`})`]
+      if (switches.old !== undefined) switches.said.push(`${machine.name}: ${switches.old.ids.length} old ${switches.old.ids.length === 1 ? 'entry' : 'entries'} of ${machine.manager} that do not run (${switches.old.ids.join(', ')}): REMOVE takes them away (claude rm there)`)
 
       return true
     }
-    last = (ran.stderr.trim().split(/\r?\n/)[0] ?? '') || `exit ${ran.exitCode}`
+    last = reasonOf(ran)
   }
   switches.said = [`${machine.name}: no window opened (${last})`]
+
+  return true
+}
+
+/** REMOVE, the person's press: the old entries the last ⇄ SWITCH found on that machine, each only where it still does not run. */
+export async function removeOld($: EngineInterface, press: UiPressArgument | undefined, id: string): Promise<boolean> {
+  const old = switches.old
+  if (press?.element !== removeKeyOf(id) || old?.id !== id) return false
+  const machine = networkNow().machines.find(one => one.id === id)
+  const argv = machine?.ssh === undefined ? undefined : scriptArgvOf(machine.ssh)
+  if (machine?.manager === undefined || argv === undefined) return false
+  const ran = await $.process.run(argv, { stdin: removeScriptOf(machine.manager, old.ids), timeoutMs: 60_000 }).catch((error: unknown) => ({ exitCode: -1, stdout: '', stderr: error instanceof Error ? error.message : String(error) }))
+  const lines = ran.stdout.split(/\r?\n/).map(one => one.trim()).filter(one => old.ids.some(entry => one.startsWith(`${entry}:`)))
+  switches.old = undefined
+  switches.said = lines.length > 0 ? lines.map(line => `${machine.name}: ${line}`) : [`${machine.name}: old entries not removed (${reasonOf(ran)})`]
 
   return true
 }

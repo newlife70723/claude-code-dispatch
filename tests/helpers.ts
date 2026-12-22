@@ -4,6 +4,7 @@
 import { test as engineTest } from 'claude-code/testing'
 import type { TestBody, TestOptions, TestRest } from 'claude-code/testing'
 import type { TaskMarks } from '../types'
+import { SELF_PS, encodedOf } from '../hooks/core/desktop'
 
 
 /** The fields an agent of $.agent.list() carries since Claude Code 2.1.347 that the tests do not look at. */
@@ -199,6 +200,17 @@ export function briefFiles(): Files {
 /** A repo as git status sees it: files not committed, and commits ahead of the upstream (none: no upstream). */
 export type Repo = { changes: string[]; ahead: number | 'no upstream'; onOrigin?: number }
 
+/**
+ * `git status --porcelain=v1` as git writes it: with -z, each entry as it is and ended by NUL;
+ * without, one per line, and a path with a byte over 0x7f quoted in octal escapes (core.quotePath's default).
+ */
+function statusOutOf(args: readonly string[], entries: readonly string[]): string {
+  if (args.includes('-z')) return entries.map(entry => `${entry}\0`).join('')
+  const quoted = (path: string): string => (/[^\x20-\x7e]/.test(path) ? `"${[...new TextEncoder().encode(path)].map(byte => (byte > 0x7e || byte < 0x20 ? `\\${byte.toString(8)}` : String.fromCharCode(byte))).join('')}"` : path)
+
+  return entries.map(entry => `${entry.slice(0, 3)}${quoted(entry.slice(3))}`).join('\n')
+}
+
 /** git as the pane asks it (`status --porcelain=v2 --branch`), answering from `repo` as it is at the call; every call is kept. `onOrigin`: origin has the branch, this many commits behind HEAD (no upstream set). */
 export function git(on: Parameters<TestBody>[1], repo: Repo, calls: string[][] = []): void {
   on('process.run', (_, e) => {
@@ -280,7 +292,7 @@ export function planGit(on: Parameters<TestBody>[1], state: { head: string; bran
     // Changed files are in the index and on disk; `staged` were removed by git rm (in HEAD only), `removed` were deleted on disk (still in the index).
     const [staged, removed] = [state.staged ?? [], state.removed ?? []]
     const asked = args.slice(args.indexOf('--') + 1)
-    if (line.startsWith('status --porcelain=v1')) return ok([...state.changes.map(path => ` M ${path}`), ...staged.map(path => `D  ${path}`), ...removed.map(path => ` D ${path}`)].join('\n'))
+    if (line.startsWith('status --porcelain=v1')) return ok(statusOutOf(args, [...state.changes.map(path => ` M ${path}`), ...staged.map(path => `D  ${path}`), ...removed.map(path => ` D ${path}`)]))
     // A planned path takes the file itself, or the files in a planned folder.
     const isAsked = (path: string): boolean => asked.some(one => path === one || path.startsWith(`${one}/`))
     if (args[0] === 'ls-files') return ok([...state.changes, ...removed].filter(isAsked).map(path => `${path}\0`).join(''))
@@ -381,7 +393,7 @@ export const CA_SESSION = '1a2b3c4d-1111-2222-3333-444455556666'
  * sessions (`claude agents --json`), `--bg` starting or waking one, `stop`
  * ending one; sends, prompts, registered tools and commands are kept.
  */
-export function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; untrustedRepos?: string[]; moveFails?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string; pickFails?: string; env?: Record<string, string>; git?: { branch: string; head: string }; drops?: string[]; toasts?: string[]; fill?: () => number; lostStarts?: () => boolean } = {}) {
+export function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; untrustedRepos?: string[]; moveFails?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string; pickFails?: string; env?: Record<string, string>; git?: { branch: string; head: string }; drops?: string[]; toasts?: string[]; fill?: () => number; lostStarts?: () => boolean; windowsSessions?: () => string } = {}) {
   const store = options.store ?? new Map<string, unknown>()
   if (!store.has('executor-mode')) store.set('executor-mode', 'session')
   engine(on, files, root, [], store, [], options.toasts ?? [], [], [], options.env)
@@ -426,6 +438,8 @@ export function sessionEngine(on: Parameters<TestBody>[1], root: string, files: 
     if (command === 'osascript' && script.includes('choose folder')) return options.pickFails === undefined ? answer(`${options.picked ?? ''}/\n`) : { value: { ...answer('', 1).value, stderr: options.pickFails } }
     if (command === '/bin/mkdir' || command === 'osascript') return answer('')
     // The folder window answers the folder picked; any other PowerShell (the trust window) just runs.
+    // The Windows session check before a start or wake (hooks/core/desktop.tsx): what this test says, else nothing seen.
+    if (command === 'powershell.exe' && e.argv.includes(encodedOf(SELF_PS))) return answer(options.windowsSessions?.() ?? '')
     if (command !== 'claude') return command === 'powershell.exe' ? answer(e.argv.join(' ').includes('FolderBrowserDialog') ? `${options.picked ?? ''}\r\n` : '') : answer('', 1)
     if (args[0] === 'agents') return answer(JSON.stringify(listed))
     if (args[0] === 'stop') {
@@ -572,7 +586,7 @@ export function twoRepoGit(
 
       return ok('')
     }
-    if (line.startsWith('status --porcelain=v1')) return ok(repo.changes.map(path => ` M ${path}`).join('\n'))
+    if (line.startsWith('status --porcelain=v1')) return ok(statusOutOf(args, repo.changes.map(path => ` M ${path}`)))
     if (args[0] === 'ls-files' || args[0] === 'ls-tree') return ok(repo.changes.filter(path => asked.includes(path)).map(path => `${path}\0`).join(''))
     if (args[0] === 'hash-object') return ok(`${blobOf(asked[0] ?? '')}\n`)
     if (args[0] === 'add') return ok('')

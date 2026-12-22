@@ -9,7 +9,7 @@
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 import type { Cell } from '../core/network'
 import { SWITCH_LABEL, layoutOf, listLinesOf } from '../core/network'
-import { switchKeyOf, switchTo, switchableNow, switchedNow } from '../core/switch'
+import { oldEntriesNow, removeKeyOf, removeOld, switchKeyOf, switchTo, switchableNow, switchedNow } from '../core/switch'
 import { ACCEPT_KEY, SYNC_KEY, acceptRoles, isSyncingNow, networkNow, readRoles, rolesFreedNow, rolesPathNow, syncRoles, syncedNow } from '../core/roles'
 import { isOldCompanyMachine } from '../core/proxy'
 import { AMBER, CALM, INK, MUTED, here } from '../core/constants'
@@ -54,6 +54,8 @@ export function drawMap($: EngineInterface, e: RenderInput<'Pane'>): RenderEleme
     return (
       <Button key={switchKeyOf(id)} plain label={`Open a terminal window on ${name}'s manager (ssh, claude attach)`} onPress={press => {
         void switchTo($, press, id).then(redraw)
+        // A Windows machine is checked first (seconds): "checking its manager…" meanwhile.
+        redraw()
       }}>
         {inside}
       </Button>
@@ -138,10 +140,25 @@ export function drawMap($: EngineInterface, e: RenderInput<'Pane'>): RenderEleme
             <Text color={MUTED}>copies network.json to the other machines (ssh), as ~/.claude/dispatch-network.json</Text>
           </Box>
         )}
-        {switchable.size > 0 && <Text color={MUTED} wrap="wrap">{'⇄ SWITCH opens a terminal window here on that machine\'s manager session (ssh, claude attach); you press its keys there. Leaving: ← or ctrl+z, then close the window.'}</Text>}
+        {switchable.size > 0 && <Text color={MUTED} wrap="wrap">{'⇄ SWITCH opens a terminal window here (Ghostty where installed) on that machine\'s manager session (ssh, claude attach); you press its keys there. A Windows PC\'s manager is checked first and, where it does not run, woken in its desktop session. Leaving: ← or ctrl+z, then close the window.'}</Text>}
         {switchedNow().map((line, at) => (
-          <Text key={`map-switched-${at}`} color={/: a window opened/.test(line) ? MUTED : AMBER} wrap="wrap">{`  ${line}`}</Text>
+          <Text key={`map-switched-${at}`} color={/: (a window opened|checking|[0-9a-f]{8,}: removed)/.test(line) ? MUTED : AMBER} wrap="wrap">{`  ${line}`}</Text>
         ))}
+        {(() => {
+          const old = oldEntriesNow()
+          if (old === undefined) return null
+
+          return (
+            <Box flexDirection="row" columnGap={1}>
+              <Button key={removeKeyOf(old.id)} plain label={`Remove the old entries of that manager (claude rm ${old.ids.join(' ')} over SSH; one that runs is left)`} onPress={press => {
+                void removeOld($, press, old.id).then(redraw)
+              }}>
+                <Text backgroundColor={AMBER} color={INK} weight="bold">{' REMOVE '}</Text>
+              </Button>
+              <Text color={MUTED}>{old.ids.join(', ')}</Text>
+            </Box>
+          )
+        })()}
         {syncedNow().map((line, at) => (
           <Text key={`map-synced-${at}`} color={/: copied$/.test(line) ? MUTED : AMBER} wrap="wrap">{`  ${line}`}</Text>
         ))}

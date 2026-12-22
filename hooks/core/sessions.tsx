@@ -7,6 +7,7 @@ import { EXECUTOR_RULES_FILE, EXECUTOR_SETTINGS_FILE, REPO_MD_CHOICE, SESSION_LI
 import { trustDirOf } from './delete'
 import { moduleRestartAdvice, moduleTaskFirstReads, moduleTaskFolderHolds, moduleTaskStarted } from '../shell/registry'
 import { isWindowsPath, join, listOf } from './util'
+import { sessionZeroOf } from './desktop'
 
 const EXECUTOR_MODES: readonly ExecutorMode[] = ['session', 'subagent']
 
@@ -359,6 +360,13 @@ export async function startExecutor($: EngineInterface, id: string, message: str
   const { cwd, addDirs } = place
   const name = sessionNameOf(id)
   if (liveOf(await listSessions($), id) !== undefined) return `${name} is already running: send it the message with ${TOOL_PREFIX}send_executor.`
+  // Windows: never a start that would land in session 0 (hooks/core/desktop.tsx).
+  const zero = isWindowsPath(here.folder) ? await sessionZeroOf($) : undefined
+  if (zero !== undefined) {
+    $.ui.toast(`${id}: not started, session 0`)
+
+    return `Not started: ${zero}`
+  }
   // The brief's permission preset, into the task's settings file, given with --settings (every start and wake). Not written: no start.
   const preset = await writePreset($, here.folder, id, dirOf(id), place.isTaskDir ? addDirs : [cwd, ...addDirs], await briefOf($, id))
   if (!preset.isApplied) {
@@ -429,6 +437,8 @@ export async function sendExecutor($: EngineInterface, id: string, message: stri
   if (liveOf(await listSessions($), id) === undefined) {
     const kept = sessionOf(await briefOf($, id))
     if (kept === undefined) return `${id} has no executor session yet: start one with ${TOOL_PREFIX}start_executor.`
+    const zero = here.folder !== undefined && isWindowsPath(here.folder) ? await sessionZeroOf($) : undefined
+    if (zero !== undefined) return `Not delivered: ${name} is stopped, and waking it now would put it in Windows session 0: ${zero}`
     const place = await placeOf($, id)
     const cwd = place?.cwd ?? here.folder
     // The settings file again (a woken session reads the file it was started with): a failure is said with the delivery.

@@ -294,13 +294,29 @@ export async function personSaysYes($: EngineInterface, question: string, yes: s
   return answer === yes
 }
 
-/** The path of a `git status --porcelain=v1` line (a rename's new path; git's quotes taken off). */
-export function statusPathOf(line: string): string {
-  const path = line.slice(3)
-  const target = path.includes(' -> ') ? path.slice(path.lastIndexOf(' -> ') + 4) : path
+/** git status as ✓ reads it: -z, so a path comes as it is (UTF-8, never quoted or escaped, whatever core.quotePath says). */
+export const STATUS_ARGS = ['status', '--porcelain=v1', '-z', '--untracked-files=all']
 
-  return target.startsWith('"') && target.endsWith('"') ? target.slice(1, -1) : target
+/**
+ * The entries of `git status --porcelain=v1 -z`: the two status letters and the path, as
+ * written (a name in Chinese stays as it is, not git's octal escapes). A rename or copy
+ * gives its new path; the old path that follows it is skipped.
+ */
+export function statusEntriesOf(out: string): { xy: string; path: string }[] {
+  const parts = out.split('\0')
+  const entries: { xy: string; path: string }[] = []
+  for (let index = 0; index < parts.length; index += 1) {
+    const part = parts[index] ?? ''
+    if (part.length < 4) continue
+    const xy = part.slice(0, 2)
+    entries.push({ xy, path: part.slice(3) })
+    if (/[RC]/.test(xy)) index += 1
+  }
+
+  return entries
 }
+
+const isDeletedIn = (xy: string): boolean => xy[0] === 'D' || xy[1] === 'D'
 
 /**
  * The plan's pinned files against the repo now: changed, a pinned file whose
@@ -310,7 +326,7 @@ export function statusPathOf(line: string): string {
  */
 async function filesChangedSince($: EngineInterface, repo: string, hashes: Record<string, string | null>, status: string): Promise<{ changed: string[]; unpinned: string[] } | undefined> {
   const pinned = new Set(Object.keys(hashes).map(path => gitPathOf(path).toLowerCase()))
-  const listed = status.split(/\r?\n/).filter(line => line.trim() !== '').map(statusPathOf)
+  const listed = statusEntriesOf(status).map(entry => entry.path)
   const unpinned = listed.filter(path => !pinned.has(gitPathOf(path).toLowerCase()))
   const changed: string[] = []
   for (const [path, hash] of Object.entries(hashes)) {
@@ -404,7 +420,7 @@ async function readyCommitOf($: EngineInterface, plan: CommitPlan, notes: string
   if (branch !== plan.branch || !isSame) return { why: `the repo moved since the plan (plan ${plan.branch} at ${said(plan.head)}, repo ${branch ?? '?'} at ${said(head)}). Ask the executor for a new plan.` }
   const problems = plan.files.map(planFileProblemOf).filter((one): one is string => one !== undefined)
   if (problems.length > 0) return { why: problems.join('; ') }
-  const status = await git($, repo, ['status', '--porcelain=v1', '--untracked-files=all', '--', ...plan.files])
+  const status = await git($, repo, [...STATUS_ARGS, '--', ...plan.files])
   if (status === undefined || status.code !== 0) return { why: `git could not read ${repo}` }
   /**
    * Where each planned path is: in the index or the working tree (git add
@@ -421,21 +437,20 @@ async function readyCommitOf($: EngineInterface, plan: CommitPlan, notes: string
   const toAdd = plan.files.filter(file => isPattern(file) || here.some(path => isUnder(path, file)))
   const nowhere = plan.files.filter(file => !toAdd.includes(file) && !inHead.some(path => isUnder(path, file)))
   if (nowhere.length > 0) return { why: `not in HEAD, the index or the working tree: ${nowhere.join(', ')}` }
-  if (status.out.trim() === '') return { why: 'nothing to commit in the planned files', isNothing: true }
+  if (statusEntriesOf(status.out).length === 0) return { why: 'nothing to commit in the planned files', isNothing: true }
   const changedSince = await filesChangedSince($, repo, plan.hashes, status.out)
   if (changedSince === undefined) return { why: `git could not read ${repo}` }
   if (changedSince.unpinned.length > 0) return { why: `not in the plan's "hashes": ${changedSince.unpinned.join(', ')}. Ask the executor for a new plan.` }
   if (changedSince.changed.length > 0) return { why: `changed since the plan: ${changedSince.changed.join(', ')}. Ask the executor for a new plan.` }
   // Every file the commit takes (a planned folder or pattern too): a .env file only where it is a template, holding names only; a deleted one may go.
   const envProblems: string[] = []
-  for (const line of status.out.split(/\r?\n/).filter(one => one.trim() !== '')) {
-    const path = statusPathOf(line)
+  for (const { xy, path } of statusEntriesOf(status.out)) {
     if (!isEnvFile(path)) continue
     if (!isEnvTemplate(path)) {
       envProblems.push(`${path}: a local-only file (.env)`)
       continue
     }
-    if (line[0] === 'D' || line[1] === 'D') continue
+    if (isDeletedIn(xy)) continue
     // The file as pinned: its hash was just checked against the plan's.
     const text = await readText($, join(repo, ...gitPathOf(path).split('/')))
     const problem = text === undefined ? `${path}: could not be read` : envTemplateProblemOf(path, text)
@@ -482,7 +497,7 @@ async function runChecks($: EngineInterface, id: string, readies: readonly Commi
     return { why, fill: `[${id}] not committed: ${why} (${by})${head === '' ? '' : `\n${head}`}` }
   }
   for (const one of readies) {
-    const status = await git($, one.repo, ['status', '--porcelain=v1', '--untracked-files=all', '--', ...one.plan.files])
+    const status = await git($, one.repo, [...STATUS_ARGS, '--', ...one.plan.files])
     const after = status === undefined ? undefined : await filesChangedSince($, one.repo, one.plan.hashes, status.out)
     if (after === undefined) return { why: `git could not read ${one.repo} after the checks`, fill: `[${id}] not committed: git could not read ${one.repo} after the checks (${by})` }
     const touched = [...after.changed, ...after.unpinned]
@@ -497,13 +512,13 @@ async function runChecks($: EngineInterface, id: string, readies: readonly Commi
 }
 
 /** The paths a checked commit takes, as git status lists them (a planned folder's files each). */
-const changedPathsOf = (one: CommitReady): string[] => one.status.split(/\r?\n/).filter(line => line.trim() !== '').map(statusPathOf)
+const changedPathsOf = (one: CommitReady): string[] => statusEntriesOf(one.status).map(entry => entry.path)
 
 /** The paths a checked commit deletes: null in the plan's hashes, or deleted in git status. */
 const deletedPathsOf = (one: CommitReady): string[] => [
   ...new Set([
     ...Object.entries(one.plan.hashes).filter(([, hash]) => hash === null).map(([path]) => path),
-    ...one.status.split(/\r?\n/).filter(line => line[0] === 'D' || line[1] === 'D').map(statusPathOf),
+    ...statusEntriesOf(one.status).filter(entry => isDeletedIn(entry.xy)).map(entry => entry.path),
   ]),
 ]
 
@@ -511,7 +526,7 @@ const deletedPathsOf = (one: CommitReady): string[] => [
 function commitPartOf(one: CommitReady): string[] {
   return [
     'Files:',
-    ...one.status.trimEnd().split(/\r?\n/).map(line => `  ${line}`),
+    ...statusEntriesOf(one.status).map(entry => `  ${entry.xy} ${entry.path}`),
     '',
     'Message:',
     ...one.plan.message.trim().split(/\r?\n/).map(line => `  ${line}`),

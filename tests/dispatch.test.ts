@@ -10,7 +10,7 @@ import { pixelLinesOf } from '../hooks/core/draw'
 import { MANAGER_ICON } from '../hooks/manager/view'
 import type { CheckStandIn, Files, Repo, TwoRepo } from './helpers'
 import { executorPrompt } from '../hooks/core/rules'
-import { ENV_TEMPLATES, engineRefusalOf, envTemplateProblemOf, gitFailureOf, planFileProblemOf, readCommitPlan } from '../hooks/core/plans'
+import { ENV_TEMPLATES, engineRefusalOf, envTemplateProblemOf, gitFailureOf, planFileProblemOf, readCommitPlan, statusEntriesOf } from '../hooks/core/plans'
 import { isNotFound } from '../hooks/core/checks'
 import type { CheckRun } from '../hooks/core/checks'
 import { drawableOf, drawableText } from '../hooks/shell/pane'
@@ -1078,6 +1078,50 @@ test('a plan may name any repo on the brief\'s Repo line: the waiting plan light
   await pane.unmount()
 })
 
+test('✓ with a path that is not ASCII (docs/設計.md): git status is read with -z, so the path matches the plan as written (not git\'s octal escapes) and the question shows it; a rename gives its new path', async ($, on) => {
+  const files = briefFiles()
+  const toasts: string[] = []
+  const asked: string[] = []
+  engine(on, files, 'C:\\Mgr', [], new Map(), [], toasts)
+  const changed = ['docs/設計.md', 'README.md']
+  const state: Parameters<typeof planGit>[1] = { head: 'aaaa1111bbbb2222cccc3333dddd4444eeee5555', branch: 'main', ahead: 0, changes: changed, pushed: false }
+  const calls: { argv: string[]; stdin?: string }[] = []
+  planGit(on, state, calls)
+  on('prompt.fill', () => ({ isFilled: true }))
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    asked.push(input.questions?.[0]?.question ?? '')
+
+    return { result: { answers: { [input.questions?.[0]?.question ?? '']: 'Not now' } } } as never
+  })
+  files.set('C:\\Mgr\\tasks\\hand-off-repos\\commit-plan.json', JSON.stringify({
+    repo: 'C:\\Users\\me\\claude-code-hand-off', branch: 'main', head: state.head, files: changed, hashes: pinsOf(changed),
+    message: 'Design notes\n\nCo-Authored-By: Claude <noreply@anthropic.com>', author: { name: 'newlife70723', email: 'newlife70723@users.noreply.github.com' },
+  }))
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const pane = await $.ui.mount(PANE)
+  await pane.press({ key: 'commit-hand-off-repos' })
+  for (let turn = 0; turn < 400 && asked.length + toasts.length === 0; turn++) await Promise.resolve()
+  await settled()
+  await pane.unmount()
+  // Asked (the answer "Not now" leaves it uncommitted), never refused for its paths.
+  expect(toasts).toEqual(['hand-off-repos: not committed (your answer)'])
+  expect(asked).toHaveLength(1)
+  expect(asked[0]).toContain(' M docs/設計.md')
+  expect(calls.some(one => one.argv.includes('status') && one.argv.includes('-z'))).toBe(true)
+
+  // The parser alone: entries as written, a rename's new path (its old one skipped), deletions kept.
+  expect(statusEntriesOf(' M docs/設計.md\0R  new name.md\0old name.md\0D  gone.txt\0?? "odd".md\0')).toEqual([
+    { xy: ' M', path: 'docs/設計.md' },
+    { xy: 'R ', path: 'new name.md' },
+    { xy: 'D ', path: 'gone.txt' },
+    { xy: '??', path: '"odd".md' },
+  ])
+  expect(statusEntriesOf('')).toEqual([])
+})
+
 test('a commit plan with deletions: one removed by git rm (HEAD only) is left out of git add and committed by commit --only, one removed on disk is added; a path nowhere is refused unasked', async ($, on) => {
   const files = briefFiles()
   const toasts: string[] = []
@@ -2040,6 +2084,41 @@ test('start_executor in a folder Claude does not trust yet says so and how to as
   files.set('C:\\Mgr\\tasks\\IUW-2011-secrets\\brief.md', '# IUW\n\n- Branch: main\n')
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
   expect(await call('start_executor', { task: 'IUW-2011-secrets', message: '[#7] go' })).toContain('names no "Repo / worktree:" path')
+})
+
+test('Windows: an executor start or wake that would land in Windows session 0 is refused (the service there, or none and this manager there); from the desktop session it goes on; a check that says nothing stops nothing', async ($, on) => {
+  const files = sessionFiles()
+  let sessions = 'self=0 service=none\r\n'
+  const toasts: string[] = []
+  const { runs } = sessionEngine(on, 'C:\\Mgr', files, { windowsSessions: () => sessions, toasts })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const call = async (tool: string, input: Record<string, unknown>): Promise<string> => String((await $.tool.call({ tool: `mcp__dispatch__${tool}`, ...input } as never)).result ?? '')
+  const bgRuns = (): number => runs.filter(run => run.argv[0] === 'claude' && run.argv.includes('--bg')).length
+
+  // This manager in session 0 (over SSH), no service running: not started, said why.
+  let said = await call('start_executor', { task: 'CA-graphmail', message: '[#5] go' })
+  expect(said).toContain('Not started: this manager runs in Windows session 0 (over SSH)')
+  expect(bgRuns()).toBe(0)
+  expect(toasts.at(-1)).toBe('CA-graphmail: not started, session 0')
+  // The service itself in session 0: not started either, whoever asks.
+  sessions = 'self=1 service=0\r\n'
+  said = await call('start_executor', { task: 'CA-graphmail', message: '[#5] go' })
+  expect(said).toContain("Not started: Claude Code's background service on this PC runs in Windows session 0")
+  expect(bgRuns()).toBe(0)
+  // From the desktop session: started. (Over SSH with the service in the desktop session it would land there too: also started.)
+  sessions = 'self=1 service=none\r\n'
+  expect(await call('start_executor', { task: 'CA-graphmail', message: '[#5] go' })).toContain('Started dispatch-CA-graphmail')
+  expect(bgRuns()).toBe(1)
+  // Stopped, then a wake while the service runs in session 0: not delivered, nothing run.
+  expect(await call('stop_executor', { task: 'CA-graphmail' })).toContain('Stopped dispatch-CA-graphmail')
+  sessions = 'self=0 service=0\r\n'
+  expect(await call('send_executor', { task: 'CA-graphmail', message: '[#6] more' })).toContain('Not delivered: dispatch-CA-graphmail is stopped, and waking it now would put it in Windows session 0')
+  expect(runs.filter(run => run.argv.includes('--resume'))).toHaveLength(0)
+  // A check that answers nothing usable stops nothing (no evidence of session 0).
+  sessions = ''
+  expect(await call('send_executor', { task: 'CA-graphmail', message: '[#7] more' })).not.toContain('session 0')
+  expect(runs.filter(run => run.argv.includes('--resume')).length).toBeGreaterThan(0)
 })
 
 test('permission presets: code (default) lets the executor edit its repos, read-only only its task folder; the NEVER list and the manager\'s .dispatch folder are denied in both; written to <manager>\\.dispatch\\presets\\<id>.json with the person\'s executor-settings.json kept, given with --settings; again on a wake; the card says it', async ($, on) => {

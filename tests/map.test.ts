@@ -3,7 +3,8 @@
 
 import { expect } from 'claude-code/testing'
 import { HEAD_LABEL, NODE_LABEL, freedOf, layoutOf, listLinesOf, machineLineOf, mapCellsOf, networkOf, rolesOf } from '../hooks/core/network'
-import { attachArgvOf, isManagerName, switchKeyOf, switchTo, switchableNow, windowArgvsOf } from '../hooks/core/switch'
+import { STDIN_RUNNER, attachScriptOf, encodedOf, installScriptOf, prepareScriptOf, removeScriptOf, uninstallScriptOf, wakeScriptOf } from '../hooks/core/desktop'
+import { attachArgvOf, isManagerName, preparedOf, removeKeyOf, scriptArgvOf, switchKeyOf, switchTo, switchableNow, windowArgvsOf } from '../hooks/core/switch'
 import { SWITCH_LABEL } from '../hooks/core/network'
 import { ACCEPT_KEY, SYNC_KEY, forgetHost, acceptRoles, base64Of, encodedCommandOf, isSelfCompany, readRoles, syncArgvOf, syncRoles } from '../hooks/core/roles'
 import { here } from '../hooks/core/constants'
@@ -319,19 +320,36 @@ test('the switch (pure): network.json gives each machine its manager session nam
   expect(net.machines.map(one => one.manager)).toEqual(['mac-manager', 'home-manager', 'company-manager', undefined])
   for (const [name, ok] of [['company-manager', true], ['dispatch.v2_x', true], ['-x', false], ['a b', false], ["a'b", false], ['', false], ['x'.repeat(65), false]] as const) expect([name, isManagerName(name)]).toEqual([name, ok])
   const way = SETUP.machines[2]?.ssh as { address: string; user: string; key: string; knownHosts: string; os: 'windows' }
-  const attach = attachArgvOf(way, 'company-manager') ?? []
-  expect(attach).toEqual(['ssh', '-t', '-i', '~/.ssh/company-pc', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=~/.ssh/known_hosts_company-pc', 'Eric@100.121.7.107', 'claude attach company-manager'])
+  const attach = attachArgvOf(way, '1a2b3c4d') ?? []
+  // Windows: -t and -C, the fixed options, no BatchMode; the attach runs in PowerShell, only while the service runs in the desktop session.
+  const attachPs = `powershell -NoProfile -EncodedCommand ${encodedOf(attachScriptOf('1a2b3c4d'))}`
+  expect(attach).toEqual(['ssh', '-t', '-C', '-i', '~/.ssh/company-pc', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=~/.ssh/known_hosts_company-pc', 'Eric@100.121.7.107', attachPs])
   expect(attach).not.toContain('BatchMode=yes')
+  expect(attachScriptOf('1a2b3c4d')).toContain('claude attach 1a2b3c4d')
+  expect(attachScriptOf('1a2b3c4d')).toContain("if (-not $d -or $d.s -eq 0) { 'Not attached")
+  // cmd.exe, the PC's ssh shell, takes 8191 characters at most: the window's command fits.
+  expect(attachPs.length).toBeLessThan(8191)
   expect(attachArgvOf({ ...way, os: 'mac' } as never, 'mac-manager')?.at(-1)).toBe("/bin/zsh -lc 'claude attach mac-manager'")
   for (const bad of [{ address: '-oProxyCommand=sh' }, { user: 'a b' }, { key: '$(x)' }, { knownHosts: 'a%b' }]) expect(attachArgvOf({ ...way, ...bad }, 'company-manager')).toBeUndefined()
   expect(attachArgvOf(way, 'x y')).toBeUndefined()
-  // A Mac: one way, Terminal; the command a single argument, each word a shell word.
+  // The check before it: BatchMode, no terminal, the script on standard input (too long for cmd.exe's command line).
+  expect(scriptArgvOf(way)).toEqual(['ssh', '-i', '~/.ssh/company-pc', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=~/.ssh/known_hosts_company-pc', '-o', 'BatchMode=yes', 'Eric@100.121.7.107', STDIN_RUNNER])
+  expect(scriptArgvOf({ ...way, os: 'mac' })).toBeUndefined()
+  expect(prepareScriptOf('company-manager').length).toBeGreaterThan(8191 / 2)
+  // A Mac: Ghostty first (a new window, the command as -e words), else Terminal (the command a single argument, each word a shell word).
   const mac = windowArgvsOf(attach, 'Company PC manager', false)
-  expect(mac).toHaveLength(1)
-  expect(mac[0]?.slice(0, 12)).toEqual(['osascript', '-e', 'on run argv', '-e', 'tell application "Terminal"', '-e', 'activate', '-e', 'do script (item 1 of argv)', '-e', 'end tell', '-e'])
-  expect(mac[0]?.at(-1)).toBe("ssh -t -i ~/.ssh/company-pc -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts_company-pc Eric@100.121.7.107 'claude attach company-manager'")
+  expect(mac).toHaveLength(2)
+  expect(mac[0]).toEqual(['open', '-na', 'Ghostty', '--args', '--title=Company PC manager', '-e', ...attach])
+  expect(mac[1]?.slice(0, 12)).toEqual(['osascript', '-e', 'on run argv', '-e', 'tell application "Terminal"', '-e', 'activate', '-e', 'do script (item 1 of argv)', '-e', 'end tell', '-e'])
+  expect(mac[1]?.at(-1)).toBe(`ssh -t -C -i ~/.ssh/company-pc -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts_company-pc Eric@100.121.7.107 '${attachPs}'`)
   // Windows: Windows Terminal in a new window, else a console window.
   expect(windowArgvsOf(attach, 'Company PC manager', true)).toEqual([['wt.exe', '-w', 'new', '--title', 'Company PC manager', ...attach], ['cmd.exe', '/d', '/c', 'start', 'Company PC manager', ...attach]])
+  // What the check answers.
+  expect(preparedOf('noise\r\nSWITCH-OK 1a2b3c4d 9f8e7d6c,0a0b0c0d\r\n')).toEqual({ id: '1a2b3c4d', old: ['9f8e7d6c', '0a0b0c0d'] })
+  expect(preparedOf('SWITCH-OK 1a2b3c4d \r\n')).toEqual({ id: '1a2b3c4d', old: [] })
+  expect(preparedOf('SWITCH-NO is the person logged on?')).toEqual({ why: 'is the person logged on?' })
+  expect(preparedOf('SWITCH-OK x;y')).toBeUndefined()
+  expect(preparedOf('')).toBeUndefined()
   // The map: ⇄ SWITCH under the machines given, its cells their switch press; none given, none drawn.
   const managed = networkOf(MANAGED, false)
   expect(textOf(layoutOf(managed, 150) ?? [])).not.toContain('SWITCH')
@@ -358,9 +376,16 @@ test('the switch (pure): network.json gives each machine its manager session nam
   expect(nas[key]?.[centre]?.ch).toBe(' ')
 })
 
-test('macOS head: ⇄ SWITCH under the Home and Company PCs (manager and ssh given), none under this Mac; pressed, a Terminal window opens on that manager (osascript; ssh is never run by the mod itself); nothing else opens one; a failure is said; no host name or no manager: no switch', async ($, on) => {
+test('macOS head: ⇄ SWITCH under the Home and Company PCs (manager and ssh given), none under this Mac; pressed on a Windows PC, its manager is checked over SSH first (the script on stdin; woken in its desktop by a task, never started over SSH), then a window opens on that session (Ghostty, else Terminal); a refusal is said and opens nothing; old entries get REMOVE; no host name or no manager: no switch', async ($, on) => {
   const ran: string[][] = []
-  const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro', other: argv => (argv[0] === 'osascript' ? (ran.push(argv), { code: ran.length > 1 ? 1 : 0, out: '', err: ran.length > 1 ? 'Not authorized to send Apple events to Terminal.' : '' }) : undefined) })
+  let isGhostty = true
+  const answers: Record<string, string> = { 'Eric@100.121.7.107': 'SWITCH-OK 1a2b3c4d 9f8e7d6c\r\n', 'wei@100.109.9.36': 'SWITCH-NO home-manager did not wake in the desktop session (a one-off task): is the person logged on at the PC?\r\n' }
+  const w = world($, on, {
+    mac: true,
+    host: 'Weis-MacBook-Pro',
+    ssh: to => ({ code: 0, out: answers[to] ?? '' }),
+    other: argv => (argv[0] === 'osascript' || argv[0] === 'open' ? (ran.push(argv), argv[0] === 'open' && !isGhostty ? { code: 1, out: '', err: "Unable to find application named 'Ghostty'" } : { code: 0, out: '' }) : undefined),
+  })
   w.setRoles(MANAGED)
   await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
   await settled()
@@ -369,22 +394,49 @@ test('macOS head: ⇄ SWITCH under the Home and Company PCs (manager and ssh giv
   let pane = await $.ui.mount(MAP)
   const keys = ((await pane.findAll({ type: 'Button' })) as { key?: string }[]).map(one => one.key ?? '')
   expect(keys.filter(key => key.startsWith('map-switch-')).sort()).toEqual([switchKeyOf('company'), switchKeyOf('home')])
-  expect(await texts(pane)).toContain('⇄ SWITCH opens a terminal window here')
+  expect(await texts(pane)).toContain('⇄ SWITCH opens a terminal window here (Ghostty where installed)')
   expect(ran).toHaveLength(0)
+  expect(w.ran.filter(one => one.argv[0] === 'ssh')).toHaveLength(0)
+  // The Company PC: checked (BatchMode, the check on stdin), then Ghostty opens on the session it gave.
   await pane.press({ key: switchKeyOf('company') })
   for (let turn = 0; turn < 10; turn++) await settled()
   await pane.unmount()
+  const checks = w.ran.filter(one => one.argv[0] === 'ssh')
+  expect(checks).toHaveLength(1)
+  expect(checks[0]?.argv).toContain('BatchMode=yes')
+  expect(checks[0]?.stdin).toBe(prepareScriptOf('company-manager'))
   expect(ran).toHaveLength(1)
-  expect(ran[0]?.at(-1)).toBe("ssh -t -i ~/.ssh/company-pc -o IdentitiesOnly=yes -o IdentityAgent=none -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=~/.ssh/known_hosts_company-pc Eric@100.121.7.107 'claude attach company-manager'")
-  expect(w.ran.filter(one => one.argv[0] === 'ssh')).toHaveLength(0)
+  expect(ran[0]?.slice(0, 6)).toEqual(['open', '-na', 'Ghostty', '--args', '--title=Company PC manager', '-e'])
+  expect(ran[0]?.at(-1)).toBe(`powershell -NoProfile -EncodedCommand ${encodedOf(attachScriptOf('1a2b3c4d'))}`)
   pane = await $.ui.mount(MAP)
-  expect(await texts(pane)).toContain('Company PC: a window opened on its manager (Eric@100.121.7.107, claude attach company-manager)')
-  // Refused (Terminal not allowed): said, in amber.
+  const said = await texts(pane)
+  expect(said).toContain('Company PC: a window opened on its manager (Eric@100.121.7.107, claude attach company-manager, session 1a2b3c4d)')
+  expect(said).toContain('Company PC: 1 old entry of company-manager that do not run (9f8e7d6c): REMOVE takes them away (claude rm there)')
+  // REMOVE: over SSH, the ids given (each left where it runs); what came back is said, and the key goes.
+  answers['Eric@100.121.7.107'] = '9f8e7d6c: removed 9f8e7d6c\r\n'
+  await pane.press({ key: removeKeyOf('company') })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+  expect(w.ran.filter(one => one.argv[0] === 'ssh').at(-1)?.stdin).toBe(removeScriptOf('company-manager', ['9f8e7d6c']))
+  pane = await $.ui.mount(MAP)
+  expect(await texts(pane)).toContain('Company PC: 9f8e7d6c: removed 9f8e7d6c')
+  expect(((await pane.findAll({ type: 'Button' })) as { key?: string }[]).map(one => one.key ?? '')).not.toContain(removeKeyOf('company'))
+  // The Home PC's check says no: said, in amber, and no window.
   await pane.press({ key: switchKeyOf('home') })
   for (let turn = 0; turn < 10; turn++) await settled()
   await pane.unmount()
+  expect(ran).toHaveLength(1)
   pane = await $.ui.mount(MAP)
-  expect(await texts(pane)).toContain('Home PC: no window opened (Not authorized to send Apple events to Terminal.)')
+  expect(await texts(pane)).toContain('Home PC: no window opened (home-manager did not wake in the desktop session (a one-off task): is the person logged on at the PC?)')
+  // No Ghostty: Terminal.
+  isGhostty = false
+  answers['wei@100.109.9.36'] = 'SWITCH-OK 0a0b0c0d \r\n'
+  await pane.press({ key: switchKeyOf('home') })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+  expect(ran.slice(1).map(one => one[0])).toEqual(['open', 'osascript'])
+  pane = await $.ui.mount(MAP)
+  expect(await texts(pane)).toContain('Home PC: a window opened on its manager (wei@100.109.9.36, claude attach home-manager, session 0a0b0c0d)')
   // Narrow: the list, with a ⇄ SWITCH key for each.
   await pane.unmount()
   pane = await $.ui.mount({ ...MAP, props: { ...MAP.props, bodyColumns: 50 } })
@@ -397,6 +449,41 @@ test('macOS head: ⇄ SWITCH under the Home and Company PCs (manager and ssh giv
   pane = await $.ui.mount(MAP)
   expect(((await pane.findAll({ type: 'Button' })) as { key?: string }[]).filter(one => (one.key ?? '').startsWith('map-switch-'))).toHaveLength(0)
   await pane.unmount()
+})
+
+test('the desktop session (pure): nothing reached over SSH starts a session; the wake runs in a task with an Interactive logon for the person\'s own user (at logon, or once and removed); the wake leaves a service in session 0 and a running manager alone; the person\'s install and removal', () => {
+  const prepare = prepareScriptOf('company-manager')
+  // Never a start over SSH: no claude --bg, no attach; only the task is started, a one-off one removed again.
+  // (What it says to the person is in quotes: run at the PC.)
+  expect(prepare.replace(/'[^']*'|"[^"]*"/g, '')).not.toMatch(/claude (--bg|attach)/)
+  expect(prepare).toContain("at the PC, in the manager folder, run: claude --bg --name company-manager")
+  expect(prepare).toContain("Start-ScheduledTask -TaskName 'dispatch-wake-company-manager'")
+  expect(prepare).toContain('-LogonType Interactive -RunLevel Limited')
+  expect(prepare).toContain('Unregister-ScheduledTask -TaskName $n -Confirm:$false')
+  expect(prepare).toContain(`-EncodedCommand ${encodedOf(wakeScriptOf('company-manager'))}`)
+  expect(prepare).toContain("if ($d -and $d.s -eq 0) { $zero; exit }")
+  // The entries from the jobs folder (stopped ones too), lists wrapped (PowerShell 5 unrolls one), no one-letter function (R is Invoke-History).
+  expect(prepare).toContain("$x.name -eq 'company-manager' -and $x.backend -eq 'daemon'")
+  expect(prepare).toContain('$m = @(DispatchEntries)')
+  expect(prepare).not.toMatch(/function [A-Z]\b|[^@]\(DispatchRunning/)
+  // The wake: in the desktop session, the newest entry resumed where it ran; nothing where the service runs in session 0 or one runs.
+  const wake = wakeScriptOf('company-manager')
+  expect(wake).toContain('if ($d -and $d.s -eq 0) { exit }')
+  expect(wake).toContain('if ($m.Count -eq 0 -or @(DispatchRunning $d $m).Count -gt 0) { exit }')
+  expect(wake).toContain('Set-Location -LiteralPath $m[0].cwd')
+  expect(wake).toContain('claude --bg --resume $m[0].sessionId')
+  // The person's at-logon task, and its removal.
+  const install = installScriptOf('company-manager')
+  expect(install).toContain('New-ScheduledTaskTrigger -AtLogOn')
+  expect(install).toContain('-LogonType Interactive -RunLevel Limited')
+  expect(install).toContain("Register-ScheduledTask -TaskName 'dispatch-wake-company-manager'")
+  expect(install).toContain(`-WindowStyle Hidden -EncodedCommand ${encodedOf(wake)}`)
+  expect(uninstallScriptOf('company-manager')).toBe("Unregister-ScheduledTask -TaskName 'dispatch-wake-company-manager' -Confirm:$false")
+  // REMOVE: only a background entry of that name that does not run.
+  const remove = removeScriptOf('company-manager', ['9f8e7d6c', '0a0b0c0d'])
+  expect(remove).toContain("foreach ($id in @('9f8e7d6c', '0a0b0c0d'))")
+  expect(remove).toContain('running, left')
+  expect(remove).toContain('claude rm $id')
 })
 
 test('Windows, the company PC: no switch to itself; the Mac (manager and ssh given) gets one; pressed, Windows Terminal is tried first, then a console window by start; the attach on a Mac runs in a login zsh', async ($, on) => {
@@ -414,7 +501,7 @@ test('Windows, the company PC: no switch to itself; the Mac (manager and ssh giv
   for (let turn = 0; turn < 10; turn++) await settled()
   await pane.unmount()
   expect(ran.map(one => one[0])).toEqual(['wt.exe', 'cmd.exe'])
-  expect(ran[1]).toEqual(['cmd.exe', '/d', '/c', 'start', 'MacBook manager', 'ssh', '-t', '-i', '~/.ssh/mac', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=~/.ssh/known_hosts_mac', 'wei@100.64.0.1', "/bin/zsh -lc 'claude attach mac-manager'"])
+  expect(ran[1]).toEqual(['cmd.exe', '/d', '/c', 'start', 'MacBook manager', 'ssh', '-t', '-C', '-i', '~/.ssh/mac', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=~/.ssh/known_hosts_mac', 'wei@100.64.0.1', "/bin/zsh -lc 'claude attach mac-manager'"])
   pane = await $.ui.mount(MAP)
   expect(await texts(pane)).toContain('MacBook: a window opened on its manager (wei@100.64.0.1, claude attach mac-manager)')
   await pane.unmount()
@@ -428,7 +515,7 @@ test('⇄ SWITCH (pure): only its own key\'s press opens a window, for that mach
     env: { get: async (name: string) => (name === 'HOME' ? '/Users/me' : undefined) },
     fs: { read: async (path: string) => { if (!files.has(path)) throw new Error('no such file'); return files.get(path) } },
     store: { get: async () => undefined, set: async () => undefined },
-    process: { run: async (argv: string[]) => { runs.push(argv); return { exitCode: argv[0] === 'hostname' && host === '' ? 1 : 0, stdout: argv[0] === 'hostname' ? host : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } } },
+    process: { run: async (argv: string[]) => { runs.push(argv); return { exitCode: argv[0] === 'hostname' && host === '' ? 1 : 0, stdout: argv[0] === 'hostname' ? host : argv[0] === 'ssh' ? 'SWITCH-OK 1a2b3c4d \n' : '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } } },
   } as never
   here.folder = '/Mgr'
   forgetHost()
@@ -437,7 +524,8 @@ test('⇄ SWITCH (pure): only its own key\'s press opens a window, for that mach
   for (const [press, id] of [[undefined, 'company'], [{ element: 'map' }, 'company'], [{ element: switchKeyOf('home') }, 'company'], [{ element: SYNC_KEY }, 'home'], [{ element: switchKeyOf('mac') }, 'mac']] as const) expect(await switchTo(fake, press as never, id)).toBe(false)
   expect(runs.filter(argv => argv[0] !== 'hostname')).toHaveLength(0)
   expect(await switchTo(fake, { element: switchKeyOf('company') } as never, 'company')).toBe(true)
-  expect(runs.filter(argv => argv[0] !== 'hostname').map(argv => [argv[0], argv.at(-1)?.endsWith("'claude attach company-manager'")])).toEqual([['osascript', true]])
+  // The Company PC is Windows: its check over SSH, then the window (Ghostty here) on the session it gave.
+  expect(runs.filter(argv => argv[0] !== 'hostname').map(argv => [argv[0], argv.at(-1) === `powershell -NoProfile -EncodedCommand ${encodedOf(attachScriptOf('1a2b3c4d'))}`])).toEqual([['ssh', false], ['open', true]])
   // The host name unknown: no machine counts as another, so none is offered.
   host = ''
   forgetHost()
