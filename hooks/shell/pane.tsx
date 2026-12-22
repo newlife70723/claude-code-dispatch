@@ -11,7 +11,7 @@ import { PANE_DIM, SNAKE_COLOUR, SNAKE_STEP_MS, TAB_GAP } from '../core/constant
 import { LIT, badgeTextOf, litOf, pixelCellsOf, pixelLinesOf, snakeAtOf, trimRunsOf } from '../core/draw'
 import { designKitOf } from './kit'
 import { managerViewOf } from '../manager/view'
-import { switchBarOf } from '../manager/map'
+import { MAP_PANE } from '../manager/map'
 
 /**
  * The shell: the whole DISPATCH pane. The gap round it (two cells each side,
@@ -76,12 +76,20 @@ type TabLike = Pick<ModuleContract, 'id' | 'title' | 'label' | 'icon' | 'pixels'
 /** The gear's tab: a peer of the modules' figures (hooks/manager/settings.tsx GEAR_ICON), not a module. */
 const SETTINGS_TAB: TabLike = { id: 'settings', title: 'settings', label: 'Settings', icon: '✻', pixels: GEAR_ICON }
 
-export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElement {
+/** NETWORK's place in the figure row (0.1.24): no figure of its own (it opens from the MAP block's [⤢ Expand] alone); the rule names it. */
+const NETWORK_TAB: TabLike = { id: 'network', title: 'network', label: 'Network', icon: '≡' }
+
+/**
+ * The whole DISPATCH pane; with `network` (0.1.24), the NETWORK view: the same figure row over the map, none
+ * of the figures lit and the rule saying network. A figure pressed there closes the map and shows its view.
+ */
+export function drawPane($: EngineInterface, e: RenderInput<'Pane'>, network?: RenderElement): RenderElement {
     const ui = $.ui.resolve(e)
     const { Box, Text, Button } = ui
     const room = Math.max(24, (e.props as { bodyColumns?: number }).bodyColumns ?? WIDTH)
+    const isNetwork = network !== undefined
     // The Manager, where it is on, may answer a gate view (no folder chosen yet, or not the manager session), drawn alone.
-    const view = isModuleOn(MANAGER_ID) ? managerViewOf($, e, designKitOf(ui), room) : undefined
+    const view = !isNetwork && isModuleOn(MANAGER_ID) ? managerViewOf($, e, designKitOf(ui), room) : undefined
     if (view !== undefined && 'gate' in view) return view.gate
     // Modules the settings want on but that need one that is off: one dim line each, where their tab would be.
     const blocked = moduleStatesOf(shell.switches).blocked
@@ -112,10 +120,10 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
       )
     }
     // The gear (0.1.22): a tab beside the modules' while the Manager draws its view; SETTINGS is the Manager's, chosen by here.view.
-    const hasGear = view !== undefined && isModuleOn(MANAGER_ID)
-    const isSettings = hasGear && here.view === 'settings'
+    const hasGear = (view !== undefined || isNetwork) && isModuleOn(MANAGER_ID)
+    const isSettings = !isNetwork && hasGear && here.view === 'settings'
     const tabs: TabLike[] = [...modules, ...(hasGear ? [SETTINGS_TAB] : [])]
-    const chosen: TabLike | undefined = isSettings ? SETTINGS_TAB : (modules.find(one => one.id === shell.tab) ?? modules[0])
+    const chosen: TabLike | undefined = isNetwork ? NETWORK_TAB : isSettings ? SETTINGS_TAB : (modules.find(one => one.id === shell.tab) ?? modules[0])
     // Icons (pixels in half blocks) where every module's column fits (as wide as its label would be, and a gap each); a narrower pane gets one glyph per tab.
     const iconWidthOf = (one: TabLike): number | undefined => (one.pixels === undefined ? undefined : pixelCellsOf(one.pixels))
     const tabCells = tabs.map(one => {
@@ -143,7 +151,8 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
 
             return (
               <Button key={`tab-${one.id}`} plain label={one.id === SETTINGS_TAB.id ? 'Show the settings' : `Show the ${one.title} tab${badge === '' ? '' : ` (${badge} waiting)`}`} onPress={() => {
-                // The gear shows SETTINGS; a module's figure leaves it (the Manager's shows DISPATCH again).
+                // The gear shows SETTINGS; a module's figure leaves it (the Manager's shows DISPATCH again). From NETWORK, either closes the map first.
+                if (isNetwork) void $.ui.close({ id: MAP_PANE }).catch(() => undefined)
                 if (one.id === SETTINGS_TAB.id) {
                   here.view = 'settings'
                   $.ui.invalidate('ui.render')
@@ -190,13 +199,24 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
       </Box>
     )
     const moduleView = (() => {
-      if (chosen === undefined || isSettings) return undefined
+      if (chosen === undefined || isSettings || isNetwork) return undefined
       try {
         return drawModule($, e, chosen.id, room - FRAME_CELLS)
       } catch (error) {
         return <Text color={AMBER} wrap="wrap">{`The ${chosen.title} tab could not be drawn: ${errorTextOf(error)}`}</Text>
       }
     })()
+    // NETWORK: the figure row over the map.
+    if (isNetwork) {
+      return (
+        <Box key="pane-frame" flexDirection="column" paddingX={2} paddingY={1}>
+          {tabRow}
+          <Box key="network-view" flexDirection="column" marginTop={1}>
+            {network}
+          </Box>
+        </Box>
+      )
+    }
     // Another module's tab (or the Manager's, where the Manager is off: none can be chosen then).
     if (moduleView !== undefined || view === undefined) {
       return (
@@ -214,10 +234,6 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
 
     return (
       <Box key="pane-frame" flexDirection="column" paddingX={2} paddingY={1}>
-        {/* DISPATCH ⇄ NETWORK: a click with a small move or a tap switches (hooks/manager/switchbar.tsx). */}
-        <Box key="pane-switch" flexDirection="column" marginBottom={1}>
-          {switchBarOf($, e, 'dispatch', room - FRAME_CELLS)}
-        </Box>
         {tabRow}
         {/* SETTINGS (the gear, 0.1.22) or the Manager's view; every part it gives, however many (two module notices make six). */}
         {isSettings ? view.settings() : body}

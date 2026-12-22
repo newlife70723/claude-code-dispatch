@@ -7,7 +7,7 @@
 // managerViewOf. A module's figure, pressed, leaves it.
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 import type { PixelIcon } from '../core/draw'
-import { MUTED } from '../core/constants'
+import { MUTED, PANE } from '../core/constants'
 
 /** The gear: eight teeth round a hole, one colour (the MAP block's frame grey). */
 export const GEAR_ICON: PixelIcon = {
@@ -36,3 +36,6 @@ export function drawSettingsHeading($: EngineInterface, e: RenderInput<'Pane'>):
     </Box>
   )
 }
+
+/** Escape in the DISPATCH pane (0.1.24): from SETTINGS, the view to show (DISPATCH); undefined where the key should go on. */
+export const escapeTargetOf = (requestId: string, view: string): 'dispatch' | undefined => (requestId === PANE && view === 'settings' ? 'dispatch' : undefined)

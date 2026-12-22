@@ -9,9 +9,8 @@ import { SWITCH_LABEL } from '../hooks/core/network'
 import { ACCEPT_KEY, SYNC_KEY, forgetHost, acceptRoles, base64Of, encodedCommandOf, isSelfCompany, readRoles, syncArgvOf, syncRoles } from '../hooks/core/roles'
 import { here } from '../hooks/core/constants'
 import { cellsOf, keyOf } from '../hooks/core/util'
-import { GEAR_ICON } from '../hooks/manager/settings'
+import { GEAR_ICON, escapeTargetOf } from '../hooks/manager/settings'
 import { pixelLinesOf } from '../hooks/core/draw'
-import { SLOP_X, keyTargetOf, switchTargetOf, viewAtOf } from '../hooks/manager/switchbar'
 import { pageOf, blockLayoutOf, blockMachinesOf, blockTextOf, centredOf } from '../hooks/manager/mapblock'
 import { clickedOf, counterOf, cutRunsOf, pageStepOf, targetAtOf, walkOf } from '../hooks/manager/mapblockclient'
 import type { Files } from './helpers'
@@ -542,29 +541,7 @@ test('⇄ SWITCH (pure): only its own key\'s press opens a window, for that mach
   expect(await switchTo(fake, { element: switchKeyOf('company') } as never, 'company')).toBe(false)
 })
 
-test('DISPATCH ⇄ NETWORK (pure): a press and release within a few cells is a click on the half it went down on (a trackpad\'s small move, a tap); a longer drag, a press outside the bar or no press is none; the keys ← d → n Enter switch too', () => {
-  expect(viewAtOf(0, 40)).toBe('dispatch')
-  expect(viewAtOf(19, 40)).toBe('dispatch')
-  expect(viewAtOf(20, 40)).toBe('network')
-  expect(switchTargetOf({ x: 5, y: 1 }, { x: 5, y: 1 }, 40)).toBe('dispatch')
-  expect(switchTargetOf({ x: 25, y: 0 }, { x: 25 - SLOP_X, y: 1 }, 40)).toBe('network')
-  // Moved across the middle within the slop: the half it went down on counts.
-  expect(switchTargetOf({ x: 18, y: 1 }, { x: 21, y: 1 }, 40)).toBe('dispatch')
-  expect(switchTargetOf({ x: 5, y: 1 }, { x: 5 + SLOP_X + 1, y: 1 }, 40)).toBeUndefined()
-  expect(switchTargetOf({ x: 5, y: 0 }, { x: 5, y: 2 }, 40)).toBeUndefined()
-  expect(switchTargetOf({ x: 5, y: 3 }, { x: 5, y: 3 }, 40)).toBeUndefined()
-  expect(switchTargetOf({ x: -1, y: 0 }, { x: 0, y: 0 }, 40)).toBeUndefined()
-  expect(switchTargetOf(undefined, { x: 5, y: 1 }, 40)).toBeUndefined()
-  expect(keyTargetOf('right', 'dispatch')).toBe('network')
-  expect(keyTargetOf('n', 'dispatch')).toBe('network')
-  expect(keyTargetOf('left', 'network')).toBe('dispatch')
-  expect(keyTargetOf('d', 'network')).toBe('dispatch')
-  expect(keyTargetOf('return', 'network')).toBe('dispatch')
-  expect(keyTargetOf('return', 'dispatch')).toBe('network')
-  expect(keyTargetOf('x', 'dispatch')).toBeUndefined()
-})
-
-test('macOS: the DISPATCH ⇄ NETWORK bar on top of both panes: in DISPATCH a click with a small move on NETWORK opens the map, a drag opens nothing, → opens it too; in the map a tap on DISPATCH closes it; the view shown does nothing', async ($, on) => {
+test('0.1.24: no switch bar; NETWORK opens from the MAP block\'s [⤢ Expand] (and /dispatch map) alone and shows the same figure row, none lit, the rule saying network; a figure pressed there closes the map and shows its view; Escape leaves SETTINGS for DISPATCH', async ($, on) => {
   const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro' })
   w.setRoles(SETUP)
   const closed: string[] = []
@@ -574,52 +551,48 @@ test('macOS: the DISPATCH ⇄ NETWORK bar on top of both panes: in DISPATCH a cl
     return next(e)
   })
   await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
-  await settled()
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
   const wait = async (): Promise<void> => {
     for (let turn = 0; turn < 20; turn++) await settled()
   }
-  // DISPATCH: the bar is drawn lit on its own half.
+  await wait()
+  const clientsOf = async (pane: { findAll: (query: { type: 'Client' }) => Promise<unknown> }) => ((await pane.findAll({ type: 'Client' })) as { key?: string }[]).map(one => one.key)
+  // DISPATCH: no bar; the figure row first.
   let pane = await $.ui.mount(TALL)
-  expect(((await pane.findAll({ type: 'Client' })) as { key?: string; props?: { props?: { shown?: string } } }[]).filter(one => one.key === 'view-switch').map(one => [one.key, one.props?.props?.shown])).toEqual([['view-switch', 'dispatch']])
-  // A drag across the bar (more than the slop): nothing.
+  expect(await clientsOf(pane)).not.toContain('view-switch')
+  expect(await texts(pane)).not.toMatch(/◧ DISPATCH|≡ NETWORK/)
   w.opened.length = 0
-  await pane.pointer({ type: 'down', x: 30, y: 1, button: 'left', in: 'view-switch' })
-  await pane.pointer({ type: 'move', x: 34, y: 1, button: 'left', in: 'view-switch' })
-  await pane.pointer({ type: 'up', x: 40, y: 1, button: 'left', in: 'view-switch' })
-  await wait()
-  expect(w.opened).toEqual([])
-  // Its own half (DISPATCH, shown): nothing.
-  await pane.pointer({ type: 'down', x: 2, y: 1, button: 'left', in: 'view-switch' })
-  await pane.pointer({ type: 'up', x: 3, y: 1, button: 'left', in: 'view-switch' })
-  await wait()
-  expect(w.opened).toEqual([])
-  // A click on NETWORK that moved 3 cells and a row (a trackpad): the map opens.
-  await pane.pointer({ type: 'down', x: 36, y: 0, button: 'left', in: 'view-switch' })
-  await pane.pointer({ type: 'move', x: 38, y: 1, button: 'left', in: 'view-switch' })
-  await pane.pointer({ type: 'up', x: 39, y: 1, button: 'left', in: 'view-switch' })
+  await pane.press({ key: 'map-block-big' })
   await wait()
   expect(w.opened).toEqual(['dispatch-map'])
-  expect(lastOpen).toMatchObject({ id: 'dispatch-map', placement: 'full' })
-  // The keyboard way: → opens it too.
-  w.opened.length = 0
-  await pane.key({ key: 'right', in: 'view-switch' })
-  await wait()
-  expect(w.opened).toEqual(['dispatch-map'])
+  expect(lastOpen).toMatchObject({ id: 'dispatch-map', placement: 'full', closeOnEscape: true })
   await pane.unmount()
-  // The map: its bar shows NETWORK lit; a tap on DISPATCH closes the map.
+  // NETWORK: the figure row (the modules' and the gear), none lit, the rule naming network, then the map.
   pane = await $.ui.mount(MAP)
-  await pane.pointer({ type: 'down', x: 10, y: 2, button: 'left', in: 'view-switch' })
-  await pane.pointer({ type: 'up', x: 10, y: 2, button: 'left', in: 'view-switch' })
+  const tabs = ((await pane.findAll({ type: 'Button' })) as { key?: string }[]).map(one => one.key ?? '').filter(key => key.startsWith('tab-'))
+  expect(tabs).toEqual(['tab-manager', 'tab-secretary', 'tab-settings'])
+  expect(await texts(pane)).toMatch(/── network ─/)
+  expect(await clientsOf(pane)).not.toContain('view-switch')
+  // The gear: the map closes and SETTINGS shows.
+  await pane.press({ key: 'tab-settings' })
   await wait()
-  expect(closed).toEqual(['dispatch-map'])
-  // NETWORK, the view shown: nothing.
-  await pane.pointer({ type: 'down', x: 120, y: 1, button: 'left', in: 'view-switch' })
-  await pane.pointer({ type: 'up', x: 120, y: 1, button: 'left', in: 'view-switch' })
-  await wait()
-  expect(closed).toEqual(['dispatch-map'])
   await pane.unmount()
+  expect(closed).toEqual(['dispatch-map'])
+  pane = await $.ui.mount(TALL)
+  expect(await pane.find({ type: 'Box', key: 'settings-heading' })).toBeDefined()
+  await pane.unmount()
+  // Escape in the pane (the ui.key hook's test; the harness raises no ui.key): DISPATCH again; elsewhere, or on DISPATCH, the key goes on.
+  expect([escapeTargetOf('dispatch', 'settings'), escapeTargetOf('dispatch', 'dispatch'), escapeTargetOf('dispatch-map', 'settings')]).toEqual(['dispatch', undefined, undefined])
+  await viewTo($, 'd', TALL)
+  // From NETWORK the Manager's figure: the map closes, DISPATCH shows.
+  await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
+  await wait()
+  pane = await $.ui.mount(MAP)
+  await pane.press({ key: 'tab-manager' })
+  await wait()
+  await pane.unmount()
+  expect(closed).toEqual(['dispatch-map', 'dispatch-map'])
 })
-
 
 /** The MAP block as Eric's mockup draws it (map-block-mockup.txt), 56 cells inside its frame. */
 const BLOCK_56 = [
@@ -925,13 +898,13 @@ test('0.1.22: SETTINGS: a gear in pixel art (10 × 10 pixels, so four figures fi
   expect(tabKeys.at(-1)).toBe('tab-settings')
   expect(tabKeys[0]).toBe('tab-manager')
   expect((await pane.find({ type: 'Button', key: 'tab-settings' }))?.props.label).toBe('Show the settings')
-  expect(((await pane.findAll({ type: 'Client' })) as { key?: string; props?: { props?: { shown?: string } } }[]).filter(one => one.key === 'view-switch').map(one => one.props?.props?.shown)).toEqual(['dispatch'])
+  expect((await pane.findAll({ type: 'Client' })).map(one => one.key)).not.toContain('view-switch')
   await pane.unmount()
   expect((await textsOf()).some(one => one.startsWith('── manager ─'))).toBe(true)
   await viewTo($, 's', TALL)
   expect((await textsOf()).some(one => one.startsWith('── settings ─'))).toBe(true)
   pane = await $.ui.mount(TALL)
-  expect(((await pane.findAll({ type: 'Client' })) as { key?: string; props?: { props?: { shown?: string } } }[]).filter(one => one.key === 'view-switch').map(one => one.props?.props?.shown)).toEqual(['dispatch'])
+  expect((await pane.findAll({ type: 'Client' })).map(one => one.key)).not.toContain('view-switch')
   expect((await pane.find({ type: 'Box', key: 'settings-heading' }))?.text).toContain('Set once, rarely touched')
   const boxes = (await pane.findAll({ type: 'Box' })).map(one => one.key ?? '')
   for (const key of ['settings-heading', 'manager-row', 'folder-box']) expect(boxes).toContain(key)
@@ -954,4 +927,32 @@ test('0.1.22: SETTINGS: a gear in pixel art (10 × 10 pixels, so four figures fi
   for (let turn = 0; turn < 10; turn++) await settled()
   await pane.unmount()
   expect(await boxesOf()).toContain('settings-heading')
+})
+
+test('0.1.24: /dispatch mousetest opens a probe pane: each press, held move and release over its region and each press of its three keys is one line in .dispatch/mousetest.log (cells, the pixel fraction where given, the button); English; Escape closes it', async ($, on) => {
+  const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro' })
+  w.setRoles(SETUP)
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  const wait = async (): Promise<void> => {
+    for (let turn = 0; turn < 20; turn++) await settled()
+  }
+  await wait()
+  w.opened.length = 0
+  expect((await $.command.run({ command: 'dispatch', args: 'mousetest', ...RUN }))?.text).toContain('MOUSE TEST is open')
+  expect(w.opened).toEqual(['dispatch-mousetest'])
+  expect(lastOpen).toMatchObject({ id: 'dispatch-mousetest', closeOnEscape: true })
+  const PROBE = { ...TALL, requestId: 'dispatch-mousetest' }
+  const pane = await $.ui.mount(PROBE)
+  await pane.pointer({ type: 'down', x: 10, y: 2, button: 'left', in: 'mouse-probe' })
+  await pane.pointer({ type: 'move', x: 10, y: 2, button: 'left', in: 'mouse-probe' })
+  await pane.pointer({ type: 'move', x: 12, y: 2, in: 'mouse-probe' })
+  await pane.pointer({ type: 'up', x: 11, y: 2, button: 'left', in: 'mouse-probe' })
+  await pane.press({ key: 'mouse-key-b' })
+  await wait()
+  expect(await texts(pane)).not.toMatch(/[\u3000-\u9fff]/)
+  await pane.unmount()
+  const log = (w.files.get('/Mgr/.dispatch/mousetest.log') ?? '').split('\n').filter(line => line !== '')
+  expect(log[0]).toMatch(/^mouse test started /)
+  expect(log.slice(1).map(line => line.replace(/^\+\d+ms /, ''))).toEqual(['probe down cell 10,2 no pixels left', 'probe move cell 10,2 no pixels left', 'probe up cell 11,2 no pixels left', 'key B pressed (1)'])
 })

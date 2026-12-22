@@ -1,6 +1,6 @@
 // ---- the network map's pane: the whole terminal --------------------------------------------
 //
-// Opened by /dispatch map, the MAP block's [⤢ Expand] or NETWORK on the switch bar (all the person's), with
+// Opened by /dispatch map or the MAP block's [⤢ Expand] (both the person's), with
 // placement 'full' and closeOnEscape: the engine gives it the whole terminal
 // (one row stays its own) and Escape closes it. It draws layoutOf's cells
 // (hooks/core/network.tsx), the machine pressed, and under the map the roles
@@ -13,8 +13,6 @@ import { oldEntriesNow, removeKeyOf, removeOld, switchKeyOf, switchTo, switchabl
 import { ACCEPT_KEY, SYNC_KEY, acceptRoles, isSyncingNow, networkNow, readRoles, rolesFreedNow, rolesPathNow, syncRoles, syncedNow } from '../core/roles'
 import { isOldCompanyMachine } from '../core/proxy'
 import { AMBER, CALM, INK, MUTED, TRACK, here } from '../core/constants'
-import type { SwitchView } from './switchbar'
-import { SWITCH_ROWS } from './switchbar'
 import { join } from '../core/util'
 
 /** The map pane's id. */
@@ -53,46 +51,12 @@ export async function openMap($: EngineInterface): Promise<void> {
   $.ui.invalidate('ui.render')
 }
 
-/** The switch bar's Client key, in the DISPATCH pane and in the map. */
-export const SWITCH_BAR_KEY = 'view-switch'
-
-/**
- * The DISPATCH ⇄ NETWORK bar (hooks/manager/switchbar.tsx) for a pane: the
- * view it sits in shown lit, `columns` wide, three rows tall. Its press (a
- * click with a small move, a tap) or key comes back as a `ui.message`
- * (switchByMessage).
- */
-export function switchBarOf($: EngineInterface, e: RenderInput<'Pane'>, shown: SwitchView, columns: number): RenderElement {
-  const { Client } = $.ui.resolve(e) as unknown as { Client: (props: Record<string, unknown>) => RenderElement }
-  const width = Math.max(2, columns)
-
-  return <Client key={SWITCH_BAR_KEY} module="./switchbar.tsx" width={width} height={SWITCH_ROWS} props={{ shown, columns: width, colours: { on: CALM, onInk: INK, off: TRACK, offInk: MUTED } }} />
-}
-
-/**
- * A switch bar's press: NETWORK opens the map (as [⤢ Expand] does); DISPATCH
- * closes it and shows DISPATCH (leaving SETTINGS too, 0.1.22). True where the
- * message was the bar's.
- */
-export async function switchByMessage($: EngineInterface, element: string, data: unknown): Promise<boolean> {
-  if (element !== SWITCH_BAR_KEY || data === null || typeof data !== 'object') return false
-  const to = (data as { switchTo?: unknown }).switchTo
-  if (to === 'network') await openMap($)
-  else if (to === 'dispatch') {
-    here.view = 'dispatch'
-    await $.ui.close({ id: MAP_PANE }).catch(() => undefined)
-    $.ui.invalidate('ui.render')
-  } else return false
-
-  return true
-}
-
-/** The map pane's drawing. */
+/** The map pane's content, under the figure row the shell draws over it (drawPane's NETWORK). */
 export function drawMap($: EngineInterface, e: RenderInput<'Pane'>): RenderElement {
   const { Box, Text, Button } = $.ui.resolve(e)
   if (leftFullSeat(e.props.placement)) void $.ui.close({ id: MAP_PANE }).catch(() => undefined)
-  // The body less the padding each side.
-  const width = Math.max(20, e.props.bodyColumns - 2)
+  // The body less the shell's gap each side.
+  const width = Math.max(20, e.props.bodyColumns - 4)
   const net = networkNow()
   const switchable = switchableNow()
   const cells = layoutOf(net, width, view.shown, switchable)
@@ -152,10 +116,7 @@ export function drawMap($: EngineInterface, e: RenderInput<'Pane'>): RenderEleme
   const canSync = isHeadFile && net.machines.some(one => one.ssh !== undefined && !one.isHead)
 
   return (
-    <Box flexDirection="column" paddingX={1}>
-      <Box key="map-switch" flexDirection="column" marginBottom={1}>
-        {switchBarOf($, e, 'network', width)}
-      </Box>
+    <Box flexDirection="column">
       {cells === undefined ? (
         <Box flexDirection="column">
           <Text color={MUTED} wrap="wrap">{`Too narrow for the map (it needs ${Math.max(60, 30 * (net.machines.length - 1))} columns): one line a machine. Esc closes.`}</Text>

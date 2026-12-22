@@ -36,7 +36,9 @@ import { taskFolderOf } from './core/sessions'
 import { moduleCommand, moduleCommandHelps, modulePaneClosed, moduleSessionOf, moduleSessionPrompt, moduleSessionStarted, moduleSessionTool, moduleSessionToolDone, moduleToolNotes } from './shell/registry'
 import { cellsOf, fit, fitCells, join } from './core/util'
 import { addNote, changeNote, readNotes } from './manager/notes'
-import { MAP_PANE, drawMap, openMap, switchByMessage } from './manager/map'
+import { MAP_PANE, drawMap, openMap } from './manager/map'
+import { escapeTargetOf } from './manager/settings'
+import { MOUSE_PANE, drawMouseTest, mouseTestMessage, openMouseTest } from './manager/mousetest'
 import { mapBlockMessage } from './manager/mapblock'
 import { chooseTab, refreshModules } from './core/tabs'
 
@@ -91,6 +93,12 @@ export const register: Register = on => {
     // A word a module declares (its contract's commands): the module's answer, or that it is off.
     const moduleSaid = await moduleCommand($, args)
     if (moduleSaid !== undefined) return { text: moduleSaid }
+    // /dispatch mousetest: how a press arrives (a probe and three keys, logged), to find why a tap selects text.
+    if (/^mousetest$/i.test(args)) {
+      await openMouseTest($)
+
+      return { text: 'MOUSE TEST is open: tap the blue area and the keys; the log is .dispatch/mousetest.log in the manager folder. Esc closes it.' }
+    }
     // /dispatch map: the network map over the whole terminal (Escape closes it).
     if (/^map$/i.test(args)) {
       await openMap($)
@@ -311,12 +319,25 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // The DISPATCH ⇄ NETWORK bar's press (a Client: a click with a small move, a tap, or its keys).
-  on('ui.message', async ($, e, next) => ((await switchByMessage($, e.element, e.data)) || (await mapBlockMessage($, e.element, e.data, () => $.ui.invalidate('ui.render'))) ? {} : next(e)))
+  // The MAP block's press (a Client: a click with a small move, a tap, or its keys).
+  on('ui.message', async ($, e, next) => ((await mapBlockMessage($, e.element, e.data, () => $.ui.invalidate('ui.render'))) || (await mouseTestMessage($, e.element, e.data)) ? {} : next(e)))
+
+  on('ui.render', { component: 'Pane', requestId: MOUSE_PANE }, async ($, e) => drawableOf(drawMouseTest($, e)))
+
+  // Escape in the DISPATCH pane while SETTINGS shows: back to DISPATCH (0.1.24), the key taken; NETWORK closes on Escape by itself.
+  on('ui.key', { component: 'Pane', key: 'escape' }, async ($, e, next) => {
+    const to = escapeTargetOf(e.requestId, here.view)
+    if (to === undefined) return next(e)
+    here.view = to
+    $.ui.invalidate('ui.render')
+
+    return {}
+  })
 
   on('ui.render', { component: 'Pane', requestId: MAP_PANE }, async ($, e) => {
     try {
-      return drawableOf(drawMap($, e))
+      // The figure row over the map (drawPane's NETWORK), so the same figures lead back.
+      return drawableOf(drawPane($, e, drawMap($, e)))
     } catch (error) {
       const { Text } = $.ui.resolve(e)
 
