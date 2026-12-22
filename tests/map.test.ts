@@ -9,6 +9,7 @@ import { SWITCH_LABEL } from '../hooks/core/network'
 import { ACCEPT_KEY, SYNC_KEY, forgetHost, acceptRoles, base64Of, encodedCommandOf, isSelfCompany, readRoles, syncArgvOf, syncRoles } from '../hooks/core/roles'
 import { here } from '../hooks/core/constants'
 import { keyOf } from '../hooks/core/util'
+import { SLOP_X, keyTargetOf, switchTargetOf, viewAtOf } from '../hooks/manager/switchbar'
 import type { Files } from './helpers'
 import { test, RUN, PANE as SMALL_PANE, engine, briefFiles, settled, lastOpen } from './helpers'
 
@@ -532,4 +533,82 @@ test('⇄ SWITCH (pure): only its own key\'s press opens a window, for that mach
   await readRoles(fake, false)
   expect(switchableNow().size).toBe(0)
   expect(await switchTo(fake, { element: switchKeyOf('company') } as never, 'company')).toBe(false)
+})
+
+test('DISPATCH ⇄ NETWORK (pure): a press and release within a few cells is a click on the half it went down on (a trackpad\'s small move, a tap); a longer drag, a press outside the bar or no press is none; the keys ← d → n Enter switch too', () => {
+  expect(viewAtOf(0, 40)).toBe('dispatch')
+  expect(viewAtOf(19, 40)).toBe('dispatch')
+  expect(viewAtOf(20, 40)).toBe('network')
+  expect(switchTargetOf({ x: 5, y: 1 }, { x: 5, y: 1 }, 40)).toBe('dispatch')
+  expect(switchTargetOf({ x: 25, y: 0 }, { x: 25 - SLOP_X, y: 1 }, 40)).toBe('network')
+  // Moved across the middle within the slop: the half it went down on counts.
+  expect(switchTargetOf({ x: 18, y: 1 }, { x: 21, y: 1 }, 40)).toBe('dispatch')
+  expect(switchTargetOf({ x: 5, y: 1 }, { x: 5 + SLOP_X + 1, y: 1 }, 40)).toBeUndefined()
+  expect(switchTargetOf({ x: 5, y: 0 }, { x: 5, y: 2 }, 40)).toBeUndefined()
+  expect(switchTargetOf({ x: 5, y: 3 }, { x: 5, y: 3 }, 40)).toBeUndefined()
+  expect(switchTargetOf({ x: -1, y: 0 }, { x: 0, y: 0 }, 40)).toBeUndefined()
+  expect(switchTargetOf(undefined, { x: 5, y: 1 }, 40)).toBeUndefined()
+  expect(keyTargetOf('right', 'dispatch')).toBe('network')
+  expect(keyTargetOf('n', 'dispatch')).toBe('network')
+  expect(keyTargetOf('left', 'network')).toBe('dispatch')
+  expect(keyTargetOf('d', 'network')).toBe('dispatch')
+  expect(keyTargetOf('return', 'network')).toBe('dispatch')
+  expect(keyTargetOf('return', 'dispatch')).toBe('network')
+  expect(keyTargetOf('x', 'dispatch')).toBeUndefined()
+})
+
+test('macOS: the DISPATCH ⇄ NETWORK bar on top of both panes: in DISPATCH a click with a small move on NETWORK opens the map, a drag opens nothing, → opens it too; in the map a tap on DISPATCH closes it; the view shown does nothing', async ($, on) => {
+  const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro' })
+  w.setRoles(SETUP)
+  const closed: string[] = []
+  on('ui.close', (_, e, next) => {
+    closed.push(e.id)
+
+    return next(e)
+  })
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const wait = async (): Promise<void> => {
+    for (let turn = 0; turn < 20; turn++) await settled()
+  }
+  // DISPATCH: the bar is drawn lit on its own half.
+  let pane = await $.ui.mount(TALL)
+  expect(((await pane.findAll({ type: 'Client' })) as { key?: string; props?: { props?: { shown?: string } } }[]).map(one => [one.key, one.props?.props?.shown])).toEqual([['view-switch', 'dispatch']])
+  // A drag across the bar (more than the slop): nothing.
+  w.opened.length = 0
+  await pane.pointer({ type: 'down', x: 30, y: 1, button: 'left', in: 'view-switch' })
+  await pane.pointer({ type: 'move', x: 34, y: 1, button: 'left', in: 'view-switch' })
+  await pane.pointer({ type: 'up', x: 40, y: 1, button: 'left', in: 'view-switch' })
+  await wait()
+  expect(w.opened).toEqual([])
+  // Its own half (DISPATCH, shown): nothing.
+  await pane.pointer({ type: 'down', x: 2, y: 1, button: 'left', in: 'view-switch' })
+  await pane.pointer({ type: 'up', x: 3, y: 1, button: 'left', in: 'view-switch' })
+  await wait()
+  expect(w.opened).toEqual([])
+  // A click on NETWORK that moved 3 cells and a row (a trackpad): the map opens.
+  await pane.pointer({ type: 'down', x: 36, y: 0, button: 'left', in: 'view-switch' })
+  await pane.pointer({ type: 'move', x: 38, y: 1, button: 'left', in: 'view-switch' })
+  await pane.pointer({ type: 'up', x: 39, y: 1, button: 'left', in: 'view-switch' })
+  await wait()
+  expect(w.opened).toEqual(['dispatch-map'])
+  expect(lastOpen).toMatchObject({ id: 'dispatch-map', placement: 'full' })
+  // The keyboard way: → opens it too.
+  w.opened.length = 0
+  await pane.key({ key: 'right', in: 'view-switch' })
+  await wait()
+  expect(w.opened).toEqual(['dispatch-map'])
+  await pane.unmount()
+  // The map: its bar shows NETWORK lit; a tap on DISPATCH closes the map.
+  pane = await $.ui.mount(MAP)
+  await pane.pointer({ type: 'down', x: 10, y: 2, button: 'left', in: 'view-switch' })
+  await pane.pointer({ type: 'up', x: 10, y: 2, button: 'left', in: 'view-switch' })
+  await wait()
+  expect(closed).toEqual(['dispatch-map'])
+  // NETWORK, the view shown: nothing.
+  await pane.pointer({ type: 'down', x: 120, y: 1, button: 'left', in: 'view-switch' })
+  await pane.pointer({ type: 'up', x: 120, y: 1, button: 'left', in: 'view-switch' })
+  await wait()
+  expect(closed).toEqual(['dispatch-map'])
+  await pane.unmount()
 })

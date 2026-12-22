@@ -9,6 +9,7 @@ import { PANE_DIM, SNAKE_COLOUR, SNAKE_STEP_MS, TAB_GAP } from '../core/constant
 import { LIT, badgeTextOf, litOf, pixelCellsOf, pixelLinesOf, snakeAtOf, trimRunsOf } from '../core/draw'
 import { designKitOf } from './kit'
 import { managerViewOf } from '../manager/view'
+import { switchBarOf } from '../manager/map'
 
 /**
  * The shell: the whole DISPATCH pane. The gap round it (two cells each side,
@@ -190,6 +191,10 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
 
     return (
       <Box key="pane-frame" flexDirection="column" paddingX={2} paddingY={1}>
+        {/* DISPATCH ⇄ NETWORK: a click with a small move or a tap switches (hooks/manager/switchbar.tsx). */}
+        <Box key="pane-switch" flexDirection="column" marginBottom={1}>
+          {switchBarOf($, e, 'dispatch', room - FRAME_CELLS)}
+        </Box>
         {tabRow}
         {/* Every part the view gives, however many (two module notices make six). */}
         {body}

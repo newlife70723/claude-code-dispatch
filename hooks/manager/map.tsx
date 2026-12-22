@@ -12,7 +12,9 @@ import { SWITCH_LABEL, layoutOf, listLinesOf } from '../core/network'
 import { oldEntriesNow, removeKeyOf, removeOld, switchKeyOf, switchTo, switchableNow, switchedNow } from '../core/switch'
 import { ACCEPT_KEY, SYNC_KEY, acceptRoles, isSyncingNow, networkNow, readRoles, rolesFreedNow, rolesPathNow, syncRoles, syncedNow } from '../core/roles'
 import { isOldCompanyMachine } from '../core/proxy'
-import { AMBER, CALM, INK, MUTED, here } from '../core/constants'
+import { AMBER, CALM, INK, MUTED, TRACK, here } from '../core/constants'
+import type { SwitchView } from './switchbar'
+import { SWITCH_ROWS } from './switchbar'
 import { join } from '../core/util'
 
 /** The map pane's id. */
@@ -31,6 +33,37 @@ export async function openMap($: EngineInterface): Promise<void> {
   await readRoles($, isOldCompanyMachine()).catch(() => undefined)
   await opened
   $.ui.invalidate('ui.render')
+}
+
+/** The switch bar's Client key, in the DISPATCH pane and in the map. */
+export const SWITCH_BAR_KEY = 'view-switch'
+
+/**
+ * The DISPATCH ⇄ NETWORK bar (hooks/manager/switchbar.tsx) for a pane: the
+ * view it sits in shown lit, `columns` wide, three rows tall. Its press (a
+ * click with a small move, a tap) or key comes back as a `ui.message`
+ * (switchByMessage).
+ */
+export function switchBarOf($: EngineInterface, e: RenderInput<'Pane'>, shown: SwitchView, columns: number): RenderElement {
+  const { Client } = $.ui.resolve(e) as unknown as { Client: (props: Record<string, unknown>) => RenderElement }
+  const width = Math.max(2, columns)
+
+  return <Client key={SWITCH_BAR_KEY} module="./switchbar.tsx" width={width} height={SWITCH_ROWS} props={{ shown, columns: width, colours: { on: CALM, onInk: INK, off: TRACK, offInk: MUTED } }} />
+}
+
+/**
+ * A switch bar's press: NETWORK opens the map (as ≡ MAP does), DISPATCH
+ * closes it, so the DISPATCH pane is the one shown again. True where the
+ * message was the bar's.
+ */
+export async function switchByMessage($: EngineInterface, element: string, data: unknown): Promise<boolean> {
+  if (element !== SWITCH_BAR_KEY || data === null || typeof data !== 'object') return false
+  const to = (data as { switchTo?: unknown }).switchTo
+  if (to === 'network') await openMap($)
+  else if (to === 'dispatch') await $.ui.close({ id: MAP_PANE }).catch(() => undefined)
+  else return false
+
+  return true
 }
 
 /** The map pane's drawing. */
@@ -98,6 +131,9 @@ export function drawMap($: EngineInterface, e: RenderInput<'Pane'>): RenderEleme
 
   return (
     <Box flexDirection="column" paddingX={1}>
+      <Box key="map-switch" flexDirection="column" marginBottom={1}>
+        {switchBarOf($, e, 'network', width)}
+      </Box>
       {cells === undefined ? (
         <Box flexDirection="column">
           <Text backgroundColor={CALM} color={INK} weight="bold">{' DISPATCH · NETWORK '}</Text>

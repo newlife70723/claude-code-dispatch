@@ -36,7 +36,7 @@ import { taskFolderOf } from './core/sessions'
 import { moduleCommand, moduleCommandHelps, modulePaneClosed, moduleSessionOf, moduleSessionPrompt, moduleSessionStarted, moduleSessionTool, moduleSessionToolDone, moduleToolNotes } from './shell/registry'
 import { cellsOf, fit, fitCells, join } from './core/util'
 import { addNote, changeNote, readNotes } from './manager/notes'
-import { MAP_PANE, drawMap, openMap } from './manager/map'
+import { MAP_PANE, drawMap, openMap, switchByMessage } from './manager/map'
 import { chooseTab, refreshModules } from './core/tabs'
 
 export const register: Register = on => {
@@ -309,6 +309,9 @@ export const register: Register = on => {
 
     return next(e)
   })
+
+  // The DISPATCH ⇄ NETWORK bar's press (a Client: a click with a small move, a tap, or its keys).
+  on('ui.message', async ($, e, next) => ((await switchByMessage($, e.element, e.data)) ? {} : next(e)))
 
   on('ui.render', { component: 'Pane', requestId: MAP_PANE }, async ($, e) => {
     try {
