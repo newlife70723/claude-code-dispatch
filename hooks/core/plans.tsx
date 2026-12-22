@@ -64,7 +64,7 @@ function hashesOf(value: unknown): Record<string, string | null> | undefined {
   return hashes
 }
 
-const PUSH_PLAN_KEYS = new Set(['repo', 'branch', 'remote'])
+const PUSH_PLAN_KEYS = new Set(['repo', 'branch', 'remote', 'into'])
 
 /** Keys the mod does not use, said in the question (never a refusal). */
 function unusedKeysNote(object: Record<string, unknown>, known: Set<string>, why: string): string[] {
@@ -133,9 +133,11 @@ export function readPushPlan(text: string | undefined): PlanRead<PushPlan> {
   const plan = read.object
   const problems = ['repo', 'branch'].map(key => textProblemOf(plan, key)).filter((one): one is string => one !== undefined)
   if (plan.remote !== undefined && textOf(plan.remote) === undefined) problems.push('"remote" is not a text')
+  if (plan.into !== undefined && !/^[\w][\w./-]*$/.test(textOf(plan.into) ?? '')) problems.push('"into" is not a branch name (the remote\'s branch a worktree\'s HEAD goes to, e.g. "main")')
   if (problems.length > 0) return { problems }
+  const into = textOf(plan.into)
 
-  return { plan: { repo: textOf(plan.repo) as string, branch: textOf(plan.branch) as string, remote: textOf(plan.remote) ?? 'origin' }, notes: unusedKeysNote(plan, PUSH_PLAN_KEYS, 'the mod pushes that branch to that remote only') }
+  return { plan: { repo: textOf(plan.repo) as string, branch: textOf(plan.branch) as string, remote: textOf(plan.remote) ?? 'origin', ...(into === undefined ? {} : { into }) }, notes: unusedKeysNote(plan, PUSH_PLAN_KEYS, 'the mod pushes that branch to that remote only') }
 }
 
 /** A commit plan as the executor wrote it; undefined where it is broken, incomplete, or done already. */
@@ -226,6 +228,44 @@ export function remoteOwnerOf(url: string): string | undefined {
 
 /** The repo of the brief's Repo line a plan names (matched ignoring case, slash direction and a trailing slash), as the line writes it. */
 export const repoOnLineOf = (planned: string, repos: readonly string[]): string | undefined => repos.find(one => keyOf(one) === keyOf(planned))
+
+/** The folder under a repo where its executors' git worktrees go. */
+export const WORKTREES_DIR = ['.claude', 'worktrees'] as const
+
+/** The repo on the brief's line whose worktrees folder holds a planned path (a folder of its own there, not the folder itself); undefined: none. */
+export const worktreeBaseOf = (planned: string, repos: readonly string[]): string | undefined =>
+  repos.find(one => {
+    const [path, under] = [keyOf(planned), `${keyOf(one)}/${WORKTREES_DIR.join('/')}/`]
+
+    return path.startsWith(under) && path.length > under.length
+  })
+
+/**
+ * Where a plan's repo is: a repo on the brief's Repo line itself, or an
+ * executor's git worktree of one (`isWorktree`): a folder under that repo's
+ * .claude/worktrees/ that is a worktree's top folder and shares the repo's
+ * git store (git rev-parse --git-common-dir names the same folder). `base`:
+ * the brief's repo (its checks, its proxy scope). Else why not.
+ */
+export type PlanPlace = { repo: string; base: string; isWorktree: boolean }
+
+export async function placeOf($: EngineInterface, planned: string, repos: readonly string[]): Promise<PlanPlace | { why: string }> {
+  const onLine = repoOnLineOf(planned, repos)
+  if (onLine !== undefined) return { repo: onLine, base: onLine, isWorktree: false }
+  const base = worktreeBaseOf(planned, repos)
+  const line = `the brief's Repo line (${repos.join(', ') || 'none'})`
+  if (base === undefined) return { why: `the plan names ${planned}, which is not on ${line}, nor a worktree under one of its repos' ${WORKTREES_DIR.join('/')} folder` }
+  const commonOf = async (repo: string): Promise<string | undefined> => gitLine($, repo, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+  const [top, own, theirs] = [await gitLine($, planned, ['rev-parse', '--show-toplevel']), await commonOf(planned), await commonOf(base)]
+  if (top === undefined || own === undefined) return { why: `${planned} is not a git worktree (git could not read it)` }
+  if (keyOf(top) !== keyOf(planned)) return { why: `${planned} is not a worktree's top folder (that is ${top})` }
+  if (theirs === undefined || keyOf(own) !== keyOf(theirs)) return { why: `${planned} is a worktree of another repo (its git store ${own}, not ${theirs ?? `${base}'s (unreadable)`}): refused` }
+
+  return { repo: planned, base, isWorktree: true }
+}
+
+/** How a question names a plan's repo: a worktree with its branch and the brief's repo it belongs to. */
+const placeTextOf = (one: { repo: string; base: string; isWorktree: boolean }, branch: string): string => (one.isWorktree ? `the worktree ${one.repo} (branch ${branch}) of ${one.base}` : `${one.repo} (${branch})`)
 
 /** A git run: its answer, or `refused`: why it did not run at all (Claude Code refused the process, or it could not start). */
 type GitRun = { code: number; out: string; err: string } | { refused: string }
@@ -400,11 +440,12 @@ export type AutoPart = { repo: string; files?: readonly string[]; deleted?: read
 export type AutoRun = { refusal: (parts: readonly AutoPart[]) => string | undefined; say: (text: string) => Promise<void> }
 
 /** A commit checked against its repo and ready to run, or why not (`isNothing`: no change in its files). */
-type CommitReady = { plan: CommitPlan; notes: string[]; repo: string; head: string | null; status: string; toAdd: string[] }
+type CommitReady = { plan: CommitPlan; notes: string[]; repo: string; base: string; isWorktree: boolean; head: string | null; status: string; toAdd: string[] }
 
 async function readyCommitOf($: EngineInterface, plan: CommitPlan, notes: string[], repos: readonly string[]): Promise<CommitReady | { why: string; isNothing?: true }> {
-  const repo = repoOnLineOf(plan.repo, repos)
-  if (repo === undefined) return { why: `the plan names ${plan.repo}, which is not on the brief's Repo line (${repos.join(', ') || 'none'})` }
+  const place = await placeOf($, plan.repo, repos)
+  if ('why' in place) return place
+  const { repo, base, isWorktree } = place
   // What Claude Code would refuse to run: said now, before the checks take their minutes.
   const refusal = engineRefusalOf(plan)
   if (refusal !== undefined) return { why: refusal }
@@ -458,7 +499,7 @@ async function readyCommitOf($: EngineInterface, plan: CommitPlan, notes: string
   }
   if (envProblems.length > 0) return { why: envProblems.join('; ') }
 
-  return { plan, notes, repo, head: head ?? null, status: status.out, toAdd }
+  return { plan, notes, repo, base, isWorktree, head: head ?? null, status: status.out, toAdd }
 }
 
 /**
@@ -469,7 +510,7 @@ async function readyCommitOf($: EngineInterface, plan: CommitPlan, notes: string
  */
 async function runChecks($: EngineInterface, id: string, readies: readonly CommitReady[], repos: readonly string[], by = 'by ✓'): Promise<{ line: string } | { why: string; fill: string }> {
   const brief = await readText($, join(taskFolderOf(id), 'brief.md'))
-  const planned = readies.map(one => ({ one, checks: checksFor(one.repo, repos, brief, one.plan.checks, one.plan.checksTimeoutS) }))
+  const planned = readies.map(one => ({ one, checks: checksFor(one.base, repos, brief, one.plan.checks, one.plan.checksTimeoutS) }))
   const count = planned.reduce((sum, each) => sum + each.checks.length, 0)
   if (count === 0) return { line: 'Checks: none set (the brief has no "- Checks:" line and the plan no "checks")' }
   $.ui.toast(`dispatch: running ${count} check(s) for ${id}…`)
@@ -607,7 +648,7 @@ export async function commitByPlan($: EngineInterface, id: string, repos: readon
   }
   // Proxy mode: its own rules first (README, Proxy mode); a plan they refuse is left for the person, no check run.
   if (auto !== undefined) {
-    const refused = auto.refusal(readies.map(one => ({ repo: one.repo, files: changedPathsOf(one), deleted: deletedPathsOf(one) })))
+    const refused = auto.refusal(readies.map(one => ({ repo: one.base, files: changedPathsOf(one), deleted: deletedPathsOf(one) })))
     if (refused !== undefined) return `${id}: not committed by proxy (left for you): ${refused}`
   }
   // The checks (the brief's and the plan's), every repo's, before anything is asked; one failing: nothing asked, nothing committed.
@@ -622,14 +663,14 @@ export async function commitByPlan($: EngineInterface, id: string, repos: readon
   const question = read.isList
     ? [
         `Commit in ${readies.length} repos, as one unit (all or none)?`,
-        ...readies.flatMap((one, at) => ['', `Repo ${at + 1}: ${one.repo} (${one.plan.branch})`, ...commitPartOf(one)]),
+        ...readies.flatMap((one, at) => ['', `Repo ${at + 1}: ${placeTextOf(one, one.plan.branch)}`, ...commitPartOf(one)]),
         '',
         checked.line,
         ...notes,
         'Committed in this order; where one fails, the commits already made by this press are undone (git reset --soft, files kept).',
         'Nothing is pushed.',
       ].join('\n')
-    : [`Commit in ${first.repo} (${first.plan.branch})?`, '', ...commitPartOf(first), checked.line, ...notes, 'Nothing is pushed.'].join('\n')
+    : [`Commit in ${placeTextOf(first, first.plan.branch)}?`, '', ...commitPartOf(first), checked.line, ...notes, 'Nothing is pushed.'].join('\n')
   if (auto === undefined && !(await personSaysYes($, question, 'Commit', 'Commit'))) return `${id}: not committed (your answer)`
   const made: { one: CommitReady; sha: string }[] = []
   for (const one of readies) {
@@ -653,22 +694,40 @@ export async function commitByPlan($: EngineInterface, id: string, repos: readon
 }
 
 /** A push checked against its repo, or why not (`isNothing`: no commit to push). */
-type PushReady = { plan: PushPlan; notes: string[]; repo: string; url: string; tracked: string | undefined; commits: string; account: string | undefined }
+type PushReady = { plan: PushPlan; notes: string[]; repo: string; base: string; isWorktree: boolean; head: string; url: string; tracked: string | undefined; commits: string; account: string | undefined }
 
 async function readyPushOf($: EngineInterface, plan: PushPlan, notes: string[], repos: readonly string[]): Promise<PushReady | { why: string; isNothing?: true }> {
-  const repo = repoOnLineOf(plan.repo, repos)
-  if (repo === undefined) return { why: `the plan names ${plan.repo}, which is not on the brief's Repo line (${repos.join(', ') || 'none'})` }
+  const place = await placeOf($, plan.repo, repos)
+  if ('why' in place) return place
+  const { repo, base, isWorktree } = place
   const branch = await gitLine($, repo, ['rev-parse', '--abbrev-ref', 'HEAD'])
   if (branch !== plan.branch) return { why: `the plan pushes ${plan.branch}, the repo is on ${branch ?? '?'}` }
   const url = await gitLine($, repo, ['remote', 'get-url', plan.remote])
   if (url === undefined) return { why: `no remote ${plan.remote} in ${repo}` }
+  const head = (await gitLine($, repo, ['rev-parse', 'HEAD'])) ?? ''
+  if (plan.into !== undefined) {
+    // A worktree's HEAD into the remote's branch (main): only from a worktree, only on top of what that branch is known to hold.
+    if (!isWorktree) return { why: `"into" is for a worktree's plan (under ${WORKTREES_DIR.join('/')} of a brief's repo); ${repo} is the repo itself: push its branch without "into"` }
+    if (!/^[0-9a-f]{40,64}$/i.test(head)) return { why: `git could not read HEAD in ${repo}` }
+    const known = await gitLine($, repo, ['rev-parse', '--verify', '--quiet', `refs/remotes/${plan.remote}/${plan.into}`])
+    if (known === undefined) return { why: `${plan.remote}/${plan.into} is not known in ${repo} (git fetch ${plan.remote} first)` }
+    const onTop = await gitRun($, repo, ['merge-base', '--is-ancestor', `refs/remotes/${plan.remote}/${plan.into}`, 'HEAD'])
+    if ('refused' in onTop || (onTop.code !== 0 && onTop.code !== 1)) return { why: `git could not compare ${plan.remote}/${plan.into} with HEAD in ${repo}` }
+    if (onTop.code === 1) return { why: `${plan.remote}/${plan.into} (${known.slice(0, 7)}) moved past this worktree's base: rebase the worktree onto ${plan.remote}/${plan.into} first, then ask the executor for new plans` }
+    const log = await git($, repo, ['log', '--oneline', '-20', `refs/remotes/${plan.remote}/${plan.into}..HEAD`])
+    const commits = (log?.out ?? '').trim()
+    if (commits === '') return { why: 'nothing to push', isNothing: true }
+    const account = await gitLine($, repo, ['config', '--get-urlmatch', 'credential.username', url])
+
+    return { plan, notes, repo, base, isWorktree, head, url, tracked: known, commits, account }
+  }
   const tracked = await gitLine($, repo, ['rev-parse', '--verify', '--quiet', `refs/remotes/${plan.remote}/${plan.branch}`])
   const log = await git($, repo, ['log', '--oneline', '-20', tracked === undefined ? 'HEAD' : `${plan.remote}/${plan.branch}..HEAD`])
   const commits = (log?.out ?? '').trim()
   if (tracked !== undefined && commits === '') return { why: 'nothing to push', isNothing: true }
   const account = await gitLine($, repo, ['config', '--get-urlmatch', 'credential.username', url])
 
-  return { plan, notes, repo, url, tracked, commits, account }
+  return { plan, notes, repo, base, isWorktree, head, url, tracked, commits, account }
 }
 
 /**
@@ -677,6 +736,41 @@ async function readyPushOf($: EngineInterface, plan: PushPlan, notes: string[], 
  * `remote.<name>.push` setting can send it anywhere else.
  */
 export const refspecOf = (branch: string): string => `refs/heads/${branch}:refs/heads/${branch}`
+
+/** What ↑ pushes for a plan: its branch to the same name, or, with "into", the worktree's HEAD as checked (its sha) to the remote's branch `into`. */
+const pushSpecOf = (one: PushReady): string => (one.plan.into === undefined ? refspecOf(one.plan.branch) : `${one.head}:refs/heads/${one.plan.into}`)
+
+/**
+ * After a worktree's HEAD went into the remote's branch: the brief's repo
+ * (the main checkout) is fast-forwarded to it with git merge --ff-only, only
+ * where it is on that branch and has no uncommitted changes in tracked files
+ * (an untracked file git would overwrite makes git refuse); else it is left
+ * as it is and said. Never anything but a fast-forward. The note for the
+ * "pushed" line.
+ */
+async function mainAfterPush($: EngineInterface, one: PushReady): Promise<string> {
+  const into = one.plan.into as string
+  const short = one.head.slice(0, 7)
+  const later = `fast-forward it yourself (git merge --ff-only ${short})`
+  const branch = await gitLine($, one.base, ['rev-parse', '--abbrev-ref', 'HEAD'])
+  if (branch !== into) return `; the main checkout ${one.base} is on ${branch ?? '?'}, not ${into}: left as it is`
+  const status = await git($, one.base, ['status', '--porcelain', '--untracked-files=no'])
+  if (status === undefined || status.code !== 0) return `; the main checkout ${one.base} could not be read: left as it is; ${later}`
+  if (status.out.trim() !== '') return `; the main checkout ${one.base} has uncommitted changes: left as it is (nothing overwritten); once they are committed or put aside, ${later}`
+  const merged = await gitRun($, one.base, ['merge', '--ff-only', one.head])
+  if ('refused' in merged || merged.code !== 0) return `; the main checkout ${one.base} was not fast-forwarded (${gitFailureOf('git merge --ff-only', merged).line}): left as it is`
+
+  return `; the main checkout ${one.base} fast-forwarded to ${short}`
+}
+
+/** git's answer to a push of a worktree into a branch that moved: the way out. */
+const pushAdviceOf = (one: PushReady, why: string): string => (one.plan.into !== undefined && /non-fast-forward|fetch first|rejected/i.test(why) ? `${why}. ${one.plan.remote}/${one.plan.into} moved: rebase the worktree onto it first, then ask the executor for new plans` : why)
+
+/** How a push names what it sends: a branch, or a worktree's HEAD into a branch. */
+const pushedTextOf = (one: PushReady, isList: boolean): string =>
+  one.plan.into === undefined
+    ? isList ? `${one.plan.branch} of ${one.repo} to ${one.plan.remote}` : `${one.plan.branch} to ${one.plan.remote}`
+    : `${one.head.slice(0, 7)} of the worktree ${one.repo} (branch ${one.plan.branch}) to ${one.plan.remote} ${one.plan.into}`
 
 /**
  * After a push that worked: the branch's upstream becomes <remote>/<branch>
@@ -698,11 +792,12 @@ async function upstreamAfterPush($: EngineInterface, one: PushReady): Promise<st
 /** The question's part for one push. */
 function pushPartOf(one: PushReady): string[] {
   return [
+    ...(one.plan.into === undefined ? [] : [`Into: ${one.plan.remote} ${one.plan.into} (the worktree's HEAD ${one.head.slice(0, 7)}, on top of ${one.plan.remote}/${one.plan.into}; never forced). Then the main checkout ${one.base} is fast-forwarded to it (git merge --ff-only), only where it is on ${one.plan.into} with no uncommitted changes.`]),
     `Remote: ${one.plan.remote} ${one.url}`,
     `Owner: ${remoteOwnerOf(one.url) ?? '(not found in the URL)'}`,
     `Account (git config): ${one.account ?? '(none set; the credential helper decides)'}`,
     '',
-    one.tracked === undefined ? 'New on the remote; its last commits:' : 'Commits not on the remote yet:',
+    one.tracked === undefined ? 'New on the remote; its last commits:' : one.plan.into === undefined ? 'Commits not on the remote yet:' : `Commits not on ${one.plan.remote}/${one.plan.into} yet:`,
     ...one.commits.split(/\r?\n/).map(line => `  ${line}`),
   ]
 }
@@ -745,31 +840,31 @@ export async function pushByPlan($: EngineInterface, id: string, repos: readonly
   const question = read.isList
     ? [
         `Push ${readies.length} repo${readies.length === 1 ? '' : 's'}, in order?`,
-        ...readies.flatMap((one, at) => ['', `Repo ${at + 1}: ${one.plan.branch} of ${one.repo}`, ...pushPartOf(one)]),
+        ...readies.flatMap((one, at) => ['', `Repo ${at + 1}: ${one.plan.into === undefined ? `${one.plan.branch} of ${one.repo}` : placeTextOf(one, one.plan.branch)}`, ...pushPartOf(one)]),
         ...(skipped.length === 0 ? [] : ['', `Already on the remote, skipped: ${skipped.join(', ')}`]),
         '',
         ...notes,
         'Each is tried with git push --dry-run first; one failing, nothing is pushed. A push that fails part-way stops there; pushes already made stay (never forced).',
       ].join('\n')
-    : [`Push ${first.plan.branch} of ${first.repo}?`, '', ...pushPartOf(first), '', ...notes, 'Not forced.'].join('\n')
+    : [first.plan.into === undefined ? `Push ${first.plan.branch} of ${first.repo}?` : `Push ${placeTextOf(first, first.plan.branch)} into ${first.plan.remote} ${first.plan.into}?`, '', ...pushPartOf(first), '', ...notes, 'Not forced.'].join('\n')
   if (auto !== undefined) {
-    const refused = auto.refusal(readies.map(one => ({ repo: one.repo, url: one.url })))
+    const refused = auto.refusal(readies.map(one => ({ repo: one.base, url: one.url })))
     if (refused !== undefined) return `${id}: not pushed by proxy (left for you): ${refused}`
   }
   if (auto === undefined && !(await personSaysYes($, question, 'Push', 'Push'))) return `${id}: not pushed (your answer)`
   // A single repo by proxy is tried with --dry-run first too (a press shows the person what it pushes; proxy mode tries it).
   if (read.isList || auto !== undefined) {
     for (const one of readies) {
-      const tried = await gitRun($, one.repo, ['push', '--dry-run', one.plan.remote, refspecOf(one.plan.branch)])
-      if ('refused' in tried || tried.code !== 0) return `${id}: not pushed (in no repo): in ${one.repo}: ${gitFailureOf('git push --dry-run', tried).line}`
+      const tried = await gitRun($, one.repo, ['push', '--dry-run', one.plan.remote, pushSpecOf(one)])
+      if ('refused' in tried || tried.code !== 0) return `${id}: not pushed (in no repo): in ${one.repo}: ${pushAdviceOf(one, gitFailureOf('git push --dry-run', tried).line)}`
     }
   }
   const pushed: PushReady[] = []
   const upstreams: string[] = []
   for (const one of readies) {
-    const ran = await gitRun($, one.repo, ['push', one.plan.remote, refspecOf(one.plan.branch)])
+    const ran = await gitRun($, one.repo, ['push', one.plan.remote, pushSpecOf(one)])
     if ('refused' in ran || ran.code !== 0) {
-      const why = gitFailureOf('git push', ran).line
+      const why = pushAdviceOf(one, gitFailureOf('git push', ran).line)
       if (!read.isList) return `${id}: not pushed: ${why}`
       const rest = readies.slice(pushed.length).map(other => other.repo)
       const said = `${id}: push stopped at ${one.repo}: ${why}. Pushed (stays; a push is not taken back without forcing): ${pushed.map((other, at) => `${other.repo}${upstreams[at] ?? ''}`).join(', ') || 'none'}. Not pushed: ${rest.join(', ')}`
@@ -778,11 +873,12 @@ export async function pushByPlan($: EngineInterface, id: string, repos: readonly
       return said
     }
     pushed.push(one)
-    upstreams.push(await upstreamAfterPush($, one))
+    // A branch gets its upstream; a worktree's HEAD sent into main moves the main checkout on instead (fast-forward only).
+    upstreams.push(one.plan.into === undefined ? await upstreamAfterPush($, one) : await mainAfterPush($, one))
   }
   const record = read.isList ? { done: true, at: new Date().toISOString(), plans: readies.map(one => one.plan) } : { done: true, at: new Date().toISOString(), plan: first.plan }
   await $.fs.write(planPath, `${JSON.stringify(record, null, 2)}\n`).catch(() => undefined)
-  const what = read.isList ? pushed.map((one, at) => `${one.plan.branch} of ${one.repo} to ${one.plan.remote}${upstreams[at] ?? ''}`).join(', ') : `${first.plan.branch} to ${first.plan.remote}${upstreams[0] ?? ''}`
+  const what = pushed.map((one, at) => `${pushedTextOf(one, read.isList)}${upstreams[at] ?? ''}`).join(', ')
   await tell(`[${id}] pushed ${what} (${by})`).catch(() => undefined)
 
   return `${id}: pushed ${what}`

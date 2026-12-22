@@ -632,3 +632,72 @@ export function twoRepoGit(
     return no(`unexpected: git ${line}`)
   })
 }
+
+/**
+ * A main checkout and its executors' worktrees, by folder, for ✓ and ↑ on a
+ * worktree's plans: each folder's HEAD, branch, changed files and git store
+ * (`common`; a worktree of another repo has another), the commit its work was
+ * built on (`base`), and origin's main twice: as this repo knows it
+ * (`known`, refs/remotes/origin/main) and as it is on the remote (`remote`).
+ */
+export type WorktreeFolder = { head: string; branch: string; changes: string[]; common: string; base?: string; dirty?: string[]; top?: string }
+export type WorktreeWorld = { folders: Record<string, WorktreeFolder>; known: string; remote: string; check?: CheckStandIn }
+
+export function worktreeGit(on: Parameters<TestBody>[1], world: WorktreeWorld, calls: { argv: string[]; cwd?: string; stdin?: string }[]): void {
+  let made = 0
+  on('process.run', (_, e) => {
+    const cwd = winPath(e.init?.cwd) ?? ''
+    if (e.argv[0] !== 'git') return checkRunOf(world.check, e.argv, cwd, calls, e.init?.timeoutMs)
+    calls.push({ argv: [...e.argv], cwd, ...(e.init?.stdin === undefined ? {} : { stdin: e.init.stdin }) })
+    const answer = (exitCode: number, stdout: string, stderr = '') => ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
+    const ok = (stdout: string) => answer(0, stdout)
+    const one = world.folders[cwd]
+    if (one === undefined) return answer(128, '', 'fatal: not a git repository (or any of the parent directories): .git')
+    const args = e.argv.slice(1).filter((arg, at, all) => arg !== '-c' && all[at - 1] !== '-c')
+    const line = args.join(' ')
+    const asked = args.slice(args.indexOf('--') + 1)
+    if (line === 'status --porcelain=v2 --branch') return ok([`# branch.oid ${one.head}`, `# branch.head ${one.branch}`, ...one.changes.map(path => `1 .M N... 100644 100644 100644 abc abc ${path}`), ''].join('\n'))
+    if (line === 'rev-parse --show-toplevel') return ok(`${(one.top ?? cwd).replace(/\\/g, '/')}\n`)
+    if (line === 'rev-parse --path-format=absolute --git-common-dir') return ok(`${one.common}\n`)
+    if (line === 'rev-parse --abbrev-ref HEAD' || line === 'symbolic-ref --short HEAD') return ok(`${one.branch}\n`)
+    if (line === 'rev-parse HEAD') return ok(`${one.head}\n`)
+    if (line === 'rev-parse --verify --quiet refs/remotes/origin/main') return ok(`${world.known}\n`)
+    if (line === 'merge-base --is-ancestor refs/remotes/origin/main HEAD') return answer(world.known === one.head || world.known === one.base ? 0 : 1, '')
+    if (args[0] === 'log') return ok(world.known === one.head ? '' : `${one.head.slice(0, 7)} the worktree's work\n`)
+    if (line === 'status --porcelain --untracked-files=no') return ok((one.dirty ?? []).map(path => ` M ${path}\n`).join(''))
+    if (line.startsWith('status --porcelain=v1')) return ok(statusOutOf(args, one.changes.map(path => ` M ${path}`)))
+    if (args[0] === 'ls-files' || args[0] === 'ls-tree') return ok(one.changes.filter(path => asked.includes(path)).map(path => `${path}\0`).join(''))
+    if (args[0] === 'hash-object') return ok(`${blobOf(asked[0] ?? '')}\n`)
+    if (args[0] === 'add') return ok('')
+    if (args[0] === 'commit') {
+      made += 1
+      one.base = one.base ?? one.head
+      one.head = `c0ffee${made}`.padEnd(40, '0')
+      one.changes = []
+
+      return ok('')
+    }
+    if (line === 'remote get-url origin') return ok('git@newlife70723-GitHub:newlife70723/claude-code-hand-off.git\n')
+    if (args[0] === 'config') return ok('newlife70723\n')
+    // A push of a sha into main: a fast-forward only where the remote's main is what the work was built on.
+    if (args[0] === 'push') {
+      const [sha, ref] = (args.at(-1) ?? '').split(':')
+      if (ref !== 'refs/heads/main') return answer(1, '', `error: unexpected refspec ${args.at(-1)}`)
+      if (world.remote !== one.base && world.remote !== sha) return answer(1, '', ` ! [rejected]        ${(sha ?? '').slice(0, 7)} -> main (fetch first)`)
+      if (!args.includes('--dry-run')) {
+        world.remote = sha as string
+        world.known = sha as string
+      }
+
+      return ok('')
+    }
+    if (args[0] === 'merge') {
+      if (args[1] !== '--ff-only') return answer(1, '', 'fatal: not a fast-forward')
+      one.head = args[2] as string
+
+      return ok(`Updating\nFast-forward\n`)
+    }
+
+    return answer(1, '', `fatal: the test git does not know: ${line}`)
+  })
+}

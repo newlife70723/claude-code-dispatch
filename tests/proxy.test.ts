@@ -3,8 +3,8 @@
 
 import { expect } from 'claude-code/testing'
 import { PROXY_START_KEY, commitRefusalOf, openProxyPanel, proxyAt, proxyPathProblemOf, startProxy, stopProxy } from '../hooks/core/proxy'
-import type { CheckStandIn, Files } from './helpers'
-import { test, RUN, PANE as SMALL_PANE, engine, briefFiles, settled, pinsOf, planGit, boxTextOf } from './helpers'
+import type { CheckStandIn, Files, WorktreeWorld } from './helpers'
+import { test, RUN, PANE as SMALL_PANE, engine, briefFiles, settled, pinsOf, planGit, boxTextOf, worktreeGit } from './helpers'
 
 /** The pane, tall enough that the PROXY panel and every card are drawn. */
 const PANE = { ...SMALL_PANE, viewport: { columns: 160, rows: 200 }, props: { ...SMALL_PANE.props, scroll: { offset: 0, bodyRows: 200 } } }
@@ -35,8 +35,9 @@ type World = {
 }
 
 /** The manager of briefFiles (Windows) or of a macOS folder, git with changes to commit, a clock the test moves. */
-function world($: Parameters<Parameters<typeof test>[1]>[0], on: Parameters<Parameters<typeof test>[1]>[1], options: { mac?: boolean; check?: CheckStandIn } = {}): World {
+function world($: Parameters<Parameters<typeof test>[1]>[0], on: Parameters<Parameters<typeof test>[1]>[1], options: { mac?: boolean; check?: CheckStandIn; worktrees?: WorktreeWorld; dispatch?: string } = {}): World {
   const files = options.mac === true ? macFiles() : briefFiles()
+  if (options.dispatch !== undefined) files.set('/Users/me/.claude/dispatch.json', options.dispatch)
   const store = new Map<string, unknown>()
   const toasts: string[] = []
   const asked: string[] = []
@@ -44,7 +45,9 @@ function world($: Parameters<Parameters<typeof test>[1]>[0], on: Parameters<Para
   engine(on, files, options.mac === true ? '/Mgr' : 'C:\\Mgr', [], store, [], toasts, [], [], {}, true)
   const state: Parameters<typeof planGit>[1] = { head: HEAD, branch: 'main', ahead: 0, changes: ['hooks/register.tsx', 'README.md'], pushed: false, ...(options.check === undefined ? {} : { check: options.check }) }
   const calls: World['calls'] = []
-  planGit(on, state, calls)
+  // A main checkout and its worktrees where the test gives them (worktreeGit), else one repo (planGit).
+  if (options.worktrees === undefined) planGit(on, state, calls)
+  else worktreeGit(on, options.worktrees, calls)
   on('prompt.fill', () => ({ isFilled: true }))
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('prompt.submit', (_, e) => {
@@ -403,4 +406,59 @@ test('proxy mode sits above the FOLDER panel, not among the tasks: ≡ MAP and P
   await press($, 'proxy-off')
   expect((await look()).row).toMatch(/^ ≡ MAP +PROXY +$/)
   expect(w.toasts).toBeDefined()
+})
+
+test('macOS, worktrees by proxy: a commit in the executor\'s worktree and its push into origin main run with no question, and the clean main checkout is fast-forwarded; the scope is the brief\'s repo, so a worktree of a company repo is committed, never pushed', async ($, on) => {
+  const base = '/Users/me/claude-code-hand-off'
+  const wt = `${base}/.claude/worktrees/wt1`
+  const start = 'a0'.repeat(20)
+  const fresh = (): WorktreeWorld => ({
+    folders: {
+      [base]: { head: start, branch: 'main', changes: [], common: `${base}/.git` },
+      [wt]: { head: start, branch: 'worktree-wt1', changes: ['hooks/register.tsx'], common: `${base}/.git` },
+    },
+    known: start,
+    remote: start,
+  })
+  const plans = (w: World): void => {
+    w.files.set('/Mgr/tasks/hand-off-repos/commit-plan.json', JSON.stringify({ ...PLAN, repo: wt, branch: 'worktree-wt1', head: start, files: ['hooks/register.tsx'], hashes: pinsOf(['hooks/register.tsx']) }))
+    w.files.set('/Mgr/tasks/hand-off-repos/push-plan.json', JSON.stringify({ repo: wt, branch: 'worktree-wt1', remote: 'origin', into: 'main' }))
+  }
+  const trees = fresh()
+  const w = world($, on, { mac: true, worktrees: trees })
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await press($, 'proxy', 'proxy-start')
+  plans(w)
+  await w.look()
+  expect(w.asked).toHaveLength(0)
+  const made = trees.folders[wt]?.head as string
+  expect(made).not.toBe(start)
+  expect(w.calls.filter(one => one.argv[1] === 'push').map(one => [one.cwd, ...one.argv.slice(2)].join(' '))).toEqual([`${wt} --dry-run origin ${made}:refs/heads/main`, `${wt} origin ${made}:refs/heads/main`])
+  expect(trees.folders[base]?.head).toBe(made)
+  expect(w.submitted).toEqual([`[hand-off-repos] committed c0ffee1 "Reports-given count" (by proxy, not pushed)`, `[hand-off-repos] pushed c0ffee1 of the worktree ${wt} (branch worktree-wt1) to origin main; the main checkout ${base} fast-forwarded to c0ffee1 (by proxy)`])
+})
+
+test('a worktree of a company repo by proxy: committed, its push left for the person (the scope goes by the brief\'s repo, not the worktree\'s folder)', async ($, on) => {
+  const base = '/Users/me/claude-code-hand-off'
+  const wt = `${base}/.claude/worktrees/wt1`
+  const start = 'a0'.repeat(20)
+  const trees: WorktreeWorld = {
+    folders: {
+      [base]: { head: start, branch: 'main', changes: [], common: `${base}/.git` },
+      [wt]: { head: start, branch: 'worktree-wt1', changes: ['hooks/register.tsx'], common: `${base}/.git` },
+    },
+    known: start,
+    remote: start,
+  }
+  const w = world($, on, { mac: true, worktrees: trees, dispatch: JSON.stringify({ folder: '/Mgr', settings: { manager: { companyRepos: [base] } } }) })
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await press($, 'proxy', 'proxy-start')
+  w.files.set('/Mgr/tasks/hand-off-repos/commit-plan.json', JSON.stringify({ ...PLAN, repo: wt, branch: 'worktree-wt1', head: start, files: ['hooks/register.tsx'], hashes: pinsOf(['hooks/register.tsx']) }))
+  w.files.set('/Mgr/tasks/hand-off-repos/push-plan.json', JSON.stringify({ repo: wt, branch: 'worktree-wt1', remote: 'origin', into: 'main' }))
+  await w.look()
+  expect(w.submitted).toEqual(['[hand-off-repos] committed c0ffee1 "Reports-given count" (by proxy, not pushed)'])
+  expect(w.calls.filter(one => one.argv[1] === 'push')).toEqual([])
+  expect(trees.remote).toBe(start)
 })

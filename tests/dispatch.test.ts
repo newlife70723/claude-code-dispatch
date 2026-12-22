@@ -8,9 +8,9 @@ import type { TaskMarks } from '../types'
 import { here } from '../hooks/core/constants'
 import { pixelLinesOf } from '../hooks/core/draw'
 import { MANAGER_ICON } from '../hooks/manager/view'
-import type { CheckStandIn, Files, Repo, TwoRepo } from './helpers'
+import type { CheckStandIn, Files, Repo, TwoRepo, WorktreeWorld } from './helpers'
 import { executorPrompt } from '../hooks/core/rules'
-import { ENV_TEMPLATES, engineRefusalOf, envTemplateProblemOf, gitFailureOf, planFileProblemOf, readCommitPlan, statusEntriesOf } from '../hooks/core/plans'
+import { ENV_TEMPLATES, engineRefusalOf, envTemplateProblemOf, gitFailureOf, planFileProblemOf, readCommitPlan, readPushPlan, statusEntriesOf, worktreeBaseOf } from '../hooks/core/plans'
 import { isNotFound } from '../hooks/core/checks'
 import type { CheckRun } from '../hooks/core/checks'
 import { drawableOf, drawableText } from '../hooks/shell/pane'
@@ -22,7 +22,7 @@ import { cellsOf } from '../hooks/core/util'
 import { shortPathOf, wrapCellsOf } from '../hooks/core/draw'
 import { coloursOf, idColourOf, TASK_COLOURS } from '../hooks/core/marks'
 import type { CommitAnswer } from './helpers'
-import { test, AGENT_DEFAULTS, RUN, PANE, TASKS, PROGRESS, lastOpen, edgeColourOf, engine, CONFIG, briefFiles, git, settled, gitKeys, blobOf, pinsOf, planGit, handoffFiles, refEngine, CA_SESSION, sessionEngine, sessionFiles, noticesOf, stateWrites, twoRepoGit, rowTextOf, boxTextOf, mergedTextsOf } from './helpers'
+import { test, AGENT_DEFAULTS, RUN, PANE, TASKS, PROGRESS, lastOpen, edgeColourOf, engine, CONFIG, briefFiles, git, settled, gitKeys, blobOf, pinsOf, planGit, handoffFiles, refEngine, CA_SESSION, sessionEngine, sessionFiles, noticesOf, stateWrites, twoRepoGit, worktreeGit, rowTextOf, boxTextOf, mergedTextsOf } from './helpers'
 
 test('setup <folder> keeps the folder, lays out the task files, and keeps a file already there', async ($, on) => {
   const files: Files = new Map([['C:\\Mgr\\tasks.md', 'mine']])
@@ -1061,7 +1061,7 @@ test('a plan may name any repo on the brief\'s Repo line: the waiting plan light
   // A plan naming a repo that is not on the line: the key lights, the press refuses, nothing asked.
   files.set(planPath, JSON.stringify({ ...plan, repo: 'E:\\other\\repo' }))
   await press()
-  expect(toasts.at(-1)).toBe('hand-off-repos: not committed: the plan names E:\\other\\repo, which is not on the brief\'s Repo line (C:\\Users\\me\\claude-code-hand-off, E:\\claude-tools\\claude-code-app-look)')
+  expect(toasts.at(-1)).toBe('hand-off-repos: not committed: the plan names E:\\other\\repo, which is not on the brief\'s Repo line (C:\\Users\\me\\claude-code-hand-off, E:\\claude-tools\\claude-code-app-look), nor a worktree under one of its repos\' .claude/worktrees folder')
   expect(asked).toHaveLength(0)
 
   // The second repo of the line (written with other case and slashes): asked, and git runs there.
@@ -4531,4 +4531,173 @@ test('the "command not found" guess (pure): only exit 9009 (cmd) or exit 127 wit
   expect(isNotFound(run(127, 'error: file not found'))).toBe(false)
   expect(isNotFound(run(127, '', 'sh: npm: command not found'))).toBe(false)
   expect(isNotFound(run(undefined, 'sh: npm: command not found'))).toBe(false)
+})
+
+test('worktrees (pure): a plan may name a folder under a brief repo\'s .claude/worktrees (Windows or Mac paths, case and slashes ignored), never the folder itself or one elsewhere; "into" names a branch', () => {
+  const repos = ['C:\\Users\\me\\claude-code-hand-off', '/Users/me/claude-code-dispatch']
+  expect(worktreeBaseOf('c:/users/ME/claude-code-hand-off/.claude/worktrees/wt1', repos)).toBe('C:\\Users\\me\\claude-code-hand-off')
+  expect(worktreeBaseOf('/Users/me/claude-code-dispatch/.claude/worktrees/mods-0118/', repos)).toBe('/Users/me/claude-code-dispatch')
+  expect(worktreeBaseOf('/Users/me/claude-code-dispatch/.claude/worktrees', repos)).toBeUndefined()
+  expect(worktreeBaseOf('/Users/me/claude-code-dispatch/wt1', repos)).toBeUndefined()
+  expect(worktreeBaseOf('/Users/me/other/.claude/worktrees/wt1', repos)).toBeUndefined()
+  expect(readPushPlan(JSON.stringify({ repo: '/r/.claude/worktrees/a', branch: 'a', into: 'main' }))).toEqual({ plan: { repo: '/r/.claude/worktrees/a', branch: 'a', remote: 'origin', into: 'main' }, notes: [] })
+  expect(readPushPlan(JSON.stringify({ repo: '/r', branch: 'a', into: '+main' }))).toEqual({ problems: ['"into" is not a branch name (the remote\'s branch a worktree\'s HEAD goes to, e.g. "main")'] })
+  // The plans written before keep working: no "into", nothing new in the plan.
+  expect(readPushPlan(JSON.stringify({ repo: '/r', branch: 'main', remote: 'origin' }))).toEqual({ plan: { repo: '/r', branch: 'main', remote: 'origin' }, notes: [] })
+  // The executor rules say how to write both plans from a worktree.
+  expect(executorPrompt('C:\\Mgr')).toContain('"repo": "<the worktree, full path>", "branch": "<its branch>", "remote": "origin", "into": "main"')
+  expect(executorPrompt('C:\\Mgr')).toContain('Working in your own git worktree of a brief\'s repo')
+})
+
+test('worktrees: ✓ commits in the executor\'s worktree with the brief\'s checks run there; ↑ pushes its HEAD into origin main (never forced) and fast-forwards a clean main checkout; a dirty main checkout, a foreign worktree, a moved origin/main and a refused push are each said, nothing overwritten', async ($, on) => {
+  const base = 'C:\\Users\\me\\claude-code-hand-off'
+  const wt = `${base}\\.claude\\worktrees\\wt1`
+  const alien = `${base}\\.claude\\worktrees\\alien`
+  const files = briefFiles()
+  files.set('C:\\Mgr\\tasks\\hand-off-repos\\brief.md', `# hand-off-repos\n\n- Repo / worktree: ${base} (the hand-off mod)\n- Branch: main\n- Checks: npm test\n`)
+  const toasts: string[] = []
+  const fills: string[] = []
+  const asked: string[] = []
+  engine(on, files, 'C:\\Mgr', [], new Map(), [], toasts)
+  const start = 'a0'.repeat(20)
+  const world: WorktreeWorld = {
+    folders: {
+      [base]: { head: start, branch: 'main', changes: [], common: 'C:/Users/me/claude-code-hand-off/.git' },
+      [wt]: { head: start, branch: 'worktree-wt1', changes: ['hooks/a.tsx'], common: 'c:/users/me/claude-code-hand-off/.git' },
+      [alien]: { head: start, branch: 'x', changes: ['hooks/a.tsx'], common: 'C:/Users/me/other/.git' },
+      [`${wt}\\hooks`]: { head: start, branch: 'worktree-wt1', changes: [], common: 'C:/Users/me/claude-code-hand-off/.git', top: wt },
+    },
+    known: start,
+    remote: start,
+  }
+  const calls: { argv: string[]; cwd?: string; stdin?: string }[] = []
+  worktreeGit(on, world, calls)
+  on('prompt.fill', (_, e) => {
+    fills.push(e.text)
+
+    return { isFilled: true }
+  })
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+    asked.push(question)
+
+    return { result: { answers: { [question]: question.startsWith('Commit') ? 'Commit' : 'Push' } } } as never
+  })
+  const press = async (key: string): Promise<void> => {
+    await $.command.run({ command: 'dispatch', args: '', ...RUN })
+    await settled()
+    const pane = await $.ui.mount(PANE)
+    const before = toasts.length
+    await pane.press({ key: `${key}-hand-off-repos` })
+    for (let turn = 0; turn < 400 && toasts.length === before; turn++) await Promise.resolve()
+    await settled()
+    await pane.unmount()
+  }
+  const commitPath = 'C:\\Mgr\\tasks\\hand-off-repos\\commit-plan.json'
+  const pushPath = 'C:\\Mgr\\tasks\\hand-off-repos\\push-plan.json'
+  const commitPlan = (repo: string, branch: string) => JSON.stringify({ repo, branch, head: start, files: ['hooks/a.tsx'], hashes: pinsOf(['hooks/a.tsx']), message: 'Work in a worktree', author: { name: 'newlife70723', email: 'newlife70723@users.noreply.github.com' } })
+  const ran = (word: string) => calls.filter(one => one.argv[0] === 'git' && one.argv.slice(1).filter((arg, at, all) => arg !== '-c' && all[at - 1] !== '-c')[0] === word)
+  // The open card's text: its "worktree" row shows where a waiting plan is (the path may be shortened to fit).
+  const cardText = async (): Promise<string> => {
+    await $.command.run({ command: 'dispatch', args: 'show hand-off-repos', ...RUN })
+    await settled()
+    const pane = await $.ui.mount(PANE)
+    const text = ((await pane.findAll({ type: 'Text' })) as { text?: string }[]).map(one => one.text ?? '').join('\n')
+    await pane.unmount()
+    expect(text).toContain('worktree')
+
+    return text
+  }
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+
+  // A worktree of another repo, and a folder that is no worktree of the brief's repo: refused, nothing asked or run.
+  files.set(commitPath, commitPlan(alien, 'x'))
+  await press('commit')
+  expect(toasts.at(-1)).toBe(`hand-off-repos: not committed: ${alien} is a worktree of another repo (its git store C:/Users/me/other/.git, not C:/Users/me/claude-code-hand-off/.git): refused`)
+  files.set(commitPath, commitPlan(`${wt}\\hooks`, 'worktree-wt1'))
+  await press('commit')
+  expect(toasts.at(-1)).toBe(`hand-off-repos: not committed: ${wt}\\hooks is not a worktree's top folder (that is C:/Users/me/claude-code-hand-off/.claude/worktrees/wt1)`)
+  files.set(commitPath, commitPlan('E:\\elsewhere\\wt1', 'x'))
+  await press('commit')
+  expect(toasts.at(-1)).toBe(`hand-off-repos: not committed: the plan names E:\\elsewhere\\wt1, which is not on the brief's Repo line (${base}), nor a worktree under one of its repos' .claude/worktrees folder`)
+  expect(asked).toEqual([])
+  expect(ran('commit')).toEqual([])
+
+  // The executor's worktree: the card shows it; the brief's checks run in the worktree; the question names it; the commit is made there.
+  files.set(commitPath, commitPlan(wt, 'worktree-wt1'))
+  expect(await cardText()).toContain('worktree-wt1')
+  await press('commit')
+  expect(calls.filter(one => one.argv[0] !== 'git').map(one => `${one.cwd} ${one.argv.at(-1)}`)).toEqual([`${wt} npm test`])
+  expect(asked.at(-1)).toContain(`Commit in the worktree ${wt} (branch worktree-wt1) of ${base}?`)
+  expect(ran('commit').map(one => one.cwd)).toEqual([wt])
+  expect(toasts.at(-1)).toBe('hand-off-repos: committed c0ffee1')
+  const made = world.folders[wt]?.head as string
+
+  // ↑ into main: shown with the worktree, its branch and where it goes; pushed as its sha into main; the clean main checkout fast-forwarded.
+  files.set(pushPath, JSON.stringify({ repo: wt, branch: 'worktree-wt1', remote: 'origin', into: 'main' }))
+  expect(await cardText()).toContain('worktree-wt1 → origin main')
+  world.folders[base]!.dirty = ['README.md']
+  await press('push')
+  expect(asked.at(-1)).toContain(`Push the worktree ${wt} (branch worktree-wt1) of ${base} into origin main?`)
+  expect(asked.at(-1)).toContain(`Into: origin main (the worktree's HEAD ${made.slice(0, 7)}, on top of origin/main; never forced)`)
+  expect(ran('push').map(one => [one.cwd, ...one.argv.slice(2)].join(' '))).toEqual([`${wt} origin ${made}:refs/heads/main`])
+  // The main checkout has uncommitted changes: pushed, then left as it is and said; no merge run.
+  expect(ran('merge')).toEqual([])
+  expect(world.remote).toBe(made)
+  expect(world.folders[base]?.head).toBe(start)
+  expect(toasts.at(-1)).toBe(`hand-off-repos: pushed ${made.slice(0, 7)} of the worktree ${wt} (branch worktree-wt1) to origin main; the main checkout ${base} has uncommitted changes: left as it is (nothing overwritten); once they are committed or put aside, fast-forward it yourself (git merge --ff-only ${made.slice(0, 7)})`)
+  expect(fills.at(-1)).toContain(`[hand-off-repos] pushed ${made.slice(0, 7)} of the worktree ${wt}`)
+
+  // A second round on a clean main checkout: fast-forwarded to the pushed commit.
+  world.folders[base]!.dirty = []
+  world.folders[base]!.head = made
+  world.folders[wt]!.changes = ['hooks/a.tsx']
+  files.set(commitPath, JSON.stringify({ ...JSON.parse(commitPlan(wt, 'worktree-wt1')), head: made }))
+  world.folders[wt]!.base = made
+  await press('commit')
+  const second = world.folders[wt]?.head as string
+  expect(second).not.toBe(made)
+  files.set(pushPath, JSON.stringify({ repo: wt, branch: 'worktree-wt1', remote: 'origin', into: 'main' }))
+  await press('push')
+  expect(ran('merge').map(one => [one.cwd, ...one.argv.slice(1)].join(' '))).toEqual([`${base} merge --ff-only ${second}`])
+  expect(world.folders[base]?.head).toBe(second)
+  expect(toasts.at(-1)).toBe(`hand-off-repos: pushed ${second.slice(0, 7)} of the worktree ${wt} (branch worktree-wt1) to origin main; the main checkout ${base} fast-forwarded to ${second.slice(0, 7)}`)
+
+  // origin/main moved past the worktree's base (known here): refused before the question, with the way out; nothing pushed.
+  world.folders[wt]!.head = 'b1'.repeat(20)
+  world.folders[wt]!.base = second
+  world.known = 'd2'.repeat(20)
+  world.remote = world.known
+  const pushesBefore = ran('push').length
+  const askedBefore = asked.length
+  files.set(pushPath, JSON.stringify({ repo: wt, branch: 'worktree-wt1', remote: 'origin', into: 'main' }))
+  await press('push')
+  expect(toasts.at(-1)).toBe(`hand-off-repos: not pushed: origin/main (d2d2d2d) moved past this worktree's base: rebase the worktree onto origin/main first, then ask the executor for new plans`)
+  expect(asked.length).toBe(askedBefore)
+  expect(ran('push').length).toBe(pushesBefore)
+
+  // origin/main moved on the remote only (not fetched): git refuses the non-fast-forward; said with the way out; no merge, never forced.
+  world.known = second
+  world.remote = 'e3'.repeat(20)
+  const mergesBefore = ran('merge').length
+  await press('push')
+  expect(toasts.at(-1)).toBe(`hand-off-repos: not pushed: git push failed (exit 1): ! [rejected]        b1b1b1b -> main (fetch first). origin/main moved: rebase the worktree onto it first, then ask the executor for new plans`)
+  expect(ran('merge').length).toBe(mergesBefore)
+  expect(calls.some(one => one.argv.some(arg => arg.startsWith('--force') || arg === '-f' || arg.startsWith('+')))).toBe(false)
+
+  // The main checkout on another branch: pushed, the checkout left as it is and said; no merge.
+  world.remote = second
+  world.folders[base]!.branch = 'feature'
+  await press('push')
+  expect(toasts.at(-1)).toBe(`hand-off-repos: pushed b1b1b1b of the worktree ${wt} (branch worktree-wt1) to origin main; the main checkout ${base} is on feature, not main: left as it is`)
+  expect(ran('merge').length).toBe(mergesBefore)
+  world.folders[base]!.branch = 'main'
+
+  // "into" from the main checkout itself: refused (that is a plain branch push).
+  files.set(pushPath, JSON.stringify({ repo: base, branch: 'main', remote: 'origin', into: 'main' }))
+  await press('push')
+  expect(toasts.at(-1)).toBe(`hand-off-repos: not pushed: "into" is for a worktree's plan (under .claude/worktrees of a brief's repo); ${base} is the repo itself: push its branch without "into"`)
 })

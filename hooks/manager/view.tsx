@@ -369,6 +369,8 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                       ...(here.board.sessions[one.id] !== undefined ? [{ name: 'session', value: `${(here.board.sessions[one.id] ?? '').slice(0, 8)} · ${sessionStateOf(here.sessionsLive[one.id])}` }] : []),
                       // Its permission preset: in force, or why not (red).
                       ...(here.board.presets?.[one.id] !== undefined ? [{ name: 'permissions', value: here.board.presets[one.id]?.text ?? '', ...(here.board.presets[one.id]?.isBad === true ? { ink: RED } : {}) }] : []),
+                      // A waiting plan in an executor's worktree: its path and branch (and where ↑ sends it).
+                      ...(here.board.plans?.[one.id]?.worktree !== undefined ? [{ name: 'worktree', value: here.board.plans[one.id]?.worktree ?? '', isPath: true }] : []),
                       // The last ✓ / ↑ that failed, while its mark shows: the real reason (red).
                       ...(failedMark !== undefined ? [{ name: failedMark.text.replace(/^✗\s*/, ''), value: failedMark.why ?? '', ink: RED }] : []),
                     ]

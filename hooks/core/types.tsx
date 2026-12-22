@@ -33,7 +33,7 @@ export type Board = {
   /** What each task's card says of its permission preset (in force, not applied, or a session started before 0.1.13). */
   presets?: Record<string, { text: string; isBad: boolean }>
   /** Which plans (commit-plan.json, push-plan.json) wait in each task's folder, not done yet. */
-  plans?: Record<string, { commit: boolean; push: boolean }>
+  plans?: Record<string, { commit: boolean; push: boolean; worktree?: string }>
 }
 
 /**
@@ -73,7 +73,7 @@ export type Note = { date: string; task?: string; text: string; isPinned: boolea
 /** hashes: each changed file's content as planned (git hash-object), null for a file deleted. */
 export type CommitPlan = { repo: string; branch: string; head: string | null; files: string[]; hashes: Record<string, string | null>; message: string; author: { name: string; email: string }; checks?: string[]; checksTimeoutS?: number }
 
-export type PushPlan = { repo: string; branch: string; remote: string }
+export type PushPlan = { repo: string; branch: string; remote: string; into?: string }
 
 /**
  * A plan file read: none (no file, empty, or done already), a usable plan

@@ -4,7 +4,7 @@ import type { Board, ExecutorModel, Look, Progress, Task } from './types'
 import { readText } from './config'
 import { AMBER, COMMIT_PLAN_FILE, CTX_FILE, EXECUTOR_MODELS, GREEN, MUTED, PUSH_PLAN_FILE, RULES_FILE, SHARED_RULES, WAITING, here } from './constants'
 import { lastCtxAtOf, lastCtxOf } from './context'
-import { readCommitPlans, readPushPlans } from './plans'
+import { readCommitPlans, readPushPlans, repoOnLineOf, worktreeBaseOf } from './plans'
 import { keepExecutorFiles, managerRules, moduleRules } from './rules'
 import { MANAGER_ID, isModuleOn, moduleSessionOf, moduleSettingOf } from '../shell/registry'
 import { claude, reposOf, sessionOf } from './sessions'
@@ -368,7 +368,7 @@ export async function readBoard($: EngineInterface, folder: string, chosen: stri
   const agentIds: Record<string, string[]> = {}
   const sessions: Record<string, string> = {}
   const repoLists: Record<string, string[]> = {}
-  const plans: Record<string, { commit: boolean; push: boolean }> = {}
+  const plans: Record<string, { commit: boolean; push: boolean; worktree?: string }> = {}
   const presets: Record<string, { text: string; isBad: boolean }> = {}
   for (const one of tasks) {
     const brief = (await readText($, join(dirs[one.id] ?? '', 'brief.md'))) ?? ''
@@ -390,9 +390,16 @@ export async function readBoard($: EngineInterface, folder: string, chosen: stri
     const all = reposOf(brief)
     if (all.length > 0) repoLists[one.id] = all
     // A waiting plan, usable or not: a broken one still lights the key, and its press says what is wrong.
-    const commit = readCommitPlans(await readText($, join(dirs[one.id] ?? '', COMMIT_PLAN_FILE))) !== undefined
-    const push = readPushPlans(await readText($, join(dirs[one.id] ?? '', PUSH_PLAN_FILE))) !== undefined
-    if (commit || push) plans[one.id] = { commit, push }
+    const commitRead = readCommitPlans(await readText($, join(dirs[one.id] ?? '', COMMIT_PLAN_FILE)))
+    const pushRead = readPushPlans(await readText($, join(dirs[one.id] ?? '', PUSH_PLAN_FILE)))
+    const [commit, push] = [commitRead !== undefined, pushRead !== undefined]
+    // A plan in an executor's worktree: its path and branch on the card (README, Worktrees).
+    const worktrees = [
+      ...(commitRead !== undefined && 'plans' in commitRead ? commitRead.plans.map(each => ({ ...each.plan, into: undefined as string | undefined, remote: '' })) : []),
+      ...(pushRead !== undefined && 'plans' in pushRead ? pushRead.plans.map(each => each.plan) : []),
+    ].filter(plan => repoOnLineOf(plan.repo, all) === undefined && worktreeBaseOf(plan.repo, all) !== undefined)
+    const worktree = [...new Set(worktrees.map(plan => `${plan.repo} · ${plan.branch}${plan.into === undefined ? '' : ` → ${plan.remote} ${plan.into}`}`))].join('; ')
+    if (commit || push) plans[one.id] = { commit, push, ...(worktree === '' ? {} : { worktree }) }
   }
 
   return { tasks, chosen: task?.id, detail: text === undefined ? undefined : progressOf(text), repos, lastCtx, lastCtxAt, executors, agentIds, sessions, dirs, repoLists, plans, presets }
