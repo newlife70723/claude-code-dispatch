@@ -2,7 +2,7 @@
 
 import { expect } from 'claude-code/testing'
 import { RED } from '../hooks/core/board'
-import { presetRulesOf, rulePathOf } from '../hooks/core/permissions'
+import { EXECUTOR_SANDBOX, mergedOf, presetNoteOf, presetRulesOf, presetSettingsOf, rulePathOf } from '../hooks/core/permissions'
 import { startDifferenceOf } from '../hooks/core/sessions'
 import type { TaskMarks } from '../types'
 import { here } from '../hooks/core/constants'
@@ -1799,13 +1799,16 @@ test('start_executor starts a background session in the task\'s repo, keeps it o
 
   const started = await call('start_executor', { task: 'ca-graphmail', message: '[#5] Rotate on Friday.' })
   // The preset goes into the task's settings file in the manager's .dispatch folder, given with --settings (nothing in the repo).
-  expect(started).toContain('Started dispatch-CA-graphmail (session 1a2b3c4d-1111-2222-3333-444455556666, in E:\\wt\\CA-be; permissions: code (C:\\Mgr\\.dispatch\\presets\\CA-graphmail.json))')
+  expect(started).toContain('Started dispatch-CA-graphmail (session 1a2b3c4d-1111-2222-3333-444455556666, in E:\\wt\\CA-be; permissions: code, writes only in its folders, Bash not confined: no sandbox on Windows (C:\\Mgr\\.dispatch\\presets\\CA-graphmail.json))')
   expect(started).toContain('"[#6] "')
   const bg = runs.find(run => run.argv.includes('--bg'))
   expect(bg?.cwd).toBe('E:\\wt\\CA-be')
   expect(bg?.argv).toEqual([
     'claude',
     '--bg',
+    // Its task folder is inside the manager folder, the session runs in the repo: the task folder is added, so its file tools may write there.
+    '--add-dir',
+    'C:\\Mgr\\tasks\\CA-graphmail',
     '--name',
     'dispatch-CA-graphmail',
     '--permission-mode',
@@ -2055,13 +2058,19 @@ test('permission presets: code (default) lets the executor edit its repos, read-
   const preset = (): { model?: string; env?: unknown; permissions: { defaultMode?: string; allow: string[]; deny: string[] } } => JSON.parse(files.get(presetPath) ?? '{}')
 
   // code (no Permissions line): edits in the task folder and the repo, tests and builds; the NEVER list denied.
-  expect(await call('start_executor', { task: 'CA-graphmail', message: '[#5] go' })).toContain(`permissions: code (${presetPath})`)
+  expect(await call('start_executor', { task: 'CA-graphmail', message: '[#5] go' })).toContain(`permissions: code, writes only in its folders, Bash not confined: no sandbox on Windows (${presetPath})`)
   expect(runs.find(run => run.argv.includes('--bg'))?.argv).toEqual(expect.arrayContaining(['--settings', presetPath]))
   let settings = preset()
   expect([settings.model, settings.env, settings.permissions.defaultMode]).toEqual(['opus', { X: '1', CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: '1' }, 'auto'])
-  expect(settings.permissions.allow).toEqual(expect.arrayContaining(['Bash(my-tool:*)', 'Edit(//e/Tasks/CA-graphmail/**)', 'Edit(//e/wt/CA-be/**)', 'Write(//e/wt/CA-be/**)', 'Bash(npm test:*)', 'Bash(git -C * log:*)']))
-  expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Bash(shutdown:*)', 'Bash(git push:*)', 'Bash(git commit:*)', 'Bash(rm:*)', 'Bash(az:*)', 'Bash(curl:*)', 'Bash(npm install:*)', 'mcp__claude_ai_Atlassian_Rovo__editJiraIssue', 'mcp__claude_ai_Gmail__send_message', 'Write(//c/Mgr/.dispatch/**)', 'Edit(//c/Mgr/.dispatch/**)']))
+  expect(settings.permissions.allow).toEqual(expect.arrayContaining(['Bash(my-tool:*)', 'Edit(//e/Tasks/CA-graphmail/**)', 'Edit(//e/wt/CA-be/**)', 'Bash(npm test:*)', 'Bash(git -C * log:*)']))
+  expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Bash(shutdown:*)', 'Bash(git push:*)', 'Bash(git commit:*)', 'Bash(rm:*)', 'Bash(az:*)', 'Bash(curl:*)', 'Bash(npm install:*)', 'mcp__claude_ai_Atlassian_Rovo__editJiraIssue', 'mcp__claude_ai_Gmail__send_message', 'Edit(//c/Mgr/.dispatch/**)']))
   expect(settings.permissions.allow).not.toContain('Bash(npm install:*)')
+  // Writes only in its working directories (task folder, repo), every mode; no Write(path) rules (Claude Code ignores them and warns).
+  expect((settings.permissions as Record<string, unknown>).blockWritesOutsideWorkingDirectories).toBe(true)
+  expect([...settings.permissions.allow, ...settings.permissions.deny].filter(rule => rule.startsWith('Write('))).toEqual([])
+  // Windows: no sandbox to ask for (it would stop the start), and the note says Bash is not confined.
+  expect(settings).not.toHaveProperty('sandbox')
+  expect(JSON.parse(files.get('E:\\Tasks\\CA-graphmail\\.dispatch-permissions.json') ?? '{}')).toMatchObject({ bash: 'not confined: no sandbox on Windows' })
   // Nothing in a .claude folder (Claude Code refuses those writes); the person's executor-settings.json unchanged.
   expect([...files.keys()].filter(path => /\\\.claude\\settings/i.test(path) && !path.startsWith('C:\\Home'))).toEqual([])
   expect(JSON.parse(files.get('C:\\Mgr\\.dispatch\\executor-settings.json') ?? '{}').permissions.allow).toEqual(['Bash(my-tool:*)'])
@@ -2075,7 +2084,7 @@ test('permission presets: code (default) lets the executor edit its repos, read-
   settings = preset()
   expect(settings.permissions.allow).not.toContain('Edit(//e/wt/CA-be/**)')
   expect(settings.permissions.allow).not.toContain('Bash(npm test:*)')
-  expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Edit(//e/wt/CA-be/**)', 'Write(//e/wt/CA-be/**)', 'Bash(git push:*)']))
+  expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Edit(//e/wt/CA-be/**)', 'Bash(git push:*)']))
   expect(settings.permissions.allow).toEqual(expect.arrayContaining(['Bash(my-tool:*)', 'Edit(//e/Tasks/CA-graphmail/**)']))
   expect(settings.permissions.deny.filter(rule => rule === 'Bash(git push:*)')).toHaveLength(1)
   expect(settings.permissions.deny).toContain('Bash(shutdown:*)')
@@ -2083,8 +2092,71 @@ test('permission presets: code (default) lets the executor edit its repos, read-
   await $.command.run({ command: 'dispatch', args: 'show CA-graphmail', ...RUN })
   await settled()
   const pane = await $.ui.mount(PANE)
-  expect(((await pane.findAll({ type: 'Text' })) as { text?: string }[]).map(one => one.text ?? '').join('\n')).toContain('read-only · enforced')
+  expect(((await pane.findAll({ type: 'Text' })) as { text?: string }[]).map(one => one.text ?? '').join('\n')).toContain('read-only · enforced · Bash')
   await pane.unmount()
+
+  // The person's settings for this task (<manager>\.dispatch\task-settings\<id>.json) are merged in on the next wake: lists joined, nothing loosened.
+  files.set('C:\\Mgr\\.dispatch\\task-settings\\CA-graphmail.json', JSON.stringify({ permissions: { allow: ['Bash(win-run:*)'], blockWritesOutsideWorkingDirectories: false }, sandbox: { excludedCommands: ['C:\\tools\\win.cmd'] } }))
+  for (const one of listed) delete one.pid
+  listed.length = 0
+  await call('send_executor', { task: 'CA-graphmail', message: '[#7] again' })
+  settings = preset()
+  expect(settings.permissions.allow).toEqual(expect.arrayContaining(['Bash(win-run:*)', 'Bash(my-tool:*)', 'Edit(//e/Tasks/CA-graphmail/**)']))
+  expect((settings.permissions as Record<string, unknown>).blockWritesOutsideWorkingDirectories).toBe(true)
+  expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Edit(//c/Mgr/.dispatch/**)', 'Bash(git push:*)']))
+  expect((settings as Record<string, unknown>).sandbox).toEqual({ excludedCommands: ['C:\\tools\\win.cmd'] })
+  // Task settings that are no JSON object: not applied, said (the woken session keeps the file as it was).
+  files.set('C:\\Mgr\\.dispatch\\task-settings\\CA-graphmail.json', '[1]')
+  for (const one of listed) delete one.pid
+  listed.length = 0
+  await call('send_executor', { task: 'CA-graphmail', message: '[#8] again' })
+  expect(JSON.parse(files.get('E:\\Tasks\\CA-graphmail\\.dispatch-permissions.json') ?? '{}')).toMatchObject({ isApplied: false, reason: expect.stringContaining('task-settings\\CA-graphmail.json is not a JSON object') })
+})
+
+test('where an executor may write (pure): every preset blocks file-tool writes outside the working directories; on macOS and Linux Bash runs in a sandbox that must start and is never left; task settings add to it or turn it off; the card says how Bash is held', () => {
+  const rules = presetRulesOf('code', '/Users/me/tasks/x', ['/Users/me/repo'])
+  const guard = ['Edit(//Users/me/mgr/.dispatch/**)']
+  const read = (made: { text: string } | undefined): Record<string, any> => JSON.parse(made?.text ?? '{}')
+  // A Mac: the sandbox on, failIfUnavailable, no unsandboxed retries; the file tools held to the working directories.
+  const mac = presetSettingsOf(JSON.stringify({ env: { A: '1' }, permissions: { allow: ['Read'] } }), rules, guard, { isWindows: false })
+  expect(mac?.bash).toBe('sandboxed')
+  expect(read(mac).sandbox).toEqual({ ...EXECUTOR_SANDBOX })
+  expect(read(mac).permissions.blockWritesOutsideWorkingDirectories).toBe(true)
+  expect(read(mac).env).toEqual({ A: '1' })
+  expect(read(mac).permissions.allow).toEqual(expect.arrayContaining(['Read', 'Edit(//Users/me/tasks/x/**)', 'Edit(//Users/me/repo/**)']))
+  expect(read(mac).permissions.deny).toEqual(expect.arrayContaining(guard))
+  expect([...read(mac).permissions.allow, ...read(mac).permissions.deny].filter((rule: string) => rule.startsWith('Write('))).toEqual([])
+  // sengoku's case: ssh to the home PC from listed commands, its key readable; the sandbox stays on and is never left by a retry.
+  const ssh = { sandbox: { excludedCommands: ['/Users/me/tasks/_windows-ssh/win.sh', 'echo *'], filesystem: { allowRead: ['~/.ssh/windows-pc'] }, allowUnsandboxedCommands: true, failIfUnavailable: false } }
+  const withSsh = presetSettingsOf('{}', rules, guard, { isWindows: false, task: JSON.stringify(ssh) })
+  expect(withSsh?.bash).toBe('sandboxed')
+  expect(read(withSsh).sandbox).toEqual({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false, excludedCommands: ['/Users/me/tasks/_windows-ssh/win.sh', 'echo *'], filesystem: { allowRead: ['~/.ssh/windows-pc'] } })
+  // The person's settings and the task's add to each other's lists.
+  const both = presetSettingsOf(JSON.stringify({ sandbox: { excludedCommands: ['a'] } }), rules, guard, { isWindows: false, task: JSON.stringify({ sandbox: { excludedCommands: ['b', 'a'] } }) })
+  expect(read(both).sandbox.excludedCommands).toEqual(['a', 'b'])
+  // Turned off for a task: said (red on the card); the file tools stay held.
+  const off = presetSettingsOf('{}', rules, guard, { isWindows: false, task: JSON.stringify({ sandbox: { enabled: false }, permissions: { blockWritesOutsideWorkingDirectories: false } }) })
+  expect(off?.bash).toBe('not confined: sandbox off in the task settings')
+  expect(read(off).sandbox).toEqual({ enabled: false, failIfUnavailable: true, allowUnsandboxedCommands: false })
+  expect(read(off).permissions.blockWritesOutsideWorkingDirectories).toBe(true)
+  // Windows: no sandbox asked for (none there; it would stop the start).
+  const win = presetSettingsOf('{}', presetRulesOf('code', 'E:\\Tasks\\x', ['E:\\wt\\r']), ['Edit(//c/Mgr/.dispatch/**)'], { isWindows: true })
+  expect(win?.bash).toBe('not confined: no sandbox on Windows')
+  expect(read(win)).not.toHaveProperty('sandbox')
+  expect(read(win).permissions.blockWritesOutsideWorkingDirectories).toBe(true)
+  // Not JSON objects: undefined (the start is stopped and says why).
+  expect(presetSettingsOf('[]', rules, guard)).toBeUndefined()
+  expect(presetSettingsOf('{}', rules, guard, { isWindows: false, task: 'nope' })).toBeUndefined()
+  // mergedOf: objects key by key, lists joined once, other values from the second.
+  expect(mergedOf({ a: { b: [1, 2], c: 1 }, d: 1 }, { a: { b: [2, 3], c: 2 }, e: 1 })).toEqual({ a: { b: [1, 2, 3], c: 2 }, d: 1, e: 1 })
+  // The card: in force and how Bash is held; a note from before 0.1.15 (no "bash") is red and says to stop it.
+  expect(presetNoteOf(JSON.stringify({ preset: 'code', isApplied: true, bash: 'sandboxed' }), true)).toEqual({ text: 'code · enforced · Bash sandboxed', isBad: false })
+  expect(presetNoteOf(JSON.stringify({ preset: 'code', isApplied: true, bash: 'not confined: no sandbox on Windows' }), true)).toEqual({ text: 'code · enforced · Bash not confined: no sandbox on Windows', isBad: false })
+  expect(presetNoteOf(JSON.stringify({ preset: 'code', isApplied: true, bash: 'not confined: sandbox off in the task settings' }), true)?.isBad).toBe(true)
+  // The executor's rules say where it writes, and not to work around a refusal.
+  expect(executorPrompt('C:\\Mgr')).toContain('You write only in your task folder and the task\'s repos')
+  expect(executorPrompt('C:\\Mgr')).toContain('a shell command cannot write to $CLAUDE_JOB_DIR here')
+  expect(presetNoteOf(JSON.stringify({ preset: 'code', isApplied: true }), true)).toEqual({ text: 'code · writes outside its folders not blocked (set before 0.1.15): stop it; the next message wakes it with the new rules', isBad: true })
 })
 
 test('permission presets are never silently missing: a settings file that cannot be written stops the start (no claude run; said in the answer, a toast and in red on the card); a session started before 0.1.13 is named on its card and on a wake as running without its preset; on a Mac the rules\' paths are absolute (//Users/…)', async ($, on) => {
@@ -2142,7 +2214,7 @@ test('permission presets are never silently missing: a settings file that cannot
   // A Mac: absolute rule paths have two slashes (one slash is read from the settings file's folder and matched nothing).
   expect(rulePathOf('/Users/me/tasks/x')).toBe('//Users/me/tasks/x/**')
   expect(rulePathOf('E:\\wt\\x')).toBe('//e/wt/x/**')
-  expect(presetRulesOf('read-only', '/Users/me/tasks/x', ['/Users/me/repo']).deny).toEqual(expect.arrayContaining(['Write(//Users/me/repo/**)', 'Edit(//Users/me/repo/**)']))
+  expect(presetRulesOf('read-only', '/Users/me/tasks/x', ['/Users/me/repo']).deny).toEqual(expect.arrayContaining(['Edit(//Users/me/repo/**)']))
 })
 
 test('task root: a new task gets <root>\\<id>; its executor session starts there with the repo by --add-dir, a CLAUDE.md of its own, hand-off settings from the repo, the person\'s rules copied to the root; trust is asked for the root', async ($, on) => {

@@ -254,6 +254,7 @@ export function executorPrompt(folder: string): string {
     '## Rules',
     '- Never print secret values (keys, tokens, passwords) in output, files or reports; refer to them by name.',
     "- Don't test credentials you find.",
+    '- You write only in your task folder and the task\'s repos (your working directories); the file tools refuse every other path. On macOS and Linux your shell commands run in a sandbox that holds them to the same folders and your temp folder ($TMPDIR): put temporary files in the task folder or $TMPDIR (a shell command cannot write to $CLAUDE_JOB_DIR here). A refusal there is the rule, not a fault: never work around it (another tool, a copy, a script); report BLOCKED with what you need, and the person decides.',
     '- Report faithfully: failed tests with their output; skipped steps are said.',
   ].join('\n')
 }

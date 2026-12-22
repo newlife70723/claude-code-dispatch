@@ -378,8 +378,9 @@ export async function startExecutor($: EngineInterface, id: string, message: str
     $,
     [
       '--bg',
-      // First, one flag per repo: --add-dir takes several values, and the next flag ends them.
-      ...addDirArgs(addDirs),
+      // First, one flag per repo: --add-dir takes several values, and the next flag ends them. A task folder inside the
+      // manager folder (the session runs in the repo) is added too: the file tools write only in the working directories.
+      ...addDirArgs(place.isTaskDir ? addDirs : [...addDirs, dirOf(id)]),
       '--name',
       name,
       '--permission-mode',

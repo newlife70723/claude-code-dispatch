@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 import { readText } from './config'
-import { join } from './util'
+import { isWindowsPath, join } from './util'
 import { EXECUTOR_SETTINGS_FILE } from './constants'
 
 // ---- executor permission presets --------------------------------------------------
@@ -17,6 +17,23 @@ import { EXECUTOR_SETTINGS_FILE } from './constants'
 // any change to the manager's .dispatch folder (the presets themselves): a
 // refused call goes back to the person through the manager. What was applied
 // is noted beside the brief in .dispatch-permissions.json, for the card.
+//
+// Where an executor may write (0.1.15; rules alone left every other folder to
+// the permission mode, and auto mode let a write to ~/Documents through):
+// - the file tools (Write, Edit, NotebookEdit): permissions.
+//   blockWritesOutsideWorkingDirectories, so they refuse every path outside
+//   the session's working directories (its folder and each --add-dir) in
+//   every permission mode;
+// - Bash, on macOS and Linux: Claude Code's sandbox, so a command (and what
+//   it starts) writes only in the working directories and the session's temp
+//   folder; it must start (failIfUnavailable) and nothing is retried outside
+//   it. Native Windows has no sandbox: there Bash and PowerShell writes are
+//   not confined, and the card says so.
+// A task that needs more (a command that must run unsandboxed, such as ssh to
+// another machine) gets it from <manager>\.dispatch\task-settings\<id>.json, a
+// settings fragment merged into its preset: the executor cannot write there.
+// Write(path) rules are not used: Claude Code matches only Edit(path) rules
+// for the file tools (Edit covers Write), and warns about each Write rule.
 
 export type Preset = 'read-only' | 'code'
 export const PERMISSIONS_RECORD = '.dispatch-permissions.json'
@@ -68,13 +85,13 @@ export const NEVER_RULES = [
 export function presetRulesOf(preset: Preset, taskDir: string, repos: readonly string[]): { allow: string[]; deny: string[] } {
   const reads = ['//c/Users/**', '//e/**'].flatMap(path => [`Read(${path})`, `Grep(${path})`, `Glob(${path})`])
   const task = rulePathOf(taskDir)
-  const allow = [...reads, `Write(${task})`, `Edit(${task})`, ...GIT_READS, 'Bash(ls:*)', 'Bash(find:*)']
+  const allow = [...reads, `Edit(${task})`, ...GIT_READS, 'Bash(ls:*)', 'Bash(find:*)']
   const deny = [...NEVER_RULES]
   if (preset === 'code') {
-    for (const repo of repos) allow.push(`Write(${rulePathOf(repo)})`, `Edit(${rulePathOf(repo)})`)
+    for (const repo of repos) allow.push(`Edit(${rulePathOf(repo)})`)
     allow.push('Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx tsc:*)', 'Bash(npx eslint:*)', 'Bash(npx prettier --check:*)', 'Bash(node:*)', 'Bash(dotnet build:*)', 'Bash(dotnet test:*)', 'Bash(claude plugin test:*)', 'Bash(claude plugin validate:*)')
   } else {
-    for (const repo of repos) deny.push(`Write(${rulePathOf(repo)})`, `Edit(${rulePathOf(repo)})`)
+    for (const repo of repos) deny.push(`Edit(${rulePathOf(repo)})`)
   }
 
   return { allow, deny }
@@ -84,28 +101,68 @@ export function presetRulesOf(preset: Preset, taskDir: string, repos: readonly s
 export const PRESETS_DIR = ['.dispatch', 'presets'] as const
 export const presetFileOf = (folder: string, id: string): string => join(folder, ...PRESETS_DIR, `${id}.json`)
 
+/** Where the person's settings for one task go (merged into its preset; the executor cannot write there). */
+export const TASK_SETTINGS_DIR = ['.dispatch', 'task-settings'] as const
+export const taskSettingsFileOf = (folder: string, id: string): string => join(folder, ...TASK_SETTINGS_DIR, `${id}.json`)
+
+/** How Bash writes are held: the sandbox, or why not. */
+export type BashConfinement = 'sandboxed' | 'not confined: no sandbox on Windows' | 'not confined: sandbox off in the task settings'
+
+type Json = Record<string, unknown>
+const isObject = (value: unknown): value is Json => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+/** `over` merged into `base`: objects key by key, lists joined (nothing twice), any other value from `over`. */
+export function mergedOf(base: Json, over: Json): Json {
+  const merged: Json = { ...base }
+  for (const [key, value] of Object.entries(over)) {
+    const was = merged[key]
+    if (Array.isArray(was) && Array.isArray(value)) merged[key] = [...new Set([...was, ...value])]
+    else if (isObject(was) && isObject(value)) merged[key] = mergedOf(was, value)
+    else merged[key] = value
+  }
+
+  return merged
+}
+
+/** The sandbox an executor's Bash runs in where there is one: it must start, and nothing is retried outside it. */
+export const EXECUTOR_SANDBOX = { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false } as const
+
 /**
  * A task's settings: the person's executor-settings.json (every key kept), its permission rules first, then the
  * preset's and the guard's, nothing twice. Undefined where executor-settings.json is no JSON object.
  */
-export function presetSettingsOf(base: string | undefined, rules: { allow: string[]; deny: string[] }, guard: readonly string[]): string | undefined {
-  let settings: Record<string, unknown>
-  try {
-    settings = base === undefined || base.trim() === '' ? {} : (JSON.parse(base) as Record<string, unknown>)
-  } catch {
-    return undefined
+export function presetSettingsOf(base: string | undefined, rules: { allow: string[]; deny: string[] }, guard: readonly string[], place: { isWindows: boolean; task?: string } = { isWindows: false }): { text: string; bash: BashConfinement } | undefined {
+  const parsed = (text: string | undefined): Json | undefined => {
+    try {
+      const value: unknown = text === undefined || text.trim() === '' ? {} : JSON.parse(text)
+
+      return isObject(value) ? value : undefined
+    } catch {
+      return undefined
+    }
   }
-  if (settings === null || typeof settings !== 'object' || Array.isArray(settings)) return undefined
-  const permissions = typeof settings.permissions === 'object' && settings.permissions !== null ? { ...(settings.permissions as Record<string, unknown>) } : {}
+  const person = parsed(base)
+  const task = parsed(place.task)
+  if (person === undefined || task === undefined) return undefined
+  // The preset's sandbox first (where there is one), then the person's settings, then the task's: theirs may add to it or turn it off.
+  const withSandbox = place.isWindows ? person : mergedOf({ sandbox: { ...EXECUTOR_SANDBOX } }, person)
+  const settings = mergedOf(withSandbox, task)
+  const permissions = isObject(settings.permissions) ? { ...settings.permissions } : {}
   const listed = (kind: 'allow' | 'deny'): string[] => (Array.isArray(permissions[kind]) ? (permissions[kind] as unknown[]).filter((rule): rule is string => typeof rule === 'string') : [])
   permissions.allow = [...new Set([...listed('allow'), ...rules.allow])]
   permissions.deny = [...new Set([...listed('deny'), ...rules.deny, ...guard])]
+  // Never loosened by any settings: the file tools stay in the working directories.
+  permissions.blockWritesOutsideWorkingDirectories = true
+  const sandbox = isObject(settings.sandbox) ? settings.sandbox : undefined
+  const bash: BashConfinement = place.isWindows ? 'not confined: no sandbox on Windows' : sandbox?.enabled === true ? 'sandboxed' : 'not confined: sandbox off in the task settings'
+  // Where the sandbox is on, it is never left for a retry outside it, and a session without it does not start.
+  const confined = bash === 'sandboxed' ? { sandbox: { ...sandbox, failIfUnavailable: true, allowUnsandboxedCommands: false } } : {}
 
-  return `${JSON.stringify({ ...settings, permissions }, null, 2)}\n`
+  return { text: `${JSON.stringify({ ...settings, ...confined, permissions }, null, 2)}\n`, bash }
 }
 
 /** What writePreset did: the preset, its file, whether it is in force for the next start; said in a few words. */
-export type PresetResult = { preset: Preset; file: string; isApplied: boolean; said: string }
+export type PresetResult = { preset: Preset; file: string; isApplied: boolean; said: string; bash?: BashConfinement }
 
 /**
  * Writes a task's settings file (start and wake) and notes what was applied beside the brief. Answers whether it is in
@@ -115,11 +172,14 @@ export type PresetResult = { preset: Preset; file: string; isApplied: boolean; s
 export async function writePreset($: EngineInterface, folder: string, id: string, taskDir: string, repos: readonly string[], brief: string): Promise<PresetResult> {
   const preset = presetOf(brief)
   const file = presetFileOf(folder, id)
-  const guard = [rulePathOf(join(folder, '.dispatch'))].flatMap(path => [`Write(${path})`, `Edit(${path})`])
+  // Edit covers Write for the file tools; Bash cannot reach it either (outside the working directories, in the sandbox).
+  const guard = [`Edit(${rulePathOf(join(folder, '.dispatch'))})`]
   const settingsPath = join(folder, ...EXECUTOR_SETTINGS_FILE)
-  const text = presetSettingsOf(await readText($, settingsPath), presetRulesOf(preset, taskDir, repos), guard)
+  const taskPath = taskSettingsFileOf(folder, id)
+  const made = presetSettingsOf(await readText($, settingsPath), presetRulesOf(preset, taskDir, repos), guard, { isWindows: isWindowsPath(folder), task: await readText($, taskPath) })
+  const text = made?.text
   let reason = ''
-  if (text === undefined) reason = `${settingsPath} is not a JSON object`
+  if (made === undefined) reason = `${settingsPath} or ${taskPath} is not a JSON object`
   else {
     try {
       await $.fs.write(file, text)
@@ -129,17 +189,24 @@ export async function writePreset($: EngineInterface, folder: string, id: string
     }
   }
   const isApplied = reason === ''
-  await $.fs.write(join(taskDir, PERMISSIONS_RECORD), `${JSON.stringify({ preset, file, isApplied, ...(isApplied ? {} : { reason }), at: new Date().toISOString() }, null, 2)}\n`).catch(() => undefined)
+  const bash = made?.bash
+  await $.fs.write(join(taskDir, PERMISSIONS_RECORD), `${JSON.stringify({ preset, file, isApplied, ...(isApplied ? {} : { reason }), ...(bash === undefined ? {} : { bash }), at: new Date().toISOString() }, null, 2)}\n`).catch(() => undefined)
 
-  return { preset, file, isApplied, said: isApplied ? `permissions: ${preset} (${file})` : `permissions: ${preset} NOT APPLIED (${reason})` }
+  return { preset, file, isApplied, said: isApplied ? `permissions: ${preset}, writes only in its folders, Bash ${bash ?? '?'} (${file})` : `permissions: ${preset} NOT APPLIED (${reason})`, ...(bash === undefined ? {} : { bash }) }
 }
 
 /** What the card says of a task's permissions, from its note beside the brief: in force, not applied (why), or none for a session started before 0.1.13. */
 export function presetNoteOf(record: string | undefined, hasSession: boolean): { text: string; isBad: boolean } | undefined {
   try {
-    const note = JSON.parse(record ?? '') as { preset?: unknown; isApplied?: unknown; reason?: unknown }
-    if (typeof note.isApplied === 'boolean' && typeof note.preset === 'string')
-      return note.isApplied ? { text: `${note.preset} · enforced`, isBad: false } : { text: `${note.preset} · NOT APPLIED: ${typeof note.reason === 'string' ? note.reason : '?'}`, isBad: true }
+    const note = JSON.parse(record ?? '') as { preset?: unknown; isApplied?: unknown; reason?: unknown; bash?: unknown }
+    if (typeof note.isApplied === 'boolean' && typeof note.preset === 'string') {
+      if (!note.isApplied) return { text: `${note.preset} · NOT APPLIED: ${typeof note.reason === 'string' ? note.reason : '?'}`, isBad: true }
+      // Before 0.1.15 the note has no "bash": its writes outside its folders were not blocked.
+      if (typeof note.bash !== 'string') return { text: `${note.preset} · writes outside its folders not blocked (set before 0.1.15): stop it; the next message wakes it with the new rules`, isBad: true }
+
+      // Red where a task's settings turned the sandbox off; on Windows there is none to turn on (said, not red).
+      return { text: `${note.preset} · enforced · Bash ${note.bash}`, isBad: /sandbox off/.test(note.bash) }
+    }
   } catch {
     // none, or from before 0.1.13
   }
