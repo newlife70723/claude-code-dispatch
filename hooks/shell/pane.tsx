@@ -1,9 +1,11 @@
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
-import { AMBER, MUTED, WIDTH } from '../core/constants'
+import { AMBER, MUTED, WIDTH, here } from '../core/constants'
 import { shell } from './state'
 import { errorTextOf } from '../core/refs'
 import { CALM, FRAME_CELLS, TRACK } from '../core/constants'
 import { chooseTab } from '../core/tabs'
+import { GEAR_ICON } from '../manager/settings'
+import type { ModuleContract } from './contract'
 import { MANAGER_ID, allModules, drawModule, isModuleOn, moduleStatesOf, tabModules } from './registry'
 import { PANE_DIM, SNAKE_COLOUR, SNAKE_STEP_MS, TAB_GAP } from '../core/constants'
 import { LIT, badgeTextOf, litOf, pixelCellsOf, pixelLinesOf, snakeAtOf, trimRunsOf } from '../core/draw'
@@ -68,6 +70,12 @@ export function moduleErrorLineOf(errors: readonly { module: string; hook: strin
   return newest === undefined ? undefined : `⚠ ${errors.length} module error${errors.length === 1 ? '' : 's'}; newest: ${newest.module} ${newest.hook}: ${newest.error}`
 }
 
+/** A tab in the tab row: a module's, or the gear (SETTINGS, the Manager's own view). */
+type TabLike = Pick<ModuleContract, 'id' | 'title' | 'label' | 'icon' | 'pixels' | 'badge' | 'outline' | 'busy'>
+
+/** The gear's tab: a peer of the modules' figures (hooks/manager/settings.tsx GEAR_ICON), not a module. */
+const SETTINGS_TAB: TabLike = { id: 'settings', title: 'settings', label: 'Settings', icon: '✻', pixels: GEAR_ICON }
+
 export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElement {
     const ui = $.ui.resolve(e)
     const { Box, Text, Button } = ui
@@ -103,10 +111,14 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
         </Box>
       )
     }
-    const chosen = modules.find(one => one.id === shell.tab) ?? modules[0]
+    // The gear (0.1.22): a tab beside the modules' while the Manager draws its view; SETTINGS is the Manager's, chosen by here.view.
+    const hasGear = view !== undefined && isModuleOn(MANAGER_ID)
+    const isSettings = hasGear && here.view === 'settings'
+    const tabs: TabLike[] = [...modules, ...(hasGear ? [SETTINGS_TAB] : [])]
+    const chosen: TabLike | undefined = isSettings ? SETTINGS_TAB : (modules.find(one => one.id === shell.tab) ?? modules[0])
     // Icons (pixels in half blocks) where every module's column fits (as wide as its label would be, and a gap each); a narrower pane gets one glyph per tab.
-    const iconWidthOf = (one: (typeof modules)[number]): number | undefined => (one.pixels === undefined ? undefined : pixelCellsOf(one.pixels))
-    const tabCells = modules.map(one => {
+    const iconWidthOf = (one: TabLike): number | undefined => (one.pixels === undefined ? undefined : pixelCellsOf(one.pixels))
+    const tabCells = tabs.map(one => {
       const width = iconWidthOf(one)
 
       return width === undefined ? 2 : Math.max(one.label.length, width)
@@ -115,7 +127,7 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
     const tabRow = (
       <Box key="tab-row" flexDirection="column">
         <Box flexDirection="row" columnGap={isIconTabs ? TAB_GAP : 1}>
-          {modules.slice(0, isIconTabs ? modules.length : Math.max(1, Math.floor((room - FRAME_CELLS + 1) / 3))).map((one, at) => {
+          {tabs.slice(0, isIconTabs ? tabs.length : Math.max(1, Math.floor((room - FRAME_CELLS + 1) / 3))).map((one, at) => {
             const isChosen = one.id === chosen?.id
             // The whole icon is the key: one Text of its rows (its colour, dimmed when not chosen); no label under it, the rule below names the chosen tab.
             const cells = tabCells[at] ?? 8
@@ -130,7 +142,18 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
             const right = Math.max(0, cells - pad - width)
 
             return (
-              <Button key={`tab-${one.id}`} plain label={`Show the ${one.title} tab${badge === '' ? '' : ` (${badge} waiting)`}`} onPress={() => void chooseTab($, one.id).catch(() => undefined)}>
+              <Button key={`tab-${one.id}`} plain label={one.id === SETTINGS_TAB.id ? 'Show the settings' : `Show the ${one.title} tab${badge === '' ? '' : ` (${badge} waiting)`}`} onPress={() => {
+                // The gear shows SETTINGS; a module's figure leaves it (the Manager's shows DISPATCH again).
+                if (one.id === SETTINGS_TAB.id) {
+                  here.view = 'settings'
+                  $.ui.invalidate('ui.render')
+
+                  return
+                }
+                here.view = 'dispatch'
+                void chooseTab($, one.id).catch(() => undefined)
+                $.ui.invalidate('ui.render')
+              }}>
                 {lines === undefined ? (
                   <Text color={isChosen ? CALM : TRACK} weight={isChosen ? 'bold' : undefined}>
                     {` ${one.icon}`}
@@ -167,7 +190,7 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
       </Box>
     )
     const moduleView = (() => {
-      if (chosen === undefined) return undefined
+      if (chosen === undefined || isSettings) return undefined
       try {
         return drawModule($, e, chosen.id, room - FRAME_CELLS)
       } catch (error) {
@@ -186,8 +209,8 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
       )
     }
 
-    // The Manager's tab: its body under the tab strip, in the same gap.
-    const body = view.body()
+    // The Manager's tab: its body under the tab strip, in the same gap (not drawn while SETTINGS shows).
+    const body = isSettings ? [] : view.body()
 
     return (
       <Box key="pane-frame" flexDirection="column" paddingX={2} paddingY={1}>
@@ -196,8 +219,8 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
           {switchBarOf($, e, 'dispatch', room - FRAME_CELLS)}
         </Box>
         {tabRow}
-        {/* Every part the view gives, however many (two module notices make six). */}
-        {body}
+        {/* SETTINGS (the gear, 0.1.22) or the Manager's view; every part it gives, however many (two module notices make six). */}
+        {isSettings ? view.settings() : body}
       </Box>
     )
 }

@@ -5,7 +5,10 @@ import { AMBER, DELIVERED, DISMISSED, GREEN, HELD, MAIL_GLYPH, MODEL_CHOICE, MOD
 import { archiveRefusalOf, archiveTask, deleteRefusalOf, deleteTask } from '../core/delete'
 import { keyRowsOf } from '../core/draw'
 import { readGit } from '../core/git'
-import { assign, browseTaskRoot, pickFolder } from '../core/manager'
+import { assign, browseTaskRoot, chooseModel, pickFolder, readModuleSettings } from '../core/manager'
+import { writeConfig } from '../core/config'
+import { shell } from '../shell/state'
+import { EXECUTOR_MODELS } from '../core/constants'
 import { edgeColourOf } from '../core/marks'
 import { commitByPlan, pushByPlan } from '../core/plans'
 import { PROXY_HOURS, PROXY_START_KEY, boardReposOf, changeDraft, closeProxyPanel, isCompanyByDefault, isCompanyMachine, leftTextOf, markCompany, openProxyPanel, proxyCovers, proxyDraft, proxyNow, proxyRecent, proxySeenNow, scopeTextOf, startProxy, stopProxy } from '../core/proxy'
@@ -15,6 +18,7 @@ import { INK as INK_ON_KEY } from '../core/constants'
 import { refresh } from '../core/refresh'
 import { openMap } from './map'
 import { drawMapBlock } from './mapblock'
+import { drawSettingsHeading } from './settings'
 import { ROLES_KEPT, rolesFreedNow, rolesPathNow } from '../core/roles'
 import { errorTextOf } from '../core/refs'
 import { heldCountOf, isHeldWarnedOf, releaseHeld, sessionStateOf } from '../core/reports'
@@ -27,7 +31,7 @@ import { CALM, CHOOSE, CHOOSING, COMMIT_GLYPH, FRAME_CELLS, NEW_TASK, NEW_TASK_T
 import { changeNote } from './notes'
 import type { PixelIcon } from '../core/draw'
 import type { CardKey, ModuleContract } from '../shell/registry'
-import { MANAGER_ID, cardKeysOf, cardTabsOf, drawCardActions, drawCardKey, drawCardTab, drawModuleNotices, drawModuleTopLists, moduleCardActionLabels, moduleTopKeys } from '../shell/registry'
+import { MANAGER_ID, allModules, moduleStatesOf, cardKeysOf, cardTabsOf, drawCardActions, drawCardKey, drawCardTab, drawModuleNotices, drawModuleTopLists, moduleCardActionLabels, moduleTopKeys } from '../shell/registry'
 import { ARCHIVE_GLYPH, ARCHIVE_KEY, DELETE_GLYPH, DELETE_KEY } from '../core/constants'
 import { archivePathOf, trashPathOf } from '../core/delete'
 import { join } from '../core/util'
@@ -46,7 +50,7 @@ import { MANAGER_TOOLS } from './tools'
  * draws alone (no tab strip). It talks to the shell only through the design
  * kit and this answer; the shell never reaches into it.
  */
-export type ManagerView = { gate: RenderElement } | { body: () => RenderChildren[] }
+export type ManagerView = { gate: RenderElement } | { body: () => RenderChildren[]; settings: () => RenderChildren[] }
 
 export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: DesignKit, room: number): ManagerView {
     const { Box, Text, Button } = $.ui.resolve(e)
@@ -880,12 +884,118 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
         </Box>
       )
     }
+    // What the pane says under the folders or the MAP block (the folder window failed, choose a task folder first).
+    const noteLine = here.mode === 'session' && here.note !== '' && (
+      <Box key="folder-note" paddingLeft={1}>
+        <Text color={AMBER} wrap="wrap">
+          {here.note}
+        </Text>
+      </Box>
+    )
+    // Proxy mode on: a line on DISPATCH so it is never out of sight; pressing it shows SETTINGS (where OFF is).
+    const scopeNow = here.isManager ? proxyNow() : undefined
+    const proxyIndicator = scopeNow !== undefined && (
+      <Box key="proxy-indicator" flexDirection="row" marginBottom={1}>
+        <Button key="proxy-indicator-key" plain label="Proxy mode is on: show SETTINGS, where it is turned off" onPress={() => {
+          here.view = 'settings'
+          $.ui.invalidate('ui.render')
+        }}>
+          <Text backgroundColor={AMBER} color={INK_ON_KEY} weight="bold" wrap="truncate-end">{` PROXY ON · ${leftTextOf(scopeNow, proxySeenNow())} left · SETTINGS › `}</Text>
+        </Button>
+      </Box>
+    )
+
+    /**
+     * SETTINGS' own rows (0.1.22): the executors' model (as /dispatch model) and each module on or off (as dispatch.json
+     * "modules", which the press writes). The person's presses alone, as the command and the file are the person's.
+     * The Manager is not among the switches: off, it would take this view with it (dispatch.json still turns it off).
+     */
+    const settingOption = (key: string, label: string, isChosen: boolean, name: string, press: () => void) => (
+      <Button key={key} plain label={name} onPress={press}>
+        <Text color={isChosen ? AMBER : MUTED} weight={isChosen ? 'bold' : 'regular'}>{` ${isChosen ? '●' : '○'} ${label} `}</Text>
+      </Button>
+    )
+    const settingLine = (key: string, name: string, parts: unknown[]) => (
+      <Box key={key} flexDirection="row">
+        <Text color={MUTED}>{name.padEnd(10)}</Text>
+        {parts as never}
+      </Box>
+    )
+    const chooseModelHere = (word: string): void => {
+      void chooseModel($, word)
+        .then(said => $.ui.toast(said.text))
+        .catch(() => undefined)
+        .then(() => $.ui.invalidate('ui.render'))
+    }
+    const switchModule = (id: string, isOn: boolean): void => {
+      void writeConfig($, { modules: { ...shell.switches, [id]: isOn } })
+        .then(() => readModuleSettings($))
+        .then(() => $.ui.toast(`${allModules().find(one => one.id === id)?.label ?? id} is ${isOn ? 'on' : 'off'} (kept in dispatch.json).`))
+        .catch(() => undefined)
+        .then(() => $.ui.invalidate('ui.render'))
+    }
+    const optionsSection = () => {
+      if (!here.isManager) return null
+      const states = moduleStatesOf(shell.switches)
+      const isOnOf = (id: string): boolean => states.on.some(one => one.id === id)
+      const switchable = allModules().filter(one => one.id !== MANAGER_ID)
+
+      return (
+        <Box key="settings-options" flexDirection="column" marginTop={1}>
+          {panelOf('executors-box', 'EXECUTORS', [
+            // The five models in as many rows as the panel's width needs, each whole (an option is its word and 4 cells).
+            ...(() => {
+              const cells = Math.max(12, room - FRAME_CELLS - 4 - 10)
+              const rows: string[][] = [[]]
+              let used = 0
+              for (const word of EXECUTOR_MODELS) {
+                const width = word.length + 4
+                if (used + width > cells && (rows.at(-1) ?? []).length > 0) {
+                  rows.push([])
+                  used = 0
+                }
+                rows.at(-1)?.push(word)
+                used += width
+              }
+
+              return rows.map((words, at) => settingLine(`setting-model-${at}`, at === 0 ? 'model' : '', words.map(word => settingOption(`setting-model-${word}`, word, here.model === word, `Executors started from now on run on ${word}`, () => chooseModelHere(word)))))
+            })(),
+          ])}
+          <Box key="modules-gap" height={1} />
+          {panelOf('modules-box', 'MODULES', [
+            ...switchable.map(one => {
+              const wanted = shell.switches[one.id] ?? one.isDefaultOn
+              const blocked = states.blocked.find(each => each.module.id === one.id)
+
+              return (
+                <Box key={`setting-module-${one.id}`} flexDirection="column">
+                  {settingLine(`setting-module-line-${one.id}`, one.label, [
+                    settingOption(`setting-module-${one.id}-on`, 'on', wanted, `Turn the ${one.label} module on`, () => switchModule(one.id, true)),
+                    settingOption(`setting-module-${one.id}-off`, 'off', !wanted, `Turn the ${one.label} module off`, () => switchModule(one.id, false)),
+                  ])}
+                  {blocked !== undefined && !isOnOf(one.id) && <Text color={AMBER} wrap="wrap">{`  ${blocked.reason}`}</Text>}
+                </Box>
+              )
+            }),
+          ])}
+        </Box>
+      )
+    }
+
     return {
+      // DISPATCH: machines, then the tasks (README, Network map; Settings).
       body: () => [
-        // The MAP block first (README, Network map): machines, then the folder, then the tasks; [⤢ Expand] the NETWORK view.
+        // The MAP block first: [⤢ Expand] the NETWORK view.
         here.isManager && drawMapBlock($, e, room - FRAME_CELLS, () => void openMap($).catch(() => undefined)),
         ...drawModuleNotices($, e),
-        // The manager row (MAP, PROXY) and what proxy mode shows, above the FOLDER panel.
+        proxyIndicator,
+        noteLine,
+        notesSection,
+        <Box key="work" marginTop={1}>{workView(room - FRAME_CELLS, workKeys)}</Box>,
+      ],
+      // SETTINGS (0.1.22): the gear, the manager row (PROXY) and what proxy mode shows, then the FOLDER panel.
+      settings: () => [
+        drawSettingsHeading($, e),
         here.isManager && managerRow(),
         here.isManager && proxyArea(),
         here.isManager && <Box key="manager-row-gap" height={1} />,
@@ -893,15 +1003,8 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
           folderLine('manager', here.folder ?? '', 'folder-manager-edit', 'Change the manager folder', editManager),
           here.mode === 'session' && folderLine('tasks', here.isPicking ? 'choosing…' : (here.taskRoot ?? 'not chosen yet'), 'folder-tasks-edit', 'Change where task folders go', tasksRoot, here.taskRoot === undefined && !here.isPicking ? AMBER : MUTED),
         ]),
-        here.mode === 'session' && here.note !== '' && (
-          <Box paddingLeft={1}>
-            <Text color={AMBER} wrap="wrap">
-              {here.note}
-            </Text>
-          </Box>
-        ),
-        notesSection,
-        <Box key="work" marginTop={1}>{workView(room - FRAME_CELLS, workKeys)}</Box>,
+        noteLine,
+        optionsSection(),
       ],
     }
 }

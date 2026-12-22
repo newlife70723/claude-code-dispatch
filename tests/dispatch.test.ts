@@ -22,7 +22,7 @@ import { cellsOf } from '../hooks/core/util'
 import { shortPathOf, wrapCellsOf } from '../hooks/core/draw'
 import { coloursOf, idColourOf, TASK_COLOURS } from '../hooks/core/marks'
 import type { CommitAnswer } from './helpers'
-import { test, AGENT_DEFAULTS, RUN, PANE, TASKS, PROGRESS, lastOpen, edgeColourOf, engine, CONFIG, briefFiles, git, settled, gitKeys, blobOf, pinsOf, planGit, handoffFiles, refEngine, CA_SESSION, sessionEngine, sessionFiles, noticesOf, stateWrites, twoRepoGit, worktreeGit, rowTextOf, boxTextOf, mergedTextsOf } from './helpers'
+import { test, AGENT_DEFAULTS, RUN, PANE, viewTo, TASKS, PROGRESS, lastOpen, edgeColourOf, engine, CONFIG, briefFiles, git, settled, gitKeys, blobOf, pinsOf, planGit, handoffFiles, refEngine, CA_SESSION, sessionEngine, sessionFiles, noticesOf, stateWrites, twoRepoGit, worktreeGit, rowTextOf, boxTextOf, mergedTextsOf } from './helpers'
 
 test('setup <folder> keeps the folder, lays out the task files, and keeps a file already there', async ($, on) => {
   const files: Files = new Map([['C:\\Mgr\\tasks.md', 'mine']])
@@ -468,10 +468,14 @@ test('in the manager, NEW TASK starts the request in the prompt, and the FOLDER 
   await pane.press({ key: 'new-task' })
   for (let turn = 0; turn < 50; turn++) await Promise.resolve()
   expect(fills).toEqual(['New task: '])
-  // The FOLDER panel is always shown (no ≡ FOLDER key); its manager ✎ shows the choice.
+  // The FOLDER panel is always shown in SETTINGS (no ≡ FOLDER key); its manager ✎ shows the choice.
   expect(await pane.find({ type: 'Button', key: 'setup' })).toBeUndefined()
-  await pane.press({ key: 'folder-manager-edit' })
+  expect(await pane.find({ type: 'Button', key: 'folder-manager-edit' })).toBeUndefined()
   await pane.unmount()
+  await viewTo($, 's')
+  const settings = await $.ui.mount(PANE)
+  await settings.press({ key: 'folder-manager-edit' })
+  await settings.unmount()
   const again = await $.ui.mount(PANE)
   expect(await again.find({ type: 'Text', text: /Move the manager/ })).toBeDefined()
   await again.unmount()
@@ -1933,26 +1937,34 @@ test('DISPATCH_FOLDER names the manager folder: dispatch.json is neither read no
   expect(files.get('C:\\Home\\.claude\\dispatch.json')).toBe(dispatchJson)
 })
 
-test('the panel top to bottom: the manager row (PROXY; no ≡ MAP key since 0.1.21: the MAP block opens the map), the FOLDER panel (always shown, no ≡ FOLDER key), the counters, the status strip, then + NEW TASK and ≡ RESTORE, then the cards; one width, labels left-aligned one cell in, solid blocks with no frame, the whole block the key; no ≡ TASKS; whole keys wrap when narrower', async ($, on) => {
+test('the panel top to bottom: SETTINGS holds the manager row (PROXY; no ≡ MAP key since 0.1.21: the MAP block opens the map) and the FOLDER panel (always shown, no ≡ FOLDER key); DISPATCH the counters, the status strip, then + NEW TASK and ≡ RESTORE, then the cards; one width, labels left-aligned one cell in, solid blocks with no frame, the whole block the key; no ≡ TASKS; whole keys wrap when narrower', async ($, on) => {
   const files = sessionFiles()
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\manager-task' }))
   sessionEngine(on, 'C:\\Mgr', files)
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
+  // Two views since 0.1.22: SETTINGS (the manager row, FOLDER) and DISPATCH (the counters, the keys, the cards); the order read in each, SETTINGS first.
   const look = async (columns: number): Promise<{ rows: number; managerRows: number; labels: { text: string; backgroundColor?: string }[]; order: string[] }> => {
-    const pane = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: columns } })
-    for (const key of ['new-task', 'restore', 'proxy']) expect((await pane.findAll({ type: 'Button', key })).length).toBe(1)
-    expect(await pane.findAll({ type: 'Button', key: 'map' })).toHaveLength(0)
-    expect(await pane.findAll({ type: 'Button', key: 'setup' })).toHaveLength(0)
-    expect(await pane.findAll({ type: 'Button', key: 'tasks-root' })).toHaveLength(0)
-    let rows = 0
-    while ((await pane.findAll({ type: 'Box', key: `top-keys-${rows}` })).length > 0) rows++
+    const mount = { ...PANE, props: { ...PANE.props, bodyColumns: columns } }
+    const kinds: [RegExp, string][] = [[/^ ≡ MAP +$/, 'map'], [/^ +PROXY +$/, 'proxy'], [/^ FOLDER $/, 'folder'], [/^tasks {4}E:\\manager-task$/, 'root'], [/^need you$/, 'counters'], [/^ {9,}$/, 'strip'], [/\+ NEW TASK/, 'new'], [/≡ RESTORE/, 'restore'], [/^ CA-gra/, 'card']]
+    const orderOf = async (pane: { findAll: (query: { type: 'Text' }) => Promise<unknown> }): Promise<string[]> =>
+      ((await pane.findAll({ type: 'Text' })) as { text?: string; props?: { backgroundColor?: string } }[]).flatMap(one => kinds.filter(([pattern, kind]) => pattern.test(one.text ?? '') && (kind !== 'strip' || one.props?.backgroundColor !== undefined)).map(([, kind]) => kind))
+    await viewTo($, 's', mount)
+    let pane = await $.ui.mount(mount)
+    expect(await pane.findAll({ type: 'Button', key: 'proxy' })).toHaveLength(1)
+    for (const key of ['new-task', 'restore']) expect(await pane.findAll({ type: 'Button', key })).toHaveLength(0)
     let managerRows = 0
     while ((await pane.findAll({ type: 'Box', key: `manager-row-${managerRows}` })).length > 0) managerRows++
+    const order = await orderOf(pane)
+    await pane.unmount()
+    await viewTo($, 'd', mount)
+    pane = await $.ui.mount(mount)
+    for (const key of ['new-task', 'restore']) expect((await pane.findAll({ type: 'Button', key })).length).toBe(1)
+    for (const key of ['proxy', 'map', 'setup', 'tasks-root', 'folder-manager-edit']) expect(await pane.findAll({ type: 'Button', key })).toHaveLength(0)
+    let rows = 0
+    while ((await pane.findAll({ type: 'Box', key: `top-keys-${rows}` })).length > 0) rows++
     const labels = (await pane.findAll({ type: 'Text', text: /^ *(\+ NEW TASK|≡ RESTORE) *$/ })).map(one => ({ text: one.text ?? '', backgroundColor: one.props?.backgroundColor as string | undefined }))
-    // The texts in the order drawn, each named by what it is.
-    const kinds: [RegExp, string][] = [[/^ ≡ MAP +$/, 'map'], [/^ +PROXY +$/, 'proxy'], [/^ FOLDER $/, 'folder'], [/^tasks {4}E:\\manager-task$/, 'root'], [/^need you$/, 'counters'], [/^ {9,}$/, 'strip'], [/\+ NEW TASK/, 'new'], [/≡ RESTORE/, 'restore'], [/^ CA-gra/, 'card']]
-    const order = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).flatMap(one => kinds.filter(([pattern, kind]) => pattern.test(one.text ?? '') && (kind !== 'strip' || (one as { props?: { backgroundColor?: string } }).props?.backgroundColor !== undefined)).map(([, kind]) => kind))
+    order.push(...(await orderOf(pane)))
     await pane.unmount()
 
     return { rows, managerRows, labels, order: order.filter((kind, at) => order.indexOf(kind) === at) }
@@ -1995,7 +2007,7 @@ for (const [from, to] of [[28, 45], [46, 62], [63, 80]] as const) test(`the stat
   }
 })
 
-test('the FOLDER panel is always shown: the manager folder and the task root, each with ✎ (tasks ✎ chooses the root); SNAPSHOT sits in the open card', async ($, on) => {
+test('the FOLDER panel is always shown in SETTINGS: the manager folder and the task root, each with ✎ (tasks ✎ chooses the root); SNAPSHOT sits in the open card', async ($, on) => {
   const files = sessionFiles()
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\some\\very\\long\\path\\to\\the\\manager-task' }))
   const fills: string[] = []
@@ -2007,6 +2019,7 @@ test('the FOLDER panel is always shown: the manager folder and the task root, ea
   })
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
+  await viewTo($, 's')
   let pane = await $.ui.mount(PANE)
   // No ≡ FOLDER key; the panel is there at once, each path's end kept with … where long.
   expect(await pane.findAll({ type: 'Button', key: 'setup' })).toHaveLength(0)
@@ -2023,6 +2036,9 @@ test('the FOLDER panel is always shown: the manager folder and the task root, ea
   await pane.unmount()
   pane = await $.ui.mount(PANE)
   expect(await pane.find({ type: 'Text', text: 'tasks    E:\\manager-task' })).toBeDefined()
+  await pane.unmount()
+  await viewTo($, 'd')
+  pane = await $.ui.mount(PANE)
   // SNAPSHOT in the open card (once 📸 on the row) puts "Snapshot <id>" in the prompt; the row has no snapshot key.
   expect(await pane.findAll({ type: 'Button', key: 'snapshot-CA-graphmail' })).toHaveLength(0)
   await pane.press({ key: 'task-CA-graphmail' })
@@ -2034,6 +2050,7 @@ test('the FOLDER panel is always shown: the manager folder and the task root, ea
   expect(fills.at(-1)).toBe('Snapshot CA-graphmail')
   // Still there after that: no expand / collapse.
   await pane.unmount()
+  await viewTo($, 's')
   pane = await $.ui.mount(PANE)
   expect(await pane.findAll({ type: 'Button', key: 'folder-manager-edit' })).toHaveLength(1)
   await pane.unmount()
@@ -2045,6 +2062,7 @@ test('with DISPATCH_FOLDER, manager ✎ says the folder is set by it and opens n
   sessionEngine(on, 'C:\\New', files, { env: { DISPATCH_FOLDER: 'C:\\New' } })
   await $.session.start({ cwd: 'C:\\New', surface: 'terminal', isInteractive: true })
   await settled()
+  await viewTo($, 's')
   let pane = await $.ui.mount(PANE)
   await pane.press({ key: 'folder-manager-edit' })
   await pane.unmount()
@@ -2420,15 +2438,23 @@ test('task root in the pane: the FOLDER panel\'s tasks row shows it (amber while
   })
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
+  await viewTo($, 's')
   let pane = await $.ui.mount(PANE)
   expect((await pane.find({ type: 'Text', text: 'tasks    not chosen yet' }))?.props?.color).toBe('#e0af4f')
+  await pane.unmount()
+  await viewTo($, 'd')
+  pane = await $.ui.mount(PANE)
   await pane.press({ key: 'new-task' })
   await settled()
   expect(JSON.parse(files.get('C:\\Home\\.claude\\dispatch.json') ?? '{}').taskRoot).toBe('E:\\manager-task')
   expect(fills).toEqual(['New task: '])
   await pane.unmount()
+  await viewTo($, 's')
   pane = await $.ui.mount(PANE)
   expect(await pane.find({ type: 'Text', text: 'tasks    E:\\manager-task' })).toBeDefined()
+  await pane.unmount()
+  await viewTo($, 'd')
+  pane = await $.ui.mount(PANE)
   // Chosen: NEW TASK goes straight to the prompt.
   await pane.press({ key: 'new-task' })
   await settled()
@@ -4227,6 +4253,8 @@ for (const [what, pickFails, root, note] of [
       })
       await $.session.start({ cwd: '/Users/me/Mgr', surface: 'terminal', isInteractive: true })
       await settled()
+      // tasks ✎ is in SETTINGS (0.1.22); NEW TASK on DISPATCH.
+      if (key === 'folder-tasks-edit') await viewTo($, 's')
       let pane = await $.ui.mount(PANE)
       await pane.press({ key })
       await settled()

@@ -56,6 +56,8 @@ export const here = {
   isManager: false,
   /** The pane shows the choice (not yet assigned, or /dispatch setup). */
   isChoosing: false,
+  /** Which view the DISPATCH pane shows (the switch bar; NETWORK is a pane of its own): the work, or SETTINGS (0.1.22). */
+  view: 'dispatch' as 'dispatch' | 'settings',
   isPicking: false,
   /** What the pane says under the choice: the folder window failed, and so on. */
   note: '',

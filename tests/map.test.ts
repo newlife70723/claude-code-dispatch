@@ -9,11 +9,13 @@ import { SWITCH_LABEL } from '../hooks/core/network'
 import { ACCEPT_KEY, SYNC_KEY, forgetHost, acceptRoles, base64Of, encodedCommandOf, isSelfCompany, readRoles, syncArgvOf, syncRoles } from '../hooks/core/roles'
 import { here } from '../hooks/core/constants'
 import { cellsOf, keyOf } from '../hooks/core/util'
+import { GEAR_ICON } from '../hooks/manager/settings'
+import { pixelLinesOf } from '../hooks/core/draw'
 import { SLOP_X, keyTargetOf, switchTargetOf, viewAtOf } from '../hooks/manager/switchbar'
 import { blockLayoutOf, blockMachinesOf, blockTextOf, centredOf } from '../hooks/manager/mapblock'
 import { clickedOf, pageStepOf, targetAtOf, walkOf } from '../hooks/manager/mapblockclient'
 import type { Files } from './helpers'
-import { test, RUN, PANE as SMALL_PANE, engine, briefFiles, settled, lastOpen } from './helpers'
+import { test, RUN, PANE as SMALL_PANE, viewTo, engine, briefFiles, settled, lastOpen } from './helpers'
 
 /** The person's setup (#331), as network.json says it. */
 const SETUP = {
@@ -132,6 +134,8 @@ const texts = async (pane: { findAll: (query: { type: 'Text' }) => Promise<unkno
 async function proxyPanelText($: Parameters<Parameters<typeof test>[1]>[0]): Promise<string> {
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
   for (let turn = 0; turn < 40; turn++) await settled()
+  // The PROXY panel is in SETTINGS (0.1.22).
+  await viewTo($, 's', TALL)
   let pane = await $.ui.mount(TALL)
   if ((await pane.findAll({ type: 'Button', key: 'proxy-start' }) as unknown[]).length === 0) {
     await pane.press({ key: 'proxy' })
@@ -753,7 +757,7 @@ test('macOS head: the MAP block in the DISPATCH pane: a click on the Company PC 
   await pane.unmount()
 })
 
-test('macOS head: the MAP block at the default dock width: on top of the DISPATCH pane\'s content, above the folder; two machines a page with ‹ ›; › (a tap with a small move) shows the Company PC, a click on it switches; ← walks back and the page follows; Enter on the Home PC switches to it', async ($, on) => {
+test('macOS head: the MAP block at the default dock width: on top of the DISPATCH pane\'s content, above the notes and tasks (the folder is in SETTINGS); two machines a page with ‹ ›; › (a tap with a small move) shows the Company PC, a click on it switches; ← walks back and the page follows; Enter on the Home PC switches to it', async ($, on) => {
   const ran: string[][] = []
   const w = world($, on, {
     mac: true,
@@ -773,7 +777,8 @@ test('macOS head: the MAP block at the default dock width: on top of the DISPATC
   const all = await texts(pane)
   // Machines, then the folder: the block comes before the FOLDER panel.
   expect(all.indexOf('≡ MAP')).toBeGreaterThan(-1)
-  expect(all.indexOf('≡ MAP')).toBeLessThan(all.indexOf('FOLDER'))
+  expect(all.indexOf('≡ MAP')).toBeLessThan(all.indexOf('NOTES ('))
+  expect(all).not.toContain(' FOLDER ')
   const block = ((await pane.findAll({ type: 'Client' })) as { key?: string; props?: { props?: { arrows?: boolean; pages?: { columns: { id: string }[] }[] } } }[]).find(one => one.key === 'map-block')?.props?.props
   expect(block?.arrows).toBe(true)
   expect(block?.pages?.map(page => page.columns.map(one => one.id))).toEqual([['mac', 'home'], ['company']])
@@ -861,6 +866,78 @@ test('0.1.21: the mod\'s own words are English: no CJK in anything the DISPATCH 
     return words
   }
   const words = [...(await wordsOf(TALL)), ...(await wordsOf({ ...TALL, props: { ...TALL.props, bodyColumns: 64 } })), ...(await wordsOf(MAP)), ...(await wordsOf({ ...MAP, props: { ...MAP.props, bodyColumns: 50 } }))]
+  // SETTINGS (0.1.22), with the PROXY panel open.
+  await viewTo($, 's', TALL)
+  const settings = await $.ui.mount(TALL)
+  await settings.press({ key: 'proxy' })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await settings.unmount()
+  words.push(...(await wordsOf(TALL)))
+  expect(words.join('\n')).toContain('Set once, rarely touched')
+  expect(words.join('\n')).toContain(' START ')
   expect(words.join('\n')).toContain('[⤢ Expand]')
   expect(words.flatMap(one => [...one].filter(char => CJK.test(char)))).toEqual([])
+})
+
+test('0.1.22: SETTINGS: a gear in pixel art (10 × 10 pixels, so four figures fit the dock with their gaps; 5 rows of half blocks, one colour) stands in the tab row beside the modules\' figures; pressed, it shows SETTINGS (the rule says settings, the gear lit, the Manager dimmed), the Manager\'s figure shows DISPATCH again; the bar stays DISPATCH ⇄ NETWORK; SETTINGS holds PROXY and FOLDER, not the MAP block, the notes or the tasks; PROXY is turned on only by START there, as before; while it is on, DISPATCH shows one PROXY ON line whose press shows SETTINGS', async ($, on) => {
+  expect(GEAR_ICON.rows).toHaveLength(10)
+  expect(GEAR_ICON.rows.every(row => row.length === 10)).toBe(true)
+  expect(Object.keys(GEAR_ICON.palette)).toEqual(['g'])
+  const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro' })
+  w.setRoles(MANAGED)
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  for (let turn = 0; turn < 20; turn++) await settled()
+  const boxesOf = async (): Promise<string[]> => {
+    const pane = await $.ui.mount(TALL)
+    const boxes = (await pane.findAll({ type: 'Box' })).map(one => one.key ?? '')
+    await pane.unmount()
+
+    return boxes
+  }
+  // Drawn as the tab icons are (a full cell a ground with no glyph): the shape, as pixelLinesOf gives it.
+  expect(pixelLinesOf(GEAR_ICON).map(runs => runs.map(run => [...run.text].map(char => (run.background !== undefined && char === ' ' ? '█' : run.isInverse === true ? '▀' : char)).join('')).join(''))).toEqual([' ▄▄ ██ ▄▄ ', ' ▀██████▀ ', '████  ████', ' ▄██████▄ ', ' ▀▀ ██ ▀▀ '])
+  const textsOf = async (): Promise<string[]> => {
+    const pane = await $.ui.mount(TALL)
+    const found = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
+    await pane.unmount()
+
+    return found
+  }
+  // The first view is DISPATCH: no PROXY, no FOLDER; the gear in the tab row, after the modules' figures; the bar has two halves.
+  expect((await boxesOf()).filter(key => ['manager-row', 'folder-box', 'settings-heading', 'proxy-indicator'].includes(key))).toEqual([])
+  let pane = await $.ui.mount(TALL)
+  const tabKeys = ((await pane.findAll({ type: 'Button' })) as { key?: string }[]).map(one => one.key ?? '').filter(key => key.startsWith('tab-'))
+  expect(tabKeys.at(-1)).toBe('tab-settings')
+  expect(tabKeys[0]).toBe('tab-manager')
+  expect((await pane.find({ type: 'Button', key: 'tab-settings' }))?.props.label).toBe('Show the settings')
+  expect(((await pane.findAll({ type: 'Client' })) as { key?: string; props?: { props?: { shown?: string } } }[]).filter(one => one.key === 'view-switch').map(one => one.props?.props?.shown)).toEqual(['dispatch'])
+  await pane.unmount()
+  expect((await textsOf()).some(one => one.startsWith('── manager ─'))).toBe(true)
+  await viewTo($, 's', TALL)
+  expect((await textsOf()).some(one => one.startsWith('── settings ─'))).toBe(true)
+  pane = await $.ui.mount(TALL)
+  expect(((await pane.findAll({ type: 'Client' })) as { key?: string; props?: { props?: { shown?: string } } }[]).filter(one => one.key === 'view-switch').map(one => one.props?.props?.shown)).toEqual(['dispatch'])
+  expect((await pane.find({ type: 'Box', key: 'settings-heading' }))?.text).toContain('Set once, rarely touched')
+  const boxes = (await pane.findAll({ type: 'Box' })).map(one => one.key ?? '')
+  for (const key of ['settings-heading', 'manager-row', 'folder-box']) expect(boxes).toContain(key)
+  for (const key of ['map-block-box', 'notes', 'work']) expect(boxes).not.toContain(key)
+  // PROXY opens its panel; START turns it on; the ON bar and OFF stay in SETTINGS.
+  await pane.press({ key: 'proxy' })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+  pane = await $.ui.mount(TALL)
+  await pane.press({ key: 'proxy-start' })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+  expect(await boxesOf()).toContain('proxy-on')
+  // DISPATCH: the PROXY ON line, no OFF there; its press shows SETTINGS.
+  await viewTo($, 'd', TALL)
+  pane = await $.ui.mount(TALL)
+  expect(((await pane.find({ type: 'Box', key: 'proxy-indicator' })) as { text?: string } | undefined)?.text).toMatch(/^ PROXY ON · 8h 00m left · SETTINGS › $/)
+  expect(await pane.findAll({ type: 'Button', key: 'proxy-off' })).toHaveLength(0)
+  await pane.press({ key: 'proxy-indicator-key' })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+  expect(await boxesOf()).toContain('settings-heading')
 })

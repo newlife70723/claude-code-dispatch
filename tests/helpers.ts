@@ -37,6 +37,18 @@ export const PANE = {
   props: { title: 'DISPATCH', isFocused: false, bodyColumns: 53, placement: 'dock', scroll: { offset: 0, bodyRows: 20 }, view: {} },
 } as const
 
+/**
+ * Shows a view of the DISPATCH pane (0.1.22): s SETTINGS by the gear in the tab row (the FOLDER panel, proxy mode,
+ * the executors' model, the modules), d DISPATCH by the Manager's figure (the MAP block, notes, tasks). It stays until
+ * switched again.
+ */
+export async function viewTo($: Parameters<TestBody>[0], to: 's' | 'd', mount: Parameters<Parameters<TestBody>[0]['ui']['mount']>[0] = PANE): Promise<void> {
+  const pane = await $.ui.mount(mount)
+  await pane.press({ key: to === 's' ? 'tab-settings' : 'tab-manager' })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+}
+
 export const TASKS = [
   '# Tasks',
   '',

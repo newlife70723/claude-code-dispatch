@@ -70,16 +70,19 @@ export function switchBarOf($: EngineInterface, e: RenderInput<'Pane'>, shown: S
 }
 
 /**
- * A switch bar's press: NETWORK opens the map (as [⤢ Expand] does), DISPATCH
- * closes it, so the DISPATCH pane is the one shown again. True where the
+ * A switch bar's press: NETWORK opens the map (as [⤢ Expand] does); DISPATCH
+ * closes it and shows DISPATCH (leaving SETTINGS too, 0.1.22). True where the
  * message was the bar's.
  */
 export async function switchByMessage($: EngineInterface, element: string, data: unknown): Promise<boolean> {
   if (element !== SWITCH_BAR_KEY || data === null || typeof data !== 'object') return false
   const to = (data as { switchTo?: unknown }).switchTo
   if (to === 'network') await openMap($)
-  else if (to === 'dispatch') await $.ui.close({ id: MAP_PANE }).catch(() => undefined)
-  else return false
+  else if (to === 'dispatch') {
+    here.view = 'dispatch'
+    await $.ui.close({ id: MAP_PANE }).catch(() => undefined)
+    $.ui.invalidate('ui.render')
+  } else return false
 
   return true
 }

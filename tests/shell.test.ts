@@ -14,7 +14,7 @@ import { JIRA_ICON } from '../hooks/modules/jira'
 import { SECRETARY_ICON, SECRETARY_OUTLINE } from '../hooks/modules/secretary'
 import { secretaryHere } from '../hooks/modules/secretary/logic'
 import { configOf } from '../hooks/core/config'
-import { test, RUN, PANE, engine, settled, shapeOf, handoffFiles, sessionEngine, sessionFiles } from './helpers'
+import { test, RUN, PANE, viewTo, engine, settled, shapeOf, handoffFiles, sessionEngine, sessionFiles } from './helpers'
 
 test('state and settings per module (B2): the shell and the Secretary keep their own state, not in the Manager\'s here; every store key the mod reads or writes is declared once (a manifest\'s state, or the shell\'s); dispatch.json "settings" per module, read with type-checked defaults and kept when the mod writes the file', async ($, on) => {
   // Not in here: the shell's tab and switches, the Secretary's request and last try.
@@ -124,7 +124,7 @@ test('modules: one manifest shape for every tab (order, default, requires, featu
     return texts
   }
   let keys = await keysOf()
-  expect(keys.filter(key => key.startsWith('tab-'))).toEqual(['tab-manager'])
+  expect(keys.filter(key => key.startsWith('tab-'))).toEqual(['tab-manager', 'tab-settings'])
   expect(keys).toContain('new-task')
 
   // The Manager off, Jira on: only the jira tab; no Manager part (no FOLDER, NEW TASK, RESTORE, cards, notes); the Secretary blocked, said in one line where its tab would be.
@@ -158,7 +158,7 @@ test('modules: one manifest shape for every tab (order, default, requires, featu
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' }))
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
   await settled()
-  expect((await keysOf()).filter(key => key.startsWith('tab-'))).toEqual(['tab-manager', 'tab-secretary'])
+  expect((await keysOf()).filter(key => key.startsWith('tab-'))).toEqual(['tab-manager', 'tab-secretary', 'tab-settings'])
   expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('# Dispatch: this session is the manager')
   // A setting written by the mod (the task root) keeps the modules the person set.
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', modules: { jira: true } }))
@@ -322,7 +322,7 @@ test('tabs: an icon per module at the top, 10 pixels high in half blocks, no nam
     const keys = ((await pane.findAll({ type: 'Button' })) as unknown as { key?: string }[]).map(one => String(one.key ?? '')).filter(key => key.startsWith('tab-'))
     const row = (await pane.findAll({ type: 'Box', key: 'tab-row' })) as unknown as { children: { props?: Record<string, unknown> }[] }[]
     await pane.unmount()
-    expect(keys).toEqual(['tab-manager', 'tab-secretary', 'tab-jira'])
+    expect(keys).toEqual(['tab-manager', 'tab-secretary', 'tab-jira', 'tab-settings'])
     expect(row[0]?.children[0]?.props?.columnGap).toBe(3)
   }
   // The chosen tab: its shape in its own colour, its label bold; the others' shapes dimmed, not bold.
@@ -332,8 +332,10 @@ test('tabs: an icon per module at the top, 10 pixels high in half blocks, no nam
   expect(jira.lit).not.toContain('#2f6fe4')
   let shown = await texts()
   expect(await $.ui.mount(PANE).then(async one => { const frames = await one.findAll({ type: 'Box', key: 'tab-box-manager' }); await one.unmount(); return frames })).toEqual([])
-  expect(shown.findIndex(one => one === ' FOLDER ')).toBeGreaterThan(-1)
-  expect(shown.findIndex(one => one.startsWith('── manager ─'))).toBeLessThan(shown.findIndex(one => one === ' FOLDER '))
+  // The Manager's view under the rule (FOLDER is in SETTINGS since 0.1.22; the counters are here).
+  expect(shown.findIndex(one => one === 'need you')).toBeGreaterThan(-1)
+  expect(shown).not.toContain(' FOLDER ')
+  expect(shown.findIndex(one => one.startsWith('── manager ─'))).toBeLessThan(shown.findIndex(one => one === 'need you'))
   expect(shown).not.toContain('Secretary')
   expect(shown.some(one => one.startsWith('── manager ─'))).toBe(true)
   expect(shown).toContain('need you')
@@ -566,4 +568,63 @@ test('module contract: two modules that claim the same thing (own session or its
   const word: ModuleContract = { ...base, id: 'word', commands: [{ word: 'handoff', usage: 'x' }] }
   expect(contractClashesOf([...allModules(), word]).map(one => `${one.ids.join('+')}: ${one.what}`)).toEqual(['handoff+word: the same /dispatch word handoff'])
   expect(contractClashesOf([copy, { ...base, id: 'copy' }]).map(one => one.what)).toEqual(['the same module id copy'])
+})
+
+test('0.1.22: SETTINGS has the executors\' model (as /dispatch model) and each module on or off (as dispatch.json "modules", which a press writes, keeping the rest); the Manager is not among the switches; a module that needs one that is off says so', async ($, on) => {
+  const files = sessionFiles()
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\manager-task' }))
+  const store = new Map<string, unknown>()
+  const toasts: string[] = []
+  sessionEngine(on, 'C:\\Mgr', files, { store, toasts })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  const look = async (): Promise<string[]> => {
+    const pane = await $.ui.mount(PANE)
+    const found = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
+    await pane.unmount()
+
+    return found
+  }
+  const press = async (key: string): Promise<void> => {
+    const pane = await $.ui.mount(PANE)
+    await pane.press({ key })
+    for (let turn = 0; turn < 20; turn++) await settled()
+    await pane.unmount()
+  }
+  // Not on DISPATCH.
+  expect(await look()).not.toContain(' EXECUTORS ')
+  await viewTo($, 's')
+  let shown = await look()
+  for (const words of [' EXECUTORS ', ' MODULES ', ' ● opus ', ' ○ sonnet ']) expect(shown).toContain(words)
+  expect(shown.filter(one => /^Manager/.test(one))).toEqual([])
+  // The model: as /dispatch model sonnet.
+  await press('setting-model-sonnet')
+  expect(store.get('model')).toBe('sonnet')
+  expect(toasts.at(-1)).toContain('Executors run on sonnet from now on')
+  expect(await look()).toContain(' ● sonnet ')
+  expect((await $.command.run({ command: 'dispatch', args: 'model', ...RUN }))?.text).toContain('Executors run on sonnet')
+  // Jira (off by default): on, written to dispatch.json with the rest kept; its tab shows.
+  await press('setting-module-jira-on')
+  const kept = JSON.parse(files.get('C:\\Home\\.claude\\dispatch.json') ?? '{}') as { folder?: string; taskRoot?: string; modules?: Record<string, boolean> }
+  expect([kept.folder, kept.taskRoot, kept.modules?.jira]).toEqual(['C:\\Mgr', 'E:\\manager-task', true])
+  expect(toasts.at(-1)).toBe('Jira is on (kept in dispatch.json).')
+  await viewTo($, 'd')
+  let pane = await $.ui.mount(PANE)
+  expect(await pane.findAll({ type: 'Button', key: 'tab-jira' })).toHaveLength(1)
+  await pane.unmount()
+  // Off again.
+  await viewTo($, 's')
+  await press('setting-module-jira-off')
+  expect((JSON.parse(files.get('C:\\Home\\.claude\\dispatch.json') ?? '{}') as { modules?: Record<string, boolean> }).modules?.jira).toBe(false)
+  await viewTo($, 'd')
+  pane = await $.ui.mount(PANE)
+  expect(await pane.findAll({ type: 'Button', key: 'tab-jira' })).toHaveLength(0)
+  await pane.unmount()
+  // No switch for the Manager.
+  await viewTo($, 's')
+  pane = await $.ui.mount(PANE)
+  expect(await pane.findAll({ type: 'Button', key: 'setting-module-manager-off' })).toHaveLength(0)
+  await pane.unmount()
+  shown = await look()
+  expect(shown.some(one => /[\u3000-\u9fff\uff00-\uffef]/.test(one))).toBe(false)
 })

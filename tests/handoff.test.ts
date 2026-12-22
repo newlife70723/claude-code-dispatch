@@ -2,7 +2,7 @@
 
 import { expect } from 'claude-code/testing'
 import type { Files, Repo } from './helpers'
-import { test, AGENT_DEFAULTS, RUN, PANE, TASKS, PROGRESS, edgeColourOf, engine, settled, handoffFiles, CA_SESSION, sessionEngine, sessionFiles, rowTextOf, mergedTextsOf } from './helpers'
+import { test, AGENT_DEFAULTS, RUN, PANE, viewTo, TASKS, PROGRESS, edgeColourOf, engine, settled, handoffFiles, CA_SESSION, sessionEngine, sessionFiles, rowTextOf, mergedTextsOf } from './helpers'
 import { allModules } from '../hooks/shell/registry'
 import { here } from '../hooks/core/constants'
 import { handoffState } from '../hooks/modules/handoff/logic'
@@ -39,7 +39,7 @@ test('hand-off module: no tab of its own; its state is its own, not in the Manag
   }
   let seen = await look()
   expect(seen.keys.filter(key => /handoff/.test(key))).toEqual([])
-  expect(seen.keys.filter(key => key.startsWith('tab-'))).toEqual(['tab-manager', 'tab-secretary'])
+  expect(seen.keys.filter(key => key.startsWith('tab-'))).toEqual(['tab-manager', 'tab-secretary', 'tab-settings'])
   expect(seen.texts.filter(text => text === ' » ')).toEqual([])
   expect(seen.row).toMatch(/ ✓ +↑ +▴ $/)
   expect(seen.row).not.toContain('»')
@@ -65,7 +65,7 @@ test('hand-off module: no tab of its own; its state is its own, not in the Manag
   expect(seen.keys).toContain('panel-tab-handoff-CA-graphmail')
   expect(seen.texts).not.toContain(' Hand-off found ')
   expect(seen.row).toMatch(/ » +✓ +↑ +▴ $/)
-  expect(seen.keys.filter(key => key.startsWith('tab-'))).toEqual(['tab-manager', 'tab-secretary'])
+  expect(seen.keys.filter(key => key.startsWith('tab-'))).toEqual(['tab-manager', 'tab-secretary', 'tab-settings'])
   const headings = rules().split('\n').filter(line => line.startsWith('## '))
   expect(headings.indexOf('## Commit, push')).toBeGreaterThan(0)
   expect(headings.indexOf('## Hand off')).toBeGreaterThan(headings.indexOf('## Commit, push'))
@@ -756,7 +756,7 @@ test("the open card: its panel first, with TASK and HAND-OFF tabs in its title (
   expect(texts).not.toContain('where    E:\\wt\\CA-be')
   // The TASK tab's actions are not on the HAND-OFF tab.
   expect(texts.some(one => /^ (SNAPSHOT|ARCHIVE|DELETE) *$/.test(one))).toBe(false)
-  expect(texts.filter(one => one === ' ✎ ').length).toBe(4 + 1)
+  expect(texts.filter(one => one === ' ✎ ').length).toBe(4) // the hand-off rows alone: the FOLDER panel's ✎ is in SETTINGS since 0.1.22
   expect(texts).not.toContain(' ⚙ ')
   // ▶ HAND-OFF does what 🤝 does: "Hand off <id>" in the prompt.
   await ca.press({ key: 'handoff-key-CA-graphmail' })
@@ -1050,7 +1050,7 @@ test('snapshot of a task with no repo: "none" recorded, the old Repo line kept a
   expect(await run(`snapshot ${old} --no-repo`)).toContain('no repo of its own')
 })
 
-test('the shell draws every part of the Manager\'s view: with the hand-off question showing (a sixth part with the manager row, its PROXY panel and the note), the manager row, FOLDER, NOTES and the cards are all there, in that order', async ($, on) => {
+test('the shell draws every part of the Manager\'s view: with the hand-off question showing, DISPATCH has the MAP block, the notice, NOTES and the cards, in that order; SETTINGS (0.1.22) the gear, the manager row, its PROXY panel and FOLDER', async ($, on) => {
   const files = handoffFiles()
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' }))
   engine(on, files, 'C:\\Mgr', [], new Map<string, unknown>())
@@ -1061,19 +1061,32 @@ test('the shell draws every part of the Manager\'s view: with the hand-off quest
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
   await settled()
   const tall = { ...PANE, viewport: { columns: 160, rows: 200 }, props: { ...PANE.props, scroll: { offset: 0, bodyRows: 200 } } }
+  const orderIn = async (keys: string[]): Promise<{ order: number[]; texts: string[] }> => {
+    const pane = await $.ui.mount(tall)
+    const texts = (await pane.findAll({ type: 'Text' })).map(one => one.text ?? '')
+    const boxes = (await pane.findAll({ type: 'Box' })).map(one => one.key ?? '')
+    await pane.unmount()
+
+    return { order: keys.map(key => boxes.indexOf(key)), texts }
+  }
+  // SETTINGS, the PROXY panel open: the gear, manager row, PROXY panel, gap, FOLDER.
+  await viewTo($, 's', tall)
   let pane = await $.ui.mount(tall)
-  // The PROXY panel open too: notice, manager row, PROXY panel, gap, FOLDER, NOTES, work.
   await pane.press({ key: 'proxy' })
   await settled()
   await pane.unmount()
+  const settings = await orderIn(['settings-heading', 'manager-row', 'proxy-panel', 'folder-box'])
+  expect(settings.order.every(one => one >= 0)).toBe(true)
+  expect([...settings.order].sort((a, b) => a - b)).toEqual(settings.order)
+  expect((await orderIn(['work', 'notes', 'map-block-box'])).order).toEqual([-1, -1, -1])
+  // DISPATCH: the MAP block, the notice, NOTES, the work.
+  await viewTo($, 'd', tall)
+  const work = await orderIn(['map-block-box', 'handoff-notice', 'notes', 'work', 'work-keys'])
+  expect(work.texts).toContain(' Hand-off found ')
+  expect(work.order.every(one => one >= 0)).toBe(true)
+  expect([...work.order].sort((a, b) => a - b)).toEqual(work.order)
+  expect((await orderIn(['manager-row', 'folder-box'])).order).toEqual([-1, -1])
   pane = await $.ui.mount(tall)
-  const texts = (await pane.findAll({ type: 'Text' })).map(one => one.text ?? '')
-  expect(texts).toContain(' Hand-off found ')
-  const boxes = (await pane.findAll({ type: 'Box' })).map(one => one.key ?? '')
-  const at = (key: string): number => boxes.indexOf(key)
-  const order = ['handoff-notice', 'manager-row', 'proxy-panel', 'folder-box', 'notes', 'work', 'work-keys'].map(at)
-  expect(order.every(one => one >= 0)).toBe(true)
-  expect([...order].sort((a, b) => a - b)).toEqual(order)
   expect(await rowTextOf(pane, 'CA-graphmail')).toContain('CA-graphmail')
   await pane.unmount()
 })

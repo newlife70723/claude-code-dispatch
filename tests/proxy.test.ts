@@ -4,7 +4,7 @@
 import { expect } from 'claude-code/testing'
 import { PROXY_START_KEY, commitRefusalOf, openProxyPanel, proxyAt, proxyPathProblemOf, startProxy, stopProxy } from '../hooks/core/proxy'
 import type { CheckStandIn, Files, WorktreeWorld } from './helpers'
-import { test, RUN, PANE as SMALL_PANE, engine, briefFiles, settled, pinsOf, planGit, boxTextOf, worktreeGit } from './helpers'
+import { test, RUN, PANE as SMALL_PANE, viewTo, engine, briefFiles, settled, pinsOf, planGit, boxTextOf, worktreeGit } from './helpers'
 
 /** The pane, tall enough that the PROXY panel and every card are drawn. */
 const PANE = { ...SMALL_PANE, viewport: { columns: 160, rows: 200 }, props: { ...SMALL_PANE.props, scroll: { offset: 0, bodyRows: 200 } } }
@@ -96,9 +96,16 @@ function macFiles(): Files {
   ])
 }
 
+/** Presses each key in the pane, in the view that draws it (PROXY's keys are in SETTINGS since 0.1.22). */
 const press = async ($: Parameters<Parameters<typeof test>[1]>[0], ...keys: string[]): Promise<void> => {
   for (const key of keys) {
-    const pane = await $.ui.mount(PANE)
+    let pane = await $.ui.mount(PANE)
+    for (const to of ['s', 'd'] as const) {
+      if ((await pane.findAll({ type: 'Button', key })).length > 0) break
+      await pane.unmount()
+      await viewTo($, to)
+      pane = await $.ui.mount(PANE)
+    }
     await pane.press({ key })
     for (let turn = 0; turn < 10; turn++) await settled()
     await pane.unmount()
@@ -173,8 +180,14 @@ test('macOS: with START pressed, a waiting commit plan is committed with no ques
   expect(log).toContain(' commit hand-off-repos: committed c0ffee1 (plan /Mgr/tasks/hand-off-repos/commit-plan.json)')
   expect(log).toContain(' push hand-off-repos: pushed main to origin (plan /Mgr/tasks/hand-off-repos/push-plan.json)')
   {
+    // The cards are on DISPATCH; proxy mode, on, shows there as one line that leads to SETTINGS.
+    await viewTo($, 'd')
     const pane = await $.ui.mount(PANE)
     expect(await boxTextOf(pane, 'hand-off-repos')).toMatch(/^ ✓ auto ↑ /)
+    expect(((await pane.find({ type: 'Box', key: 'proxy-indicator' })) as { text?: string } | undefined)?.text).toMatch(/^ PROXY ON · \d+h \d\dm left · SETTINGS › $/)
+    expect(await pane.findAll({ type: 'Box', key: 'proxy-on' })).toHaveLength(0)
+    await pane.press({ key: 'proxy-indicator-key' })
+    for (let turn = 0; turn < 10; turn++) await settled()
     await pane.unmount()
   }
   // OFF: at once; a new plan waits for the person again.
@@ -308,6 +321,7 @@ test('a plan the rules refuse, or a failing check, stops proxy mode for that pla
   expect(w.submitted.at(-1)).toMatch(/^\[hand-off-repos\] not committed: check failed: .* \(by proxy\)/)
   expect(w.files.get('/Mgr/.dispatch/proxy.log')).toContain(' commit hand-off-repos: not committed: check failed: ')
   {
+    await viewTo($, 'd')
     const pane = await $.ui.mount(PANE)
     expect(await boxTextOf(pane, 'hand-off-repos')).toMatch(/^ ✗ auto ✓ /)
     await pane.unmount()
@@ -375,11 +389,24 @@ test('archive by proxy: a done task with an Outcome line, no executor working an
   }
 })
 
-test('proxy mode sits above the FOLDER panel, not among the tasks: PROXY on the manager row (no ≡ MAP key since 0.1.21); PROXY opens its panel there; START turns PROXY into the amber ON bar with OFF, the scope under it; the keys above the cards have neither', async ($, on) => {
+test('0.1.22: proxy mode is in SETTINGS, above the FOLDER panel, not among the tasks: PROXY on the manager row (no ≡ MAP key since 0.1.21); PROXY opens its panel there; START turns PROXY into the amber ON bar with OFF, the scope under it; DISPATCH has neither PROXY nor FOLDER, only the PROXY ON line while it is on', async ($, on) => {
   const w = world($, on)
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
+  // DISPATCH (the view shown first): no manager row, no FOLDER panel, no proxy line while off.
+  const dispatchBoxes = async (): Promise<string[]> => {
+    await viewTo($, 'd')
+    const pane = await $.ui.mount(PANE)
+    const boxes = (await pane.findAll({ type: 'Box' })).map(one => one.key ?? '')
+    await pane.unmount()
+
+    return boxes
+  }
+  let boxes = await dispatchBoxes()
+  expect(['manager-row', 'folder-box', 'proxy-indicator', 'settings-heading'].filter(key => boxes.includes(key))).toEqual([])
+  expect(boxes).toContain('work')
   const look = async () => {
+    await viewTo($, 's')
     const pane = await $.ui.mount(PANE)
     const boxes = (await pane.findAll({ type: 'Box' })).map(one => one.key ?? '')
     const text = async (key: string): Promise<string> => ((await pane.find({ type: 'Box', key })) as { text?: string } | undefined)?.text ?? ''
@@ -391,7 +418,8 @@ test('proxy mode sits above the FOLDER panel, not among the tasks: PROXY on the 
   const before = (boxes: string[], first: string, second: string): boolean => boxes.indexOf(first) >= 0 && boxes.indexOf(first) < boxes.indexOf(second)
   let seen = await look()
   expect(seen.row).toMatch(/^ +PROXY +$/)
-  expect(before(seen.boxes, 'manager-row', 'folder-box')).toBe(true)
+  expect(before(seen.boxes, 'settings-heading', 'manager-row') && before(seen.boxes, 'manager-row', 'folder-box')).toBe(true)
+  expect(seen.boxes).not.toContain('work')
   expect(seen.keys).not.toMatch(/PROXY|MAP/)
   expect(seen.maps).toBe(0)
   await press($, 'proxy')
@@ -403,6 +431,9 @@ test('proxy mode sits above the FOLDER panel, not among the tasks: PROXY on the 
   expect(before(seen.boxes, 'proxy-on-area', 'folder-box')).toBe(true)
   expect(seen.keys).not.toMatch(/PROXY|MAP/)
   expect(seen.maps).toBe(0)
+  boxes = await dispatchBoxes()
+  expect(boxes).toContain('proxy-indicator')
+  expect(boxes).not.toContain('manager-row')
   await press($, 'proxy-off')
   expect((await look()).row).toMatch(/^ +PROXY +$/)
   expect(w.toasts).toBeDefined()
