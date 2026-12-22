@@ -23,7 +23,7 @@ import { ROLES_KEPT, rolesFreedNow, rolesPathNow } from '../core/roles'
 import { errorTextOf } from '../core/refs'
 import { heldCountOf, isHeldWarnedOf, releaseHeld, sessionStateOf } from '../core/reports'
 import { cellsOf, fit, fitCells } from '../core/util'
-import { MAIL_KEY_GLYPH, PIN_KEY_GLYPH, UNPIN_KEY_GLYPH } from '../core/constants'
+import { BOARD, CHALK, CHALK_DIM, CHALK_STICK, ERASER, MAIL_KEY_GLYPH, NOTE_PIN_GLYPH, PIN_RED, SMUDGE, WOOD_DARK, WOOD_LIGHT } from '../core/constants'
 import { boxCellsOf, chipCellsOf, chipGroundOf, chipTextOf, ageOf, barColourOf, BASE, faintOf, PANEL_MUTED, gaugeBoxOf, infoLookOf, mix, inkOn, isLoudKind, movedAtOf, statusOf } from './cardrow'
 import type { Run } from './cardrow'
 import { withoutMailOf } from '../core/board'
@@ -667,43 +667,98 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
       return (
         <Box key={`note-${at}`} flexDirection="row">
           <Button key={`note-pin-${at}`} plain label={`${note.isPinned ? 'Unpin' : 'Pin'} the note: ${note.text}`} onPress={() => void changeNote($, note, 'pin', new Date()).catch(() => undefined)}>
-            <Text color={note.isPinned ? AMBER : MUTED}>{note.isPinned ? ` ${PIN_KEY_GLYPH} ` : ` ${UNPIN_KEY_GLYPH} `}</Text>
+            <Text color={note.isPinned ? PIN_RED : CHALK_DIM}>{` ${NOTE_PIN_GLYPH} `}</Text>
           </Button>
           <Box flexGrow={1} flexShrink={1}>
-            <Text color={note.isPinned ? undefined : MUTED} wrap="wrap">
+            <Text color={note.isPinned ? CHALK : CHALK_DIM} wrap="wrap">
               {isWhole || !isLong ? shown : fitCells(shown, noteCells)}
             </Text>
           </Box>
           {isLong ? (
             <Button key={`note-text-${at}`} plain label={`${isWhole ? 'Shorten' : 'Show whole'}: ${note.text}`} onPress={toggleWhole}>
-              <Text color={MUTED}>{isWhole ? ' ▾ ' : ' ▸ '}</Text>
+              <Text color={CHALK_DIM}>{isWhole ? ' ▾ ' : ' ▸ '}</Text>
             </Button>
           ) : (
             <Box width={3} flexShrink={0} />
           )}
           <Button key={`note-delete-${at}`} plain label={`Delete the note: ${note.text}`} onPress={() => void changeNote($, note, 'delete', new Date()).catch(() => undefined)}>
-            <Text color={MUTED}>{' ✕ '}</Text>
+            <Text color={CHALK_DIM}>{' ✕ '}</Text>
           </Button>
         </Box>
       )
     }
-    // NOTES in a dim rounded box of its own, under the FOLDER panel: the header (count, ▼ / ▲) and ＋, which puts "/dispatch note " in the prompt.
+    // NOTES as a blackboard (0.1.23): a wooden frame in two tones (light on the top and left, dark on the right and
+    // bottom, half blocks and full cells), a dark slate-green board, the title in chalk with a chalk stroke under it,
+    // faint smudges of half-erased chalk only where no text is, and along the bottom a chalk tray holding a stick of
+    // chalk and an eraser. Each note starts with its pushpin (● red while pinned, chalk-gray when not; the press pins
+    // or unpins). The header (count, ▼ / ▲) and +, which puts "/dispatch note " in the prompt. All one-cell glyphs.
+    const boardCells = Math.max(10, room - FRAME_CELLS)
+    const boardInner = boardCells - 2
+    const woodSide = (key: string, colour: string) => <Box key={key} width={1} flexShrink={0} backgroundColor={colour} />
+    const boardRow = (key: string, children: unknown) => (
+      <Box key={key} flexDirection="row">
+        {woodSide(`${key}-l`, WOOD_LIGHT)}
+        <Box width={boardInner} flexShrink={0} flexDirection="column" backgroundColor={BOARD} paddingX={1}>
+          {children as never}
+        </Box>
+        {woodSide(`${key}-r`, WOOD_DARK)}
+      </Box>
+    )
+    /** Faint smudges, `cells` wide, drawn from a fixed pattern (the same each time): ░ and half blocks a shade lighter than the board. */
+    const smudgeOf = (cells: number, seed: number): string => {
+      const marks = ['  ░░▒░  ▄  ', '    ▀▄▄  ░ ', '  ░   ░░▒  ', '   ▄▀▀▄    ']
+      const mark = marks[seed % marks.length] ?? ''
+      const at = Math.max(0, Math.floor(cells * (seed % 2 === 0 ? 0.55 : 0.3)))
+      const line = `${' '.repeat(at)}${mark}`
+
+      return [...line].slice(0, Math.max(0, cells)).join('').padEnd(Math.max(0, cells))
+    }
+    const title = `NOTES (${here.notes.length}) ${here.isNotesOpen ? '▲' : '▼'}`
+    const strokeRoom = boardInner - 2
+    const trayRoom = boardInner
+    const chalk = 6
+    const eraser = 4
     const notesSection = here.isManager && (
-      <Box key="notes" flexDirection="column" borderStyle="round" borderColor={TRACK} paddingX={1} marginTop={1}>
-        <Box flexDirection="row">
-          <Box flexGrow={1} flexShrink={1}>
-            <Button key="notes-toggle" plain label={`${here.isNotesOpen ? 'Close' : 'Open'} the notes`} onPress={() => {
-              here.isNotesOpen = !here.isNotesOpen
-              $.ui.invalidate('ui.render')
-            }}>
-              <Text color={MUTED} weight="bold">{`NOTES (${here.notes.length}) ${here.isNotesOpen ? '▲' : '▼'}`}</Text>
+      <Box key="notes" flexDirection="column" marginTop={1}>
+        <Box key="notes-frame-top" flexDirection="row">
+          <Text color={WOOD_LIGHT}>{'▄'.repeat(boardCells - 1)}</Text>
+          <Text color={WOOD_DARK}>▄</Text>
+        </Box>
+        {boardRow('notes-head', (
+          <Box flexDirection="row">
+            <Box flexGrow={1} flexShrink={1}>
+              <Button key="notes-toggle" plain label={`${here.isNotesOpen ? 'Close' : 'Open'} the notes`} onPress={() => {
+                here.isNotesOpen = !here.isNotesOpen
+                $.ui.invalidate('ui.render')
+              }}>
+                <Text color={CHALK} weight="bold">{title}</Text>
+              </Button>
+            </Box>
+            <Button key="notes-add" plain label="Add a note" onPress={() => void $.prompt.fill({ text: NOTE_COMMAND }).catch(() => undefined)}>
+              <Text color={CHALK} weight="bold">{' + '}</Text>
             </Button>
           </Box>
-          <Button key="notes-add" plain label="Add a note" onPress={() => void $.prompt.fill({ text: NOTE_COMMAND }).catch(() => undefined)}>
-            <Text color={MUTED} weight="bold">{' + '}</Text>
-          </Button>
+        ))}
+        {boardRow('notes-stroke', (
+          <Text key="notes-stroke-text">
+            <Text color={CHALK_DIM}>{'─'.repeat(5)}</Text>
+            <Text color={SMUDGE}>{smudgeOf(strokeRoom - 5, 0)}</Text>
+          </Text>
+        ))}
+        {here.notes.map((note, at) => (note.isPinned || here.isNotesOpen ? boardRow(`notes-row-${at}`, noteRow(note, at)) : null))}
+        {boardRow('notes-dust', <Text key="notes-dust-text" color={SMUDGE}>{smudgeOf(strokeRoom, 1)}</Text>)}
+        <Box key="notes-tray" flexDirection="row">
+          {woodSide('notes-tray-l', WOOD_LIGHT)}
+          <Text color={WOOD_LIGHT} backgroundColor={BOARD}>{'▄'.repeat(2)}</Text>
+          <Text color={CHALK_STICK} backgroundColor={WOOD_LIGHT}>{'▀'.repeat(chalk)}</Text>
+          <Text color={WOOD_LIGHT} backgroundColor={BOARD}>{'▄'.repeat(Math.max(1, trayRoom - 2 - chalk - eraser - 3))}</Text>
+          <Text color={ERASER} backgroundColor={WOOD_LIGHT}>{'▀'.repeat(eraser)}</Text>
+          <Text color={WOOD_LIGHT} backgroundColor={BOARD}>{'▄'.repeat(3)}</Text>
+          {woodSide('notes-tray-r', WOOD_DARK)}
         </Box>
-        {here.notes.map((note, at) => (note.isPinned || here.isNotesOpen ? noteRow(note, at) : null))}
+        <Box key="notes-frame-bottom" flexDirection="row">
+          <Text color={WOOD_DARK}>{'▀'.repeat(boardCells)}</Text>
+        </Box>
       </Box>
     )
     /** The PROXY key: opens its panel with the defaults, or closes it. Nothing is on before START. */

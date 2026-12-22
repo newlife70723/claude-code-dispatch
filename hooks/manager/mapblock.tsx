@@ -113,7 +113,7 @@ const nameOf = (one: BlockMachine): string => `${one.isHere ? '★ ' : ''}${one.
 export const ARROW_CELLS = 2
 
 /** One page of machines laid out in `width` cells: pictures side by side in equal columns, centred (`first`: the first one's place among all). */
-function pageOf(machines: readonly BlockMachine[], width: number, first: number): BlockPage {
+export function pageOf(machines: readonly BlockMachine[], width: number, first: number): BlockPage {
   const blank = (col = -1): GridCell[] => Array.from({ length: width }, () => ({ ch: ' ', col, part: 'space' as const }))
   const count = Math.max(1, machines.length)
   const cells = Math.floor(width / count)
@@ -156,14 +156,14 @@ function pageOf(machines: readonly BlockMachine[], width: number, first: number)
 }
 
 /**
- * The block's machines laid out in `width` cells, the head first: every one side by side in
- * equal columns where each gets PICTURE_CELLS; else as many as fit a page (one at the least, a
- * carousel), ‹ and › at the sides (ARROW_CELLS each) to page through the rest.
+ * The block's machines laid out in `width` cells, the head first, one computer a page (0.1.23):
+ * a single machine centred alone; two or more a carousel, ‹ and › at the sides (ARROW_CELLS each)
+ * to page through the rest.
  */
 export function blockLayoutOf(machines: readonly BlockMachine[], width: number): Pick<BlockProps, 'pages' | 'arrows' | 'perPage'> {
-  if (machines.length * PICTURE_CELLS <= width) return { pages: [pageOf(machines, width, 0)], arrows: false, perPage: Math.max(1, machines.length) }
+  if (machines.length <= 1) return { pages: [pageOf(machines, width, 0)], arrows: false, perPage: 1 }
   const inner = Math.max(1, width - 2 * ARROW_CELLS)
-  const perPage = Math.max(1, Math.floor(inner / PICTURE_CELLS))
+  const perPage = 1
   const pages: BlockPage[] = []
   for (let first = 0; first < machines.length; first += perPage) pages.push(pageOf(machines.slice(first, first + perPage), inner, first))
 
@@ -185,7 +185,7 @@ export function drawMapBlock($: EngineInterface, e: RenderInput<'Pane'>, room: n
   const big = EXPAND_LABEL
 
   return (
-    <Box key="map-block-box" flexDirection="column" backgroundColor={BLOCK_GROUND} paddingX={1} marginBottom={1}>
+    <Box key="map-block-box" flexDirection="column" backgroundColor={BLOCK_GROUND} paddingX={1} marginTop={1} marginBottom={1}>
       <Box flexDirection="row">
         <Text color="#c8d8ff" weight="bold">≡ MAP</Text>
         <Text>{' '.repeat(Math.max(1, width - 5 - cellsOf(big)))}</Text>

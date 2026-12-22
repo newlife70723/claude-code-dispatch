@@ -210,9 +210,25 @@ export const NOTES_DELETED_FILE = 'notes-deleted.md'
 
 export const PIN_GLYPH = '📌'
 
-/** The pin key on a note in the pane: ◆ pinned, ◇ not (one cell each; 📌 stays only in notes.md's text, where it marks a pinned line). */
-export const PIN_KEY_GLYPH = '◆'
-export const UNPIN_KEY_GLYPH = '◇'
+
+// NOTES as a blackboard (0.1.23): a dark slate-green board in a wooden frame (two tones), chalk text, faint smudges,
+// a chalk tray with a stick of chalk and an eraser.
+export const BOARD = '#1e2a24'
+export const WOOD_LIGHT = '#8a5a36'
+export const WOOD_DARK = '#5a3820'
+export const SMUDGE = '#33433a'
+export const CHALK_STICK = '#f0efe6'
+export const ERASER = '#77716a'
+export const CHALK = '#e2e6de'
+export const CHALK_DIM = '#98a39a'
+/**
+ * Each note's pushpin: ● (U+25CF), one cell in Windows Terminal, conhost, Terminal.app and Ghostty alike (the
+ * same kind of glyph as the ◆ / ◇ the notes had before); 📌 stays only in notes.md's text, where it marks a pinned line:
+ * as an emoji it is two cells on some terminals and one on others.
+ * Red while pinned, chalk-gray when not.
+ */
+export const NOTE_PIN_GLYPH = '●'
+export const PIN_RED = '#d9584a'
 
 // ---- commit and push, run by the mod on the person's press ----------------
 //

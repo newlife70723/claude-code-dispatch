@@ -212,7 +212,8 @@ test('the pane lists the tasks as closed cards, and the chevron of a card opens 
     const body = (panel?.children ?? []).find(child => (child as { type?: string }).type === 'Box') as { props: { backgroundColor?: string; borderStyle?: string; paddingX?: number } } | undefined
     expect([body?.props.backgroundColor, body?.props.borderStyle, body?.props.paddingX, (body?.props as { paddingY?: number } | undefined)?.paddingY, panel?.children?.length]).toEqual([ground, undefined, 2, 1, 1])
   }
-  expect(await open.find({ type: 'Text', text: /^[\u2580-\u259f]{9,}$/ })).toBeUndefined()
+  // (The NOTES board's wooden frame, 0.1.23, is drawn in half blocks: not the card's.)
+  expect((await open.findAll({ type: 'Text', text: /^[\u2580-\u259f]{9,}$/ })).filter(one => !['#8a5a36', '#5a3820'].includes(String(one.props.color)))).toEqual([])
   // One empty row after the open card where no rule follows it (here the rule does: it is the last loud one).
   expect(await open.find({ type: 'Box', key: 'open-gap-CA-graphmail' })).toBeUndefined()
   expect(await open.find({ type: 'Text', text: /^─{49}$/ })).toBeDefined()
@@ -3261,7 +3262,18 @@ test('notes: notes.md parsed (date, task, 📌, text; other lines left out); NOT
   expect(notesAt).toBeLessThan(shown.indexOf('need you'))
   expect(notesAt).toBeLessThan(shown.findIndex(one => one.includes('NEW TASK')))
   const box = await $.ui.mount(PANE)
-  expect((await box.find({ type: 'Box', key: 'notes' }))?.props).toMatchObject({ borderStyle: 'round', borderColor: '#4a5060' })
+  // 0.1.23: a blackboard: a wooden frame in two tones (half blocks above and below, a cell each side), the board's ground, a chalk stroke under the title, a tray with chalk and an eraser.
+  expect((await box.find({ type: 'Box', key: 'notes' }))?.props.borderStyle).toBeUndefined()
+  for (const key of ['notes-frame-top', 'notes-head', 'notes-stroke', 'notes-dust', 'notes-tray', 'notes-frame-bottom']) expect(await box.find({ type: 'Box', key })).toBeDefined()
+  expect((await box.findAll({ type: 'Box' })).filter(one => one.props.backgroundColor === '#1e2a24').length).toBeGreaterThan(3)
+  expect((await box.find({ type: 'Box', key: 'notes-head-l' }))?.props.backgroundColor).toBe('#8a5a36')
+  expect((await box.find({ type: 'Box', key: 'notes-head-r' }))?.props.backgroundColor).toBe('#5a3820')
+  const tray = ((await box.findAll({ type: 'Text' })) as { text?: string; props: { color?: string; backgroundColor?: string } }[]).filter(one => one.props.backgroundColor === '#8a5a36').map(one => [one.text, one.props.color])
+  expect(tray).toEqual([['▀▀▀▀▀▀', '#f0efe6'], ['▀▀▀▀', '#77716a']])
+  // Every glyph of the board is one cell (half blocks, shades, a box-drawing stroke): no emoji, nothing full-width.
+  const board = ((await box.findAll({ type: 'Text' })) as { text?: string; props: { color?: string } }[]).filter(one => ['#8a5a36', '#5a3820', '#33433a', '#f0efe6', '#77716a'].includes(String(one.props.color))).map(one => one.text ?? '').join('')
+  expect(board).toMatch(/[░▒]/)
+  expect([...board].every(char => cellsOf(char) <= 1)).toBe(true)
   // ＋ on the header puts "/dispatch note " in the prompt for the person to finish.
   await box.press({ key: 'notes-add' })
   await settled()
@@ -3274,6 +3286,8 @@ test('notes: notes.md parsed (date, task, 📌, text; other lines left out); NOT
   expect((await pane.find({ type: 'Text', text: 'NOTES (2) ▲' }))).toBeDefined()
   expect(await pane.find({ type: 'Text', text: `12-08 · ${long}` })).toBeUndefined()
   expect((await pane.find({ type: 'Text', text: /^12-08 · the rotation runbook.*…$/ }))).toBeDefined()
+  // 0.1.23: each note starts with its pushpin ●, red while pinned, chalk-gray when not.
+  expect((await pane.findAll({ type: 'Text', text: ' ● ' })).map(one => one.props.color)).toEqual(['#d9584a', '#98a39a'])
   await pane.unmount()
   await press('note-text-1')
   const whole = await $.ui.mount(PANE)
@@ -4164,7 +4178,7 @@ test('one grid, one-cell glyphs (#2056): no emoji and no text-default emoji draw
   const pane = await $.ui.mount(PANE)
   const all = await pane.findAll({ type: 'Text' })
   // Emoji (two cells, drawn at a width of their own), text-default emoji that Windows Terminal draws as emoji (✉ ⚠ ▶ 🗑),
-  // variation selectors and full-width forms: none drawn (notes.md keeps 📌 in its text; the pane draws ◆).
+  // variation selectors and full-width forms: none drawn (notes.md keeps 📌 in its text; the pane draws ●).
   const risky = /[\u{1F300}-\u{1FAFF}\u2709\u26A0\u25B6\u{1F5D1}\uFE0F\uFF00-\uFF60]/u
   expect(all.map(one => one.text ?? '').filter(text => risky.test(text))).toEqual([])
   // The card keys stand in the same columns on every row: the chevron at the same cell, the row as wide as the list.
@@ -4181,8 +4195,8 @@ test('one grid, one-cell glyphs (#2056): no emoji and no text-default emoji draw
   expect(actionChips.length).toBeGreaterThanOrEqual(2)
   expect(new Set(actionChips.map(one => (one.text ?? '').length))).toEqual(new Set([10]))
   expect(all.some(one => /│ *(SNAPSHOT|ARCHIVE|DELETE) *│/.test(one.text ?? ''))).toBe(false)
-  // NOTES: the pin keys ◆ / ◇, the + key, three cells each; the header without an emoji.
-  expect(all.map(one => one.text ?? '').filter(text => /^ [◆◇+✕] $/.test(text)).length).toBeGreaterThanOrEqual(2)
+  // NOTES: the pushpin keys ●, the + key, three cells each; the header without an emoji.
+  expect(all.map(one => one.text ?? '').filter(text => /^ [●+✕] $/.test(text)).length).toBeGreaterThanOrEqual(2)
   expect(all.some(one => /^NOTES \(2\) [▲▼]$/.test(one.text ?? ''))).toBe(true)
   await pane.unmount()
 })

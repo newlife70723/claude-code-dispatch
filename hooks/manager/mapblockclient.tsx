@@ -67,6 +67,28 @@ export function walkOf(count: number, from: number | undefined, key: string): nu
   return from
 }
 
+/** The page counter, " 2 / 3" (a cell before it), at the right end of the tag row; none with one page. */
+export const counterOf = (page: number, pages: number): string => (pages > 1 ? ` ${page + 1} / ${pages}` : '')
+
+/** A row less its last `cells` cells (the tag row ends in spaces where the counter goes). */
+export function cutRunsOf(row: readonly BlockRun[], cells: number): BlockRun[] {
+  const out = row.map(run => ({ ...run }))
+  let left = cells
+  while (left > 0 && out.length > 0) {
+    const last = out[out.length - 1] as BlockRun
+    const chars = [...last.text]
+    if (chars.length <= left) {
+      left -= chars.length
+      out.pop()
+    } else {
+      last.text = chars.slice(0, chars.length - left).join('')
+      left = 0
+    }
+  }
+
+  return out
+}
+
 const MapBlock: ClientModule<BlockProps, BlockState> = (props, surface) => {
   const { Box, Text } = surface.elements
   const state = surface.state ?? {}
@@ -128,13 +150,16 @@ const MapBlock: ClientModule<BlockProps, BlockState> = (props, surface) => {
     </Text>
   )
   const shown = props.pages[page]
+  // The page counter (0.1.23), "2 / 3", at the right end of the tag row; none with one page.
+  const counter = counterOf(page, pages)
+  const rowOf = (row: readonly BlockRun[], y: number): readonly BlockRun[] => (y === 0 && counter !== '' ? cutRunsOf(row, [...counter].length) : row)
 
   return (
     <Box flexDirection="column">
       {(shown?.rows ?? []).map((row, y) => (
         <Box key={`block-row-${y}`} flexDirection="row">
           {props.arrows && arrowOf('‹', y, `prev-${y}`)}
-          {row.map((run, x) => {
+          {rowOf(row, y).map((run, x) => {
             const at = run.col >= 0 ? shown?.columns[run.col]?.at : undefined
             const isFlash = run.part === 'name' && at !== undefined && at === state.flash
             const isLit = run.part === 'name' && at !== undefined && at === state.hover
@@ -147,6 +172,11 @@ const MapBlock: ClientModule<BlockProps, BlockState> = (props, surface) => {
               </Text>
             )
           })}
+          {y === 0 && counter !== '' && (
+            <Text key="block-counter" color="#8fa3c8">
+              {counter}
+            </Text>
+          )}
           {props.arrows && arrowOf('›', y, `next-${y}`)}
         </Box>
       ))}
