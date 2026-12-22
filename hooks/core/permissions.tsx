@@ -48,6 +48,13 @@ export function presetOf(brief: string): Preset {
  * with one leading slash is read from the settings file's folder, so `/Users/…` matched nothing (tried 2026-12-21: such
  * a deny let Edit and Write through; with two slashes they were refused).
  */
+export function ruleFileOf(file: string): string {
+  return rulePathOf(file).replace(/\/\*\*$/, '')
+}
+
+/** The file the mod builds an executor's preset from (Permissions, Repo / worktree and Checks lines): no executor may change its own. */
+export const BRIEF_FILE = 'brief.md'
+
 export function rulePathOf(folder: string): string {
   const path = folder.replace(/\\/g, '/').replace(/\/+$/, '')
   const drive = /^([A-Za-z]):\/(.*)$/.exec(path)
@@ -86,7 +93,8 @@ export function presetRulesOf(preset: Preset, taskDir: string, repos: readonly s
   const reads = ['//c/Users/**', '//e/**'].flatMap(path => [`Read(${path})`, `Grep(${path})`, `Glob(${path})`])
   const task = rulePathOf(taskDir)
   const allow = [...reads, `Edit(${task})`, ...GIT_READS, 'Bash(ls:*)', 'Bash(find:*)']
-  const deny = [...NEVER_RULES]
+  // Its own brief: the inputs of this very preset (and of ✓'s checks), so an executor cannot loosen them; the manager writes it.
+  const deny = [...NEVER_RULES, `Edit(${ruleFileOf(join(taskDir, BRIEF_FILE))})`]
   if (preset === 'code') {
     for (const repo of repos) allow.push(`Edit(${rulePathOf(repo)})`)
     allow.push('Bash(npm test:*)', 'Bash(npm run:*)', 'Bash(npx tsc:*)', 'Bash(npx eslint:*)', 'Bash(npx prettier --check:*)', 'Bash(node:*)', 'Bash(dotnet build:*)', 'Bash(dotnet test:*)', 'Bash(claude plugin test:*)', 'Bash(claude plugin validate:*)')
@@ -131,7 +139,7 @@ export const EXECUTOR_SANDBOX = { enabled: true, failIfUnavailable: true, allowU
  * A task's settings: the person's executor-settings.json (every key kept), its permission rules first, then the
  * preset's and the guard's, nothing twice. Undefined where executor-settings.json is no JSON object.
  */
-export function presetSettingsOf(base: string | undefined, rules: { allow: string[]; deny: string[] }, guard: readonly string[], place: { isWindows: boolean; task?: string } = { isWindows: false }): { text: string; bash: BashConfinement } | undefined {
+export function presetSettingsOf(base: string | undefined, rules: { allow: string[]; deny: string[] }, guard: readonly string[], place: { isWindows: boolean; task?: string; locked?: readonly string[] } = { isWindows: false }): { text: string; bash: BashConfinement } | undefined {
   const parsed = (text: string | undefined): Json | undefined => {
     try {
       const value: unknown = text === undefined || text.trim() === '' ? {} : JSON.parse(text)
@@ -156,27 +164,36 @@ export function presetSettingsOf(base: string | undefined, rules: { allow: strin
   const sandbox = isObject(settings.sandbox) ? settings.sandbox : undefined
   const bash: BashConfinement = place.isWindows ? 'not confined: no sandbox on Windows' : sandbox?.enabled === true ? 'sandboxed' : 'not confined: sandbox off in the task settings'
   // Where the sandbox is on, it is never left for a retry outside it, and a session without it does not start.
-  const confined = bash === 'sandboxed' ? { sandbox: { ...sandbox, failIfUnavailable: true, allowUnsandboxedCommands: false } } : {}
+  // Files no shell command may write either (its brief): the sandbox's denyWrite, added to what the settings list.
+  const filesystem = isObject(sandbox?.filesystem) ? sandbox.filesystem : {}
+  const denyWrite = [...new Set([...(Array.isArray(filesystem.denyWrite) ? (filesystem.denyWrite as unknown[]).filter((one): one is string => typeof one === 'string') : []), ...(place.locked ?? [])])]
+  const confined = bash === 'sandboxed' ? { sandbox: { ...sandbox, failIfUnavailable: true, allowUnsandboxedCommands: false, ...(denyWrite.length > 0 ? { filesystem: { ...filesystem, denyWrite } } : {}) } } : {}
 
   return { text: `${JSON.stringify({ ...settings, ...confined, permissions }, null, 2)}\n`, bash }
 }
 
 /** What writePreset did: the preset, its file, whether it is in force for the next start; said in a few words. */
-export type PresetResult = { preset: Preset; file: string; isApplied: boolean; said: string; bash?: BashConfinement }
+export type PresetResult = { preset: Preset; file: string; isApplied: boolean; said: string; bash?: BashConfinement; loosened?: string[] }
 
 /**
  * Writes a task's settings file (start and wake) and notes what was applied beside the brief. Answers whether it is in
  * force; never throws. A failure (no JSON in executor-settings.json, a write refused, a file that reads back otherwise)
  * leaves isApplied false with the reason.
  */
-export async function writePreset($: EngineInterface, folder: string, id: string, taskDir: string, repos: readonly string[], brief: string): Promise<PresetResult> {
-  const preset = presetOf(brief)
+export async function writePreset($: EngineInterface, folder: string, id: string, taskDir: string, briefRepos: readonly string[], brief: string, isWake = false): Promise<PresetResult> {
   const file = presetFileOf(folder, id)
+  // A wake never loosens what the last start applied (read-only to code, a repo more): the brief may have been changed
+  // by the executor itself where nothing stops its shell (Windows). Only a start takes a looser brief.
+  const inputsPath = inputsFileOf(folder, id)
+  const asked = { preset: presetOf(brief), repos: [...briefRepos] }
+  const kept = isWake ? inputsOf(await readText($, inputsPath)) : undefined
+  const loosened = kept === undefined ? [] : looseningOf(kept, asked)
+  const { preset, repos } = loosened.length > 0 && kept !== undefined ? kept : asked
   // Edit covers Write for the file tools; Bash cannot reach it either (outside the working directories, in the sandbox).
   const guard = [`Edit(${rulePathOf(join(folder, '.dispatch'))})`]
   const settingsPath = join(folder, ...EXECUTOR_SETTINGS_FILE)
   const taskPath = taskSettingsFileOf(folder, id)
-  const made = presetSettingsOf(await readText($, settingsPath), presetRulesOf(preset, taskDir, repos), guard, { isWindows: isWindowsPath(folder), task: await readText($, taskPath) })
+  const made = presetSettingsOf(await readText($, settingsPath), presetRulesOf(preset, taskDir, repos), guard, { isWindows: isWindowsPath(folder), task: await readText($, taskPath), locked: [join(taskDir, BRIEF_FILE)] })
   const text = made?.text
   let reason = ''
   if (made === undefined) reason = `${settingsPath} or ${taskPath} is not a JSON object`
@@ -189,21 +206,51 @@ export async function writePreset($: EngineInterface, folder: string, id: string
     }
   }
   const isApplied = reason === ''
+  if (isApplied && loosened.length === 0) await $.fs.write(inputsPath, `${JSON.stringify({ preset, repos }, null, 2)}\n`).catch(() => undefined)
   const bash = made?.bash
-  await $.fs.write(join(taskDir, PERMISSIONS_RECORD), `${JSON.stringify({ preset, file, isApplied, ...(isApplied ? {} : { reason }), ...(bash === undefined ? {} : { bash }), at: new Date().toISOString() }, null, 2)}\n`).catch(() => undefined)
+  await $.fs.write(join(taskDir, PERMISSIONS_RECORD), `${JSON.stringify({ preset, file, isApplied, ...(isApplied ? {} : { reason }), ...(bash === undefined ? {} : { bash }), ...(loosened.length > 0 ? { held: loosened } : {}), at: new Date().toISOString() }, null, 2)}\n`).catch(() => undefined)
 
-  return { preset, file, isApplied, said: isApplied ? `permissions: ${preset}, writes only in its folders, Bash ${bash ?? '?'} (${file})` : `permissions: ${preset} NOT APPLIED (${reason})`, ...(bash === undefined ? {} : { bash }) }
+  const held = loosened.length > 0 ? `; the brief now asks for more (${loosened.join('; ')}), not taken on a wake: if you meant it, stop the executor and start it again` : ''
+
+  return { preset, file, isApplied, said: isApplied ? `permissions: ${preset}, writes only in its folders, Bash ${bash ?? '?'} (${file})${held}` : `permissions: ${preset} NOT APPLIED (${reason})`, ...(bash === undefined ? {} : { bash }), ...(loosened.length > 0 ? { loosened } : {}) }
+}
+
+/** Where the mod keeps what the last start or wake applied (preset and repos), beside the settings file. */
+export const inputsFileOf = (folder: string, id: string): string => join(folder, ...PRESETS_DIR, `${id}.inputs.json`)
+
+/** A kept record of the inputs, or undefined. */
+function inputsOf(text: string | undefined): { preset: Preset; repos: string[] } | undefined {
+  try {
+    const kept = JSON.parse(text ?? '') as unknown
+    if (!isObject(kept) || (kept.preset !== 'code' && kept.preset !== 'read-only') || !Array.isArray(kept.repos)) return undefined
+
+    return { preset: kept.preset, repos: kept.repos.filter((one): one is string => typeof one === 'string') }
+  } catch {
+    return undefined
+  }
+}
+
+/** What the brief asks for beyond what was applied: read-only become code, a repo not there before. */
+export function looseningOf(kept: { preset: Preset; repos: readonly string[] }, asked: { preset: Preset; repos: readonly string[] }): string[] {
+  const keys = new Set(kept.repos.map(one => one.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()))
+
+  return [
+    ...(kept.preset === 'read-only' && asked.preset === 'code' ? ['read-only became code'] : []),
+    ...asked.repos.filter(one => !keys.has(one.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase())).map(one => `repo ${one} added`),
+  ]
 }
 
 /** What the card says of a task's permissions, from its note beside the brief: in force, not applied (why), or none for a session started before 0.1.13. */
 export function presetNoteOf(record: string | undefined, hasSession: boolean): { text: string; isBad: boolean } | undefined {
   try {
-    const note = JSON.parse(record ?? '') as { preset?: unknown; isApplied?: unknown; reason?: unknown; bash?: unknown }
+    const note = JSON.parse(record ?? '') as { preset?: unknown; isApplied?: unknown; reason?: unknown; bash?: unknown; held?: unknown }
     if (typeof note.isApplied === 'boolean' && typeof note.preset === 'string') {
       if (!note.isApplied) return { text: `${note.preset} · NOT APPLIED: ${typeof note.reason === 'string' ? note.reason : '?'}`, isBad: true }
       // Before 0.1.15 the note has no "bash": its writes outside its folders were not blocked.
       if (typeof note.bash !== 'string') return { text: `${note.preset} · writes outside its folders not blocked (set before 0.1.15): stop it; the next message wakes it with the new rules`, isBad: true }
 
+      // The brief asked for more on a wake (kept as before): red, the person decides.
+      if (Array.isArray(note.held) && note.held.length > 0) return { text: `${note.preset} · enforced · Bash ${note.bash} · the brief asks for more (${note.held.join('; ')}), not taken on a wake: stop it and start it again if that was meant`, isBad: true }
       // Red where a task's settings turned the sandbox off; on Windows there is none to turn on (said, not red).
       return { text: `${note.preset} · enforced · Bash ${note.bash}`, isBad: /sandbox off/.test(note.bash) }
     }

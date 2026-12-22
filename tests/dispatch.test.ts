@@ -2,7 +2,7 @@
 
 import { expect } from 'claude-code/testing'
 import { RED } from '../hooks/core/board'
-import { EXECUTOR_SANDBOX, mergedOf, presetNoteOf, presetRulesOf, presetSettingsOf, rulePathOf } from '../hooks/core/permissions'
+import { EXECUTOR_SANDBOX, looseningOf, writePreset, mergedOf, presetNoteOf, presetRulesOf, presetSettingsOf, rulePathOf } from '../hooks/core/permissions'
 import { startDifferenceOf } from '../hooks/core/sessions'
 import type { TaskMarks } from '../types'
 import { here } from '../hooks/core/constants'
@@ -2190,9 +2190,35 @@ test('permission presets: code (default) lets the executor edit its repos, read-
   listed.length = 0
   await call('send_executor', { task: 'CA-graphmail', message: '[#8] again' })
   expect(JSON.parse(files.get('E:\\Tasks\\CA-graphmail\\.dispatch-permissions.json') ?? '{}')).toMatchObject({ isApplied: false, reason: expect.stringContaining('task-settings\\CA-graphmail.json is not a JSON object') })
+
+  // Its own brief: denied to its file tools (its shell too, where there is a sandbox).
+  files.delete('C:\\Mgr\\.dispatch\\task-settings\\CA-graphmail.json')
+  for (const one of listed) delete one.pid
+  listed.length = 0
+  await call('send_executor', { task: 'CA-graphmail', message: '[#9] again' })
+  settings = preset()
+  expect(settings.permissions.deny).toContain('Edit(//e/Tasks/CA-graphmail/brief.md)')
+  expect(files.get('C:\\Mgr\\.dispatch\\presets\\CA-graphmail.inputs.json')).toContain('"preset": "read-only"')
+  // The brief loosened (read-only taken away, a repo added), then a wake: kept as the last start applied, said, red on the card.
+  files.set('E:\\Tasks\\CA-graphmail\\brief.md', (files.get('E:\\Tasks\\CA-graphmail\\brief.md') ?? '').replace('- Permissions: read-only\n', '').replace('- Repo / worktree: E:\\wt\\CA-be', '- Repo / worktree: E:\\wt\\CA-be, C:\\Users'))
+  for (const one of listed) delete one.pid
+  listed.length = 0
+  // (The stand-in claude wakes a session once per test: what the wake wrote is checked, not the delivery.)
+  await call('send_executor', { task: 'CA-graphmail', message: '[#10] again' })
+  settings = preset()
+  expect(settings.permissions.deny).toContain('Edit(//e/wt/CA-be/**)')
+  expect(settings.permissions.allow).not.toContain('Edit(//c/Users/**)')
+  expect(JSON.parse(files.get('E:\\Tasks\\CA-graphmail\\.dispatch-permissions.json') ?? '{}')).toMatchObject({ preset: 'read-only', isApplied: true, held: ['read-only became code', 'repo C:\\Users added'] })
+  expect(files.get('C:\\Mgr\\.dispatch\\presets\\CA-graphmail.inputs.json')).toContain('"preset": "read-only"')
+  // A start takes the brief as it is (the manager writes it): stopped, then started again.
+  await call('stop_executor', { task: 'CA-graphmail' })
+  for (const one of listed) delete one.pid
+  listed.length = 0
+  expect(await call('start_executor', { task: 'CA-graphmail', message: '[#11] go' })).toContain('permissions: code')
+  expect(preset().permissions.allow).toContain('Edit(//c/Users/**)')
 })
 
-test('where an executor may write (pure): every preset blocks file-tool writes outside the working directories; on macOS and Linux Bash runs in a sandbox that must start and is never left; task settings add to it or turn it off; the card says how Bash is held', () => {
+test('where an executor may write (pure): every preset blocks file-tool writes outside the working directories; on macOS and Linux Bash runs in a sandbox that must start and is never left; task settings add to it or turn it off; the card says how Bash is held; its own brief is locked and a wake never loosens', async () => {
   const rules = presetRulesOf('code', '/Users/me/tasks/x', ['/Users/me/repo'])
   const guard = ['Edit(//Users/me/mgr/.dispatch/**)']
   const read = (made: { text: string } | undefined): Record<string, any> => JSON.parse(made?.text ?? '{}')
@@ -2232,6 +2258,23 @@ test('where an executor may write (pure): every preset blocks file-tool writes o
   expect(presetNoteOf(JSON.stringify({ preset: 'code', isApplied: true, bash: 'sandboxed' }), true)).toEqual({ text: 'code · enforced · Bash sandboxed', isBad: false })
   expect(presetNoteOf(JSON.stringify({ preset: 'code', isApplied: true, bash: 'not confined: no sandbox on Windows' }), true)).toEqual({ text: 'code · enforced · Bash not confined: no sandbox on Windows', isBad: false })
   expect(presetNoteOf(JSON.stringify({ preset: 'code', isApplied: true, bash: 'not confined: sandbox off in the task settings' }), true)?.isBad).toBe(true)
+  // Its brief locked: the file tools by a deny rule; its shell by the sandbox (a Mac), added to what the settings list; Windows has no sandbox.
+  expect(rules.deny).toContain('Edit(//Users/me/tasks/x/brief.md)')
+  const locked = presetSettingsOf(JSON.stringify({ sandbox: { filesystem: { denyWrite: ['/x'] } } }), rules, guard, { isWindows: false, locked: ['/Users/me/tasks/x/brief.md'] })
+  expect(read(locked).sandbox.filesystem.denyWrite).toEqual(['/x', '/Users/me/tasks/x/brief.md'])
+  expect(read(presetSettingsOf('{}', rules, guard, { isWindows: true, locked: ['E:\\t\\brief.md'] }))).not.toHaveProperty('sandbox')
+  // What a wake does not take: read-only to code, a repo more (paths matched ignoring case and slashes); narrowing is no loosening.
+  expect(looseningOf({ preset: 'read-only', repos: ['E:\\wt\\a'] }, { preset: 'code', repos: ['e:/WT/a/', 'E:\\wt\\b'] })).toEqual(['read-only became code', 'repo E:\\wt\\b added'])
+  expect(looseningOf({ preset: 'code', repos: ['E:\\wt\\a', 'E:\\wt\\b'] }, { preset: 'read-only', repos: ['E:\\wt\\a'] })).toEqual([])
+  expect(presetNoteOf(JSON.stringify({ preset: 'read-only', isApplied: true, bash: 'sandboxed', held: ['read-only became code'] }), true)).toEqual({ text: 'read-only · enforced · Bash sandboxed · the brief asks for more (read-only became code), not taken on a wake: stop it and start it again if that was meant', isBad: true })
+  expect(executorPrompt('C:\\Mgr')).toContain('never your brief.md')
+  // A Mac start through writePreset: the brief in the rules and in the sandbox's denyWrite.
+  const macFiles = new Map<string, string>([['/Mgr/.dispatch/executor-settings.json', '{}']])
+  const fakeMac = { fs: { read: async (path: string) => { if (!macFiles.has(path)) throw new Error('no such file'); return macFiles.get(path) }, write: async (path: string, text: string) => { macFiles.set(path, text) } } } as never
+  expect((await writePreset(fakeMac, '/Mgr', 'x', '/Users/me/tasks/x', ['/Users/me/repo'], '# x\n')).isApplied).toBe(true)
+  const written = JSON.parse(macFiles.get('/Mgr/.dispatch/presets/x.json') ?? '{}')
+  expect(written.sandbox.filesystem.denyWrite).toEqual(['/Users/me/tasks/x/brief.md'])
+  expect(written.permissions.deny).toContain('Edit(//Users/me/tasks/x/brief.md)')
   // The executor's rules say where it writes, and not to work around a refusal.
   expect(executorPrompt('C:\\Mgr')).toContain('You write only in your task folder and the task\'s repos')
   expect(executorPrompt('C:\\Mgr')).toContain('a shell command cannot write to $CLAUDE_JOB_DIR here')

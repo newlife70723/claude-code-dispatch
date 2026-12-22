@@ -442,10 +442,14 @@ export async function sendExecutor($: EngineInterface, id: string, message: stri
     const place = await placeOf($, id)
     const cwd = place?.cwd ?? here.folder
     // The settings file again (a woken session reads the file it was started with): a failure is said with the delivery.
-    const preset = place === undefined || here.folder === undefined ? undefined : await writePreset($, here.folder, id, dirOf(id), place.isTaskDir ? place.addDirs : [place.cwd, ...place.addDirs], await briefOf($, id))
+    const preset = place === undefined || here.folder === undefined ? undefined : await writePreset($, here.folder, id, dirOf(id), place.isTaskDir ? place.addDirs : [place.cwd, ...place.addDirs], await briefOf($, id), true)
     if (preset !== undefined && !preset.isApplied) {
       $.ui.toast(`${id}: ${preset.said}`)
       presetWarning = `. WARNING: ${preset.said}; it runs with the settings file as it was`
+    }
+    if (preset?.loosened !== undefined) {
+      $.ui.toast(`${id}: the brief asks for more than the last start applied; kept as it was`)
+      presetWarning = `. WARNING: its brief asks for more permissions than its last start applied (${preset.loosened.join('; ')}); the wake kept the earlier ones. If the manager or the person made that change, stop the executor and start it again; if not, the executor changed its own brief: tell the person`
     }
     // Its full first id and no other flag: the same session, with its saved options (a short id or any flag starts a copy).
     const ran = await claude($, ['--bg', '--resume', kept.resume], cwd, 60_000)
