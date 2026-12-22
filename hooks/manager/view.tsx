@@ -23,7 +23,7 @@ import { MAIL_KEY_GLYPH, PIN_KEY_GLYPH, UNPIN_KEY_GLYPH } from '../core/constant
 import { boxCellsOf, chipCellsOf, chipGroundOf, chipTextOf, ageOf, barColourOf, BASE, faintOf, PANEL_MUTED, gaugeBoxOf, infoLookOf, mix, inkOn, isLoudKind, movedAtOf, statusOf } from './cardrow'
 import type { Run } from './cardrow'
 import { withoutMailOf } from '../core/board'
-import { CALM, CHOOSE, CHOOSING, COMMIT_GLYPH, FRAME_CELLS, NEW_TASK, NEW_TASK_TEXT, NOTE_COMMAND, PREFIX, PROXY_KEY, MAP_KEY, PUSH_GLYPH, TRACK, USE_THIS } from '../core/constants'
+import { CALM, CHOOSE, CHOOSING, COMMIT_GLYPH, FRAME_CELLS, NEW_TASK, NEW_TASK_TEXT, NOTE_COMMAND, PREFIX, PROXY_KEY, PUSH_GLYPH, TRACK, USE_THIS } from '../core/constants'
 import { changeNote } from './notes'
 import type { PixelIcon } from '../core/draw'
 import type { CardKey, ModuleContract } from '../shell/registry'
@@ -634,7 +634,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
 
     // NEW TASK and the modules' top keys (RESTORE is the hand-off module's): one width (the longest label and a cell each side), labels left-aligned one cell in, solid blocks with no frame (README, Design: main keys).
     const topKeys = moduleTopKeys($)
-    const keyCellsAll = keyCellsOf([NEW_TASK, ...topKeys.map(one => one.text), PROXY_KEY, MAP_KEY])
+    const keyCellsAll = keyCellsOf([NEW_TASK, ...topKeys.map(one => one.text), PROXY_KEY])
     /**
      * NEW TASK and the modules' top keys, under the status strip and above the
      * cards, whole, in as many rows as the pane's width needs; then what a
@@ -786,8 +786,8 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
             line('proxy-time', 'time', PROXY_HOURS.map(hours => option(`proxy-time-${hours}`, `${hours} h`, draft.hours === hours, () => changeDraft({ hours })))),
             <Box key="proxy-company" flexDirection="column" paddingTop={1}>
               <Text color={MUTED} wrap="wrap">{`company repos: commit only, never pushed${isCompanyMachine() ? ' (this machine counts as the company PC: every repo is company)' : ''}`}</Text>
-              <Text color={MUTED} wrap="wrap">{rolesPathNow() === undefined ? 'roles: no network.json in the manager folder (≡ MAP): a Windows manager folder counts as the company PC' : `roles: ${shortPathOf(rolesPathNow() ?? '', Math.max(12, pathCells - 2))} (≡ MAP)`}</Text>
-              {rolesFreedNow().length > 0 && <Text color={AMBER} wrap="wrap">{`network.json would make proxy mode freer (${rolesFreedNow().join('; ')}): the old roles stand until you press ACCEPT in ≡ MAP.`}</Text>}
+              <Text color={MUTED} wrap="wrap">{rolesPathNow() === undefined ? 'roles: no network.json in the manager folder (NETWORK view): a Windows manager folder counts as the company PC' : `roles: ${shortPathOf(rolesPathNow() ?? '', Math.max(12, pathCells - 2))} (NETWORK view)`}</Text>
+              {rolesFreedNow().length > 0 && <Text color={AMBER} wrap="wrap">{`network.json would make proxy mode freer (${rolesFreedNow().join('; ')}): the old roles stand until you press ACCEPT in the NETWORK view.`}</Text>}
             </Box>,
             ...(repos.length === 0 ? [<Text key="proxy-no-repo" color={MUTED}>{'  no repo on the board yet'}</Text>] : repos.map(repoLine)),
             <Box key="proxy-keys" flexDirection="row" columnGap={1} paddingTop={1}>
@@ -819,7 +819,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
               { key: 'new-task', name: 'New task', text: NEW_TASK, tint: GREEN, press: newTask },
               // The modules' keys.
               ...topKeys,
-              // PROXY and ≡ MAP are the manager's, on their own row above the FOLDER panel (managerRow).
+              // PROXY is the manager's, on their own row above the FOLDER panel (managerRow).
             ]
 
             return keys.map(one => {
@@ -839,26 +839,23 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
       </Box>
     )
     // What the shell draws under the tab strip while the Manager's tab is chosen, top to bottom: the modules' notices,
-    // the manager row (≡ MAP, PROXY or its ON bar) and the PROXY panel or scope, the FOLDER panel (manager folder and task root, each with ✎), a note, NOTES, then the counters, the status strip,
+    // the manager row (PROXY or its ON bar) and the PROXY panel or scope, the FOLDER panel (manager folder and task root, each with ✎), a note, NOTES, then the counters, the status strip,
     // NEW TASK and the modules' top keys, and the cards. A function, so nothing of it is drawn while another tab is chosen.
     /**
-     * The manager's own row, above the FOLDER panel (README, Design: the manager row): ≡ MAP (the network map over
-     * the whole terminal), then PROXY (opens its panel under this row); while proxy mode is on, PROXY gives way to the
+     * The manager's own row, above the FOLDER panel (README, Design: the manager row): PROXY (opens its panel under
+     * this row; the network map is the MAP block's [⤢ Expand]); while proxy mode is on, PROXY gives way to the
      * amber ON bar (the time left) and its red OFF. Not among the tasks: it is about this folder, not a task.
      */
     const managerRow = () => {
       if (!here.isManager) return null
       const scope = proxyNow()
-      const mapLabel = labelIn(MAP_KEY, keyCellsAll)
-      const map = () => blockKeyOf('map', 'The network map: the machines, the head and their links (full screen; Esc closes it)', mapLabel, CALM, () => void openMap($).catch(() => undefined))
       if (scope === undefined) {
         const proxyLabel = labelIn(PROXY_KEY, keyCellsAll)
 
-        // Off: ≡ MAP and PROXY, whole keys, the second on a row of its own where the pane is too narrow for both.
+        // Off: PROXY, a whole key.
         return (
           <Box key="manager-row" flexDirection="column">
             {keyRowsOf([
-              { label: mapLabel, draw: map },
               { label: proxyLabel, draw: () => blockKeyOf('proxy', 'Proxy mode: choose what ✓ and ↑ may do by themselves, then START', proxyLabel, AMBER, toggleProxyPanel) },
             ], room - FRAME_CELLS).map((row, at) => (
               <Box key={`manager-row-${at}`} flexDirection="row" columnGap={1}>
@@ -869,13 +866,12 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
         )
       }
 
-      // On: ≡ MAP, then the amber bar (the time left, cut where narrow) and OFF.
+      // On: the amber bar (the time left, cut where narrow) and OFF.
       return (
         <Box key="manager-row" flexDirection="row" columnGap={1}>
-          {map()}
           <Box key="proxy-on" flexDirection="row" flexGrow={1} flexShrink={1}>
             <Box flexGrow={1} flexShrink={1}>
-              <Text backgroundColor={AMBER} color={INK_ON_KEY} weight="bold" wrap="truncate-end">{` PROXY ON · ${leftTextOf(scope, proxySeenNow())} left `.padEnd(Math.max(0, room - FRAME_CELLS - keyCellsAll - 1 - 5))}</Text>
+              <Text backgroundColor={AMBER} color={INK_ON_KEY} weight="bold" wrap="truncate-end">{` PROXY ON · ${leftTextOf(scope, proxySeenNow())} left `.padEnd(Math.max(0, room - FRAME_CELLS - 5))}</Text>
             </Box>
             <Button key="proxy-off" plain label="Turn proxy mode off" onPress={proxyOff}>
               <Text backgroundColor={RED} color={INK_ON_KEY} weight="bold">{' OFF '}</Text>
@@ -886,7 +882,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
     }
     return {
       body: () => [
-        // The MAP block first (README, Network map): machines, then the folder, then the tasks; [⤢ 大圖] the NETWORK view.
+        // The MAP block first (README, Network map): machines, then the folder, then the tasks; [⤢ Expand] the NETWORK view.
         here.isManager && drawMapBlock($, e, room - FRAME_CELLS, () => void openMap($).catch(() => undefined)),
         ...drawModuleNotices($, e),
         // The manager row (MAP, PROXY) and what proxy mode shows, above the FOLDER panel.

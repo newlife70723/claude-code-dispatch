@@ -1,6 +1,6 @@
 // ---- the network map: what it shows, laid out on the terminal's cells --------------------
 //
-// The map (/dispatch map, or ≡ MAP beside NEW TASK) fills the whole terminal
+// The map (/dispatch map, the MAP block's [⤢ Expand], or NETWORK on the switch bar) fills the whole terminal
 // with the person's machines: each a pixel picture (half blocks, as the tab
 // icons), its name and role under it, the HEAD on top with a crown, every
 // other machine a NODE in a row under it, and the links between them (SSH
@@ -236,9 +236,8 @@ export function layoutOf(net: Network, width: number, shown?: string, switchable
   const grid = new Grid(width)
   const links = linksOf(net)
   const kinds = LINK_ORDER.filter(kind => links.some(link => link.kind === kind))
-  // The header: the title, the two labels, the lines in use (the engine's own row above it says Esc closes the map).
-  grid.put(0, 0, ' DISPATCH · NETWORK ', { colour: INK, background: CALM, isBold: true })
-  let x = 22
+  // The legend: the two labels, the lines in use. No title: the DISPATCH ⇄ NETWORK bar above names the view.
+  let x = 0
   grid.put(x, 0, ` ${HEAD_LABEL} `, { colour: INK, background: AMBER, isBold: true })
   grid.put(x + HEAD_LABEL.length + 3, 0, 'the head', { colour: AMBER })
   x += HEAD_LABEL.length + 14

@@ -1933,7 +1933,7 @@ test('DISPATCH_FOLDER names the manager folder: dispatch.json is neither read no
   expect(files.get('C:\\Home\\.claude\\dispatch.json')).toBe(dispatchJson)
 })
 
-test('the panel top to bottom: the manager row (≡ MAP, PROXY), the FOLDER panel (always shown, no ≡ FOLDER key), the counters, the status strip, then + NEW TASK and ≡ RESTORE, then the cards; one width, labels left-aligned one cell in, solid blocks with no frame, the whole block the key; no ≡ TASKS; whole keys wrap when narrower', async ($, on) => {
+test('the panel top to bottom: the manager row (PROXY; no ≡ MAP key since 0.1.21: the MAP block opens the map), the FOLDER panel (always shown, no ≡ FOLDER key), the counters, the status strip, then + NEW TASK and ≡ RESTORE, then the cards; one width, labels left-aligned one cell in, solid blocks with no frame, the whole block the key; no ≡ TASKS; whole keys wrap when narrower', async ($, on) => {
   const files = sessionFiles()
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\manager-task' }))
   sessionEngine(on, 'C:\\Mgr', files)
@@ -1941,7 +1941,8 @@ test('the panel top to bottom: the manager row (≡ MAP, PROXY), the FOLDER pane
   await settled()
   const look = async (columns: number): Promise<{ rows: number; managerRows: number; labels: { text: string; backgroundColor?: string }[]; order: string[] }> => {
     const pane = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: columns } })
-    for (const key of ['new-task', 'restore', 'map', 'proxy']) expect((await pane.findAll({ type: 'Button', key })).length).toBe(1)
+    for (const key of ['new-task', 'restore', 'proxy']) expect((await pane.findAll({ type: 'Button', key })).length).toBe(1)
+    expect(await pane.findAll({ type: 'Button', key: 'map' })).toHaveLength(0)
     expect(await pane.findAll({ type: 'Button', key: 'setup' })).toHaveLength(0)
     expect(await pane.findAll({ type: 'Button', key: 'tasks-root' })).toHaveLength(0)
     let rows = 0
@@ -1959,7 +1960,7 @@ test('the panel top to bottom: the manager row (≡ MAP, PROXY), the FOLDER pane
   // The pane asks for 53 dock columns and a transparent background, so the dock under its frame shows the terminal's.
   expect([lastOpen?.columns, lastOpen?.backgroundColor]).toEqual([53, 'transparent'])
   const narrow = await look(44)
-  expect(narrow.order).toEqual(['map', 'proxy', 'folder', 'root', 'counters', 'strip', 'new', 'restore', 'card'])
+  expect(narrow.order).toEqual(['proxy', 'folder', 'root', 'counters', 'strip', 'new', 'restore', 'card'])
   // NEW TASK and RESTORE above the cards, ≡ MAP and PROXY above FOLDER: 12 cells each (the longest label, a cell each side) with no frame, two to a row with the gap.
   expect([narrow.rows, narrow.managerRows]).toEqual([1, 1])
   expect(narrow.labels.map(one => one.text)).toEqual([' + NEW TASK ', ' ≡ RESTORE  '])
@@ -1967,7 +1968,7 @@ test('the panel top to bottom: the manager row (≡ MAP, PROXY), the FOLDER pane
   // Inside the pane's gap (4 cells) two fit 29 columns (12 + 1 + 12 = 25); at 28, one a row.
   for (const columns of [55, 42, 29]) expect([columns, (await look(columns)).rows, (await look(columns)).managerRows]).toEqual([columns, 1, 1])
   const least = await look(28)
-  expect([least.rows, least.managerRows]).toEqual([2, 2])
+  expect([least.rows, least.managerRows]).toEqual([2, 1])
   expect(least.labels.map(one => one.text)).toEqual([' + NEW TASK ', ' ≡ RESTORE  '])
 })
 

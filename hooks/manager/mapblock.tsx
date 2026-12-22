@@ -1,7 +1,7 @@
 // ---- the MAP block in the DISPATCH pane ---------------------------------------------------------
 //
-// README, Network map (the MAP block). Under NOTES: a dark-blue block titled ≡ MAP, with
-// [⤢ 大圖] at its top right that opens the NETWORK view (hooks/manager/map.tsx, as it is). The
+// README, Network map (the MAP block). At the top of the DISPATCH pane's content: a dark-blue block
+// (no frame: its ground is its edge) titled ≡ MAP, with [⤢ Expand] at its top right that opens the NETWORK view (hooks/manager/map.tsx, as it is). The
 // machines of network.json side by side in equal columns, the head first, each a picture in block
 // characters (a laptop for a Mac, a monitor and tower for a PC, a box for a server) with its role
 // tag at its top left (HEAD amber, NODE in the machine's own colour) and its name centred under it
@@ -21,9 +21,12 @@ import { AMBER, INK, MUTED } from '../core/constants'
 import { cellOf, cellsOf, fitCells } from '../core/util'
 import type { BlockColumn, BlockPage, BlockProps, BlockRun } from './mapblockclient'
 
-/** The block's Client key, and the press key of [⤢ 大圖]. */
+/** The block's Client key, and the press key of [⤢ Expand]. */
 export const MAP_BLOCK_KEY = 'map-block'
 export const MAP_BIG_KEY = 'map-block-big'
+
+/** The label of the key that opens the NETWORK view. */
+export const EXPAND_LABEL = '[⤢ Expand]'
 
 /** The block's ground: a dark blue. */
 export const BLOCK_GROUND = '#14223d'
@@ -174,15 +177,15 @@ export const blockTextOf = (rows: readonly BlockRun[][]): string => rows.map(row
 export function drawMapBlock($: EngineInterface, e: RenderInput<'Pane'>, room: number, openBig: () => void): RenderElement {
   const { Box, Text, Button } = $.ui.resolve(e)
   const { Client } = $.ui.resolve(e) as unknown as { Client: (props: Record<string, unknown>) => RenderElement }
-  // Inside the double border and a cell of padding each side.
-  const width = Math.max(10, room - 4)
+  // Inside a cell of padding each side (the ground is the block's edge: no frame).
+  const width = Math.max(10, room - 2)
   const machines = blockMachinesOf(networkNow(), isThisMachine, reachOf, switchableNow())
   const layout = blockLayoutOf(machines, width)
   const said = switchedNow().at(-1)
-  const big = '[⤢ 大圖]'
+  const big = EXPAND_LABEL
 
   return (
-    <Box key="map-block-box" flexDirection="column" borderStyle="double" borderColor="#3d5a8c" backgroundColor={BLOCK_GROUND} paddingX={1} marginBottom={1}>
+    <Box key="map-block-box" flexDirection="column" backgroundColor={BLOCK_GROUND} paddingX={1} marginBottom={1}>
       <Box flexDirection="row">
         <Text color="#c8d8ff" weight="bold">≡ MAP</Text>
         <Text>{' '.repeat(Math.max(1, width - 5 - cellsOf(big)))}</Text>

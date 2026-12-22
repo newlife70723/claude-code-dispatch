@@ -375,7 +375,7 @@ test('archive by proxy: a done task with an Outcome line, no executor working an
   }
 })
 
-test('proxy mode sits above the FOLDER panel, not among the tasks: ≡ MAP and PROXY on the manager row; PROXY opens its panel there; START turns PROXY into the amber ON bar with OFF, ≡ MAP kept, the scope under it; the keys above the cards have neither', async ($, on) => {
+test('proxy mode sits above the FOLDER panel, not among the tasks: PROXY on the manager row (no ≡ MAP key since 0.1.21); PROXY opens its panel there; START turns PROXY into the amber ON bar with OFF, the scope under it; the keys above the cards have neither', async ($, on) => {
   const w = world($, on)
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
@@ -390,21 +390,21 @@ test('proxy mode sits above the FOLDER panel, not among the tasks: ≡ MAP and P
   }
   const before = (boxes: string[], first: string, second: string): boolean => boxes.indexOf(first) >= 0 && boxes.indexOf(first) < boxes.indexOf(second)
   let seen = await look()
-  expect(seen.row).toMatch(/^ ≡ MAP +PROXY +$/)
+  expect(seen.row).toMatch(/^ +PROXY +$/)
   expect(before(seen.boxes, 'manager-row', 'folder-box')).toBe(true)
   expect(seen.keys).not.toMatch(/PROXY|MAP/)
-  expect(seen.maps).toBe(1)
+  expect(seen.maps).toBe(0)
   await press($, 'proxy')
   seen = await look()
   expect(before(seen.boxes, 'manager-row', 'proxy-panel') && before(seen.boxes, 'proxy-panel', 'folder-box')).toBe(true)
   await press($, 'proxy-start')
   seen = await look()
-  expect(seen.row).toMatch(/^ ≡ MAP +PROXY ON · 8h 00m left +OFF $/)
+  expect(seen.row).toMatch(/^ PROXY ON · 8h 00m left +OFF $/)
   expect(before(seen.boxes, 'proxy-on-area', 'folder-box')).toBe(true)
   expect(seen.keys).not.toMatch(/PROXY|MAP/)
-  expect(seen.maps).toBe(1)
+  expect(seen.maps).toBe(0)
   await press($, 'proxy-off')
-  expect((await look()).row).toMatch(/^ ≡ MAP +PROXY +$/)
+  expect((await look()).row).toMatch(/^ +PROXY +$/)
   expect(w.toasts).toBeDefined()
 })
 

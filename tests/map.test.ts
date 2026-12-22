@@ -145,7 +145,7 @@ async function proxyPanelText($: Parameters<Parameters<typeof test>[1]>[0]): Pro
   return text
 }
 
-test('macOS: /dispatch map and ≡ MAP open the map over the whole terminal (placement full, Escape closes it); it draws network.json\'s machines; a name pressed shows its line; too narrow, a list', async ($, on) => {
+test('macOS: /dispatch map and the MAP block\'s [⤢ Expand] open the map over the whole terminal (placement full, Escape closes it); it draws network.json\'s machines; a name pressed shows its line; too narrow, a list', async ($, on) => {
   const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro' })
   w.setRoles(SETUP)
   await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
@@ -168,10 +168,11 @@ test('macOS: /dispatch map and ≡ MAP open the map over the whole terminal (pla
   pane = await $.ui.mount({ ...MAP, props: { ...MAP.props, bodyColumns: 50 } })
   expect(await texts(pane)).toContain('Too narrow for the map')
   await pane.unmount()
-  // ≡ MAP in the DISPATCH pane opens it too.
+  // [⤢ Expand] on the MAP block in the DISPATCH pane opens it too; the old ≡ MAP key is gone (0.1.21).
   w.opened.length = 0
   pane = await $.ui.mount(TALL)
-  await pane.press({ key: 'map' })
+  expect(await pane.findAll({ type: 'Button', key: 'map' })).toHaveLength(0)
+  await pane.press({ key: 'map-block-big' })
   for (let turn = 0; turn < 10; turn++) await settled()
   await pane.unmount()
   expect(w.opened).toContain('dispatch-map')
@@ -278,7 +279,7 @@ test('a node\'s copy: where the manager folder has no network.json, ~/.claude/di
   await settled()
   const text = await proxyPanelText($)
   expect(text).toContain('this machine counts as the company PC')
-  expect(text).toContain('roles: …\\dispatch-network.json (≡ MAP)')
+  expect(text).toContain('roles: …\\dispatch-network.json (NETWORK view)')
   // The map names the whole path.
   const map = await $.ui.mount(MAP)
   expect(await texts(map)).toContain('Roles: C:\\Home\\.claude\\dispatch-network.json')
@@ -690,7 +691,7 @@ test('the MAP block\'s clicks (pure): what is under the press: ‹ or › at the
   expect(walkOf(0, undefined, 'right')).toBeUndefined()
 })
 
-test('macOS head: the MAP block in the DISPATCH pane: a click on the Company PC (with a small move) does what ⇄ SWITCH does, a drag nothing, a click on this Mac only "you are here"; ← → and Enter too; an ssh that cannot connect turns that machine dim; [⤢ 大圖] opens the NETWORK view', async ($, on) => {
+test('macOS head: the MAP block in the DISPATCH pane: a click on the Company PC (with a small move) does what ⇄ SWITCH does, a drag nothing, a click on this Mac only "you are here"; ← → and Enter too; an ssh that cannot connect turns that machine dim; [⤢ Expand] opens the NETWORK view', async ($, on) => {
   const ran: string[][] = []
   const answers: Record<string, { code: number; out: string }> = { 'Eric@100.121.7.107': { code: 0, out: 'SWITCH-OK 1a2b3c4d\r\n' }, 'wei@100.109.9.36': { code: 255, out: '' } }
   const w = world($, on, {
@@ -744,7 +745,7 @@ test('macOS head: the MAP block in the DISPATCH pane: a click on the Company PC 
   const after = await blockOf(pane)
   expect(after?.pages?.[0]?.rows[2]?.filter(run => run.text.includes('▓')).map(run => run.colour)).toEqual(['#5b7fd0', '#3a4050', '#8a6cc9'])
   expect(await texts(pane)).toContain('Home PC: no window opened')
-  // [⤢ 大圖]: the NETWORK view, as it is.
+  // [⤢ Expand]: the NETWORK view, as it is.
   w.opened.length = 0
   await pane.press({ key: 'map-block-big' })
   await wait()
@@ -777,8 +778,8 @@ test('macOS head: the MAP block at the default dock width: on top of the DISPATC
   expect(block?.arrows).toBe(true)
   expect(block?.pages?.map(page => page.columns.map(one => one.id))).toEqual([['mac', 'home'], ['company']])
   // ›, tapped with a small move: page 2; a click on the Company PC there switches to it.
-  await pane.pointer({ type: 'down', x: 44, y: 3, button: 'left', in: 'map-block' })
-  await pane.pointer({ type: 'up', x: 42, y: 3, button: 'left', in: 'map-block' })
+  await pane.pointer({ type: 'down', x: 46, y: 3, button: 'left', in: 'map-block' })
+  await pane.pointer({ type: 'up', x: 44, y: 3, button: 'left', in: 'map-block' })
   await pane.pointer({ type: 'down', x: 20, y: 2, button: 'left', in: 'map-block' })
   await pane.pointer({ type: 'up', x: 21, y: 2, button: 'left', in: 'map-block' })
   await wait()
@@ -797,4 +798,69 @@ test('macOS head: the MAP block at the default dock width: on top of the DISPATC
   await wait()
   expect(titles()).toEqual(['--title=Company PC manager', '--title=Home PC manager', '--title=Home PC manager'])
   await pane.unmount()
+})
+
+test('0.1.21: leaving the NETWORK view\'s full seat any way (✕, Escape, a dialog: the seat turns dock) closes it, so DISPATCH and its MAP block show again; a dock seat it never left full keeps it; its top line is the legend alone (the bar above names the view); the MAP block has no frame', async ($, on) => {
+  const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro' })
+  w.setRoles(SETUP)
+  const closed: string[] = []
+  on('ui.close', (_, e, next) => {
+    closed.push(e.id)
+
+    return next(e)
+  })
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
+  const wait = async (): Promise<void> => {
+    for (let turn = 0; turn < 20; turn++) await settled()
+  }
+  await wait()
+  // Opened in a dock seat and never full (a surface with no full seat): it stays.
+  let pane = await $.ui.mount({ ...MAP, props: { ...MAP.props, placement: 'dock' } })
+  await wait()
+  expect(closed).toEqual([])
+  await pane.unmount()
+  // Full, then the seat turns dock (the person left it): closed.
+  pane = await $.ui.mount(MAP)
+  const all = await texts(pane)
+  expect(all).not.toContain('DISPATCH · NETWORK')
+  expect(all).toContain(' HEAD ')
+  expect(all).toContain('the others')
+  await pane.redraw({ ...MAP.props, placement: 'dock' } as never)
+  await wait()
+  expect(closed).toEqual(['dispatch-map'])
+  await pane.unmount()
+  // Too narrow for the map: no title chip either.
+  pane = await $.ui.mount({ ...MAP, props: { ...MAP.props, bodyColumns: 50 } })
+  expect(await texts(pane)).not.toContain('DISPATCH · NETWORK')
+  await pane.unmount()
+  // The MAP block: its ground, no border.
+  pane = await $.ui.mount(TALL)
+  const box = await pane.find({ type: 'Box', key: 'map-block-box' })
+  expect([box?.props.borderStyle, box?.props.backgroundColor]).toEqual([undefined, '#14223d'])
+  expect(await texts(pane)).toContain('[⤢ Expand]')
+  await pane.unmount()
+})
+
+/** Chinese, Japanese and Korean text, and their full-width forms and punctuation. */
+const CJK = /[\u2e80-\u2fdf\u3000-\u303f\u3040-\u30ff\u3100-\u312f\u3130-\u318f\u31a0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]/u
+
+test('0.1.21: the mod\'s own words are English: no CJK in anything the DISPATCH pane (the MAP block and its Client included), the NETWORK view or their keys\' labels draw, when the data (network.json, tasks, notes) has none', async ($, on) => {
+  const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro' })
+  w.setRoles(MANAGED)
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
+  for (let turn = 0; turn < 20; turn++) await settled()
+  const wordsOf = async (mount: Parameters<typeof $.ui.mount>[0]): Promise<string[]> => {
+    const pane = await $.ui.mount(mount)
+    const words = [await texts(pane)]
+    for (const one of (await pane.findAll({ type: 'Button' })) as { props?: { label?: unknown } }[]) words.push(String(one.props?.label ?? ''))
+    for (const one of (await pane.findAll({ type: 'Client' })) as { props?: { props?: unknown } }[]) words.push(JSON.stringify(one.props?.props ?? {}))
+    await pane.unmount()
+
+    return words
+  }
+  const words = [...(await wordsOf(TALL)), ...(await wordsOf({ ...TALL, props: { ...TALL.props, bodyColumns: 64 } })), ...(await wordsOf(MAP)), ...(await wordsOf({ ...MAP, props: { ...MAP.props, bodyColumns: 50 } }))]
+  expect(words.join('\n')).toContain('[⤢ Expand]')
+  expect(words.flatMap(one => [...one].filter(char => CJK.test(char)))).toEqual([])
 })

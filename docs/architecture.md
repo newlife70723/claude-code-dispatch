@@ -97,7 +97,7 @@ Pressing ✓ and ↑ for every plan gets slow. **Proxy mode** lets the mod run t
 flowchart LR
     subgraph Head["Laptop (head)"]
         NJ[["network.json<br/>roles · links · ssh · manager names"]]
-        MAP["≡ MAP<br/>ACCEPT · SYNC · ⇄ SWITCH"]
+        MAP["NETWORK view<br/>ACCEPT · SYNC · ⇄ SWITCH"]
     end
     subgraph Node["Work PC (node, company)"]
         COPY[["copy of the roles"]]

@@ -1,6 +1,6 @@
 // ---- the network map's pane: the whole terminal --------------------------------------------
 //
-// Opened by /dispatch map or ≡ MAP beside NEW TASK (both the person's), with
+// Opened by /dispatch map, the MAP block's [⤢ Expand] or NETWORK on the switch bar (all the person's), with
 // placement 'full' and closeOnEscape: the engine gives it the whole terminal
 // (one row stays its own) and Escape closes it. It draws layoutOf's cells
 // (hooks/core/network.tsx), the machine pressed, and under the map the roles
@@ -20,7 +20,24 @@ import { join } from '../core/util'
 /** The map pane's id. */
 export const MAP_PANE = 'dispatch-map'
 
-const view = { shown: undefined as string | undefined }
+const view = { shown: undefined as string | undefined, wasFull: false }
+
+/**
+ * Leaving the map's full seat any way (✕, Escape, ctrl+x tab, a dialog) would leave it a tab in the
+ * dock in front of DISPATCH: it closes instead, so DISPATCH and its MAP block are shown again. The
+ * engine draws the pane again when its seat changes; `placement` says the seat.
+ */
+export function leftFullSeat(placement: string): boolean {
+  if (placement === 'full') {
+    view.wasFull = true
+
+    return false
+  }
+  if (!view.wasFull) return false
+  view.wasFull = false
+
+  return true
+}
 
 /**
  * Opens the map over the whole terminal (Escape closes it), then reads the
@@ -29,6 +46,7 @@ const view = { shown: undefined as string | undefined }
  * seat. An open without `wait` resolves once placed.
  */
 export async function openMap($: EngineInterface): Promise<void> {
+  view.wasFull = false
   const opened = $.ui.open({ id: MAP_PANE, title: 'NETWORK', placement: 'full', closeOnEscape: true, backgroundColor: 'transparent' }).catch(() => undefined)
   await readRoles($, isOldCompanyMachine()).catch(() => undefined)
   await opened
@@ -52,7 +70,7 @@ export function switchBarOf($: EngineInterface, e: RenderInput<'Pane'>, shown: S
 }
 
 /**
- * A switch bar's press: NETWORK opens the map (as ≡ MAP does), DISPATCH
+ * A switch bar's press: NETWORK opens the map (as [⤢ Expand] does), DISPATCH
  * closes it, so the DISPATCH pane is the one shown again. True where the
  * message was the bar's.
  */
@@ -69,6 +87,7 @@ export async function switchByMessage($: EngineInterface, element: string, data:
 /** The map pane's drawing. */
 export function drawMap($: EngineInterface, e: RenderInput<'Pane'>): RenderElement {
   const { Box, Text, Button } = $.ui.resolve(e)
+  if (leftFullSeat(e.props.placement)) void $.ui.close({ id: MAP_PANE }).catch(() => undefined)
   // The body less the padding each side.
   const width = Math.max(20, e.props.bodyColumns - 2)
   const net = networkNow()
@@ -136,7 +155,6 @@ export function drawMap($: EngineInterface, e: RenderInput<'Pane'>): RenderEleme
       </Box>
       {cells === undefined ? (
         <Box flexDirection="column">
-          <Text backgroundColor={CALM} color={INK} weight="bold">{' DISPATCH · NETWORK '}</Text>
           <Text color={MUTED} wrap="wrap">{`Too narrow for the map (it needs ${Math.max(60, 30 * (net.machines.length - 1))} columns): one line a machine. Esc closes.`}</Text>
           {listLinesOf(net).map((line, at) => (
             <Text key={`map-list-${at}`} color={at === 0 ? AMBER : undefined} wrap="wrap">{`${at === 0 ? '★' : '·'} ${line}`}</Text>
