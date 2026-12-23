@@ -190,7 +190,7 @@ export function lookAround($: EngineInterface, machines: readonly Who[], redraw:
 
 /** A machine's Connection line: its name, what Tailscale says (online or offline, direct or relay, last seen), and when ssh last got there. */
 export function connectionLineOf(name: string, kept: Health | undefined, now: number): { text: string; isBad: boolean } {
-  const peer = kept?.peer === undefined ? (kept?.checkedAt === undefined ? 'not looked at yet' : 'not on Tailscale') : peerWordsOf(kept.peer, now)
+  const peer = kept?.peer === undefined ? (kept?.checkedAt !== undefined ? 'not on Tailscale' : kept?.lastOk !== undefined ? 'Tailscale not read' : 'not looked at yet') : peerWordsOf(kept.peer, now)
   const ok = kept?.lastOk === undefined ? 'no ok yet' : `ok ${whenTextOf(new Date(kept.lastOk).toISOString(), now)}`
 
   return { text: `${name}: ${peer} · ${ok}`, isBad: kept?.peer?.online === false || kept?.cause !== undefined }

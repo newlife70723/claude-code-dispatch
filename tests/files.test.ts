@@ -1,4 +1,4 @@
-// FILES (0.1.36): the drawer figure's tab, send_file, the head's look in the PCs' outboxes, the notice.
+// FILES (0.1.36): the folder figure's tab (0.1.41; a drawer before), send_file, the head's look in the PCs' outboxes, the notice.
 
 import { expect } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
@@ -6,6 +6,7 @@ import type { Files } from './helpers'
 import { test, RUN, PANE, engine, settled, figureKeysOf, figuresOf, pressFigure, pressFigureOn, viewTo, TONIGHT } from './helpers'
 import { FIGURE_ARROW_GAP, spreadOf } from '../hooks/shell/pane'
 import { FILES_ICON, FILES_RAISED, filesState, makeDirsArgvOf } from '../hooks/modules/files'
+import { BOARD_GLYPHS, FILES_BOARD_MIN, FOLDER, filesBoardOf, type BoardRun, type FilesView } from '../hooks/modules/files/board'
 import { finishPushScript, listOutboxScript, noticeOf, preparePushScript, safeNameOf, scpArgvOf, sizeTextOf, stagedOf } from '../hooks/modules/files/logic'
 import { scriptArgvsOf } from '../hooks/core/switch'
 import { pixelLinesOf } from '../hooks/core/draw'
@@ -41,7 +42,7 @@ const b64 = (text: string): string => btoa(String.fromCharCode(...new TextEncode
 
 type Ran = { argv: string[]; stdin?: string }
 
-/** /dispatch, the drawer figure pressed, FILES drawn once: its text and its keys. */
+/** /dispatch, the folder figure pressed, FILES drawn once: its text and its keys. */
 async function showFiles($: Parameters<TestBody>[0]): Promise<{ text: string; keys: string[] }> {
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
   for (let turn = 0; turn < 20; turn++) await settled()
@@ -150,10 +151,12 @@ test('FILES (pure): scp -O with the map\'s fixed options and BatchMode, only ids
   expect(noticeOf('company-pc', 'build.log', 2700000)).toBe('[dispatch] file from company-pc: build.log (2.6 MB)')
   const meta = b64(JSON.stringify({ name: 'spec 規格.pdf', size: 12, sha256: HASH, from: 'company' }))
   expect(stagedOf(`OUT mac fk1abc ${meta}\r\nOUT mac bad/id ${meta}\r\nOUT mac fk2abc ${b64('{"name":"x"}')}\r\nOUT-END\r\n`)).toEqual([{ id: 'fk1abc', to: 'mac', name: 'spec 規格.pdf', size: 12, sha256: HASH, from: 'company' }])
-  // The figure: 8 × 10 pixels (5 rows of half blocks), as wide as the Jira tile; raised under the pointer.
+  // The figure (0.1.41): a Finder folder, 10 × 10 pixels (5 rows of half blocks) like the people; a sheet out of it under the pointer.
   expect(FILES_ICON.rows).toHaveLength(10)
   expect(FILES_RAISED.rows).toHaveLength(10)
-  expect(FILES_ICON.rows.every(row => row.length === 8) && FILES_RAISED.rows.every(row => row.length === 8)).toBe(true)
+  expect(FILES_ICON.rows.every(row => row.length === 10) && FILES_RAISED.rows.every(row => row.length === 10)).toBe(true)
+  expect(FILES_ICON.rows[1]).toBe('.tttt.....')
+  expect(FILES_RAISED.rows[0]).toContain('wwww')
   expect(pixelLinesOf(FILES_ICON)).toHaveLength(5)
 })
 
@@ -242,7 +245,7 @@ test('macOS head: a staged file whose SHA-256 differs here is not kept and stays
   expect(w.prompts.filter(text => text.startsWith('[dispatch] file from'))).toEqual([])
 })
 
-test('macOS head: the drawer figure stands in the figure row; pressed, FILES shows the Inbox (newest first, from, time, size, ✓), Send with [Choose…] and the PCs to send to, and what waits on the PCs; English only', async ($, on) => {
+test('macOS head: the folder figure stands in the figure row; pressed, FILES shows the Inbox (newest first, from, time, size, ✓), Send with Choose… and the PCs to send to, and what waits on the PCs; English only', async ($, on) => {
   const w = macHead(on, { ssh: () => 'OUT-END\r\n' })
   w.files.set('/Mgr/exchange/.received.jsonl', `${JSON.stringify({ at: '2026-12-23T09:12:00Z', from: 'company', name: 'build.log', path: '/Mgr/exchange/company/build.log', size: 2700000, sha256: HASH })}\n`)
   await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
@@ -250,10 +253,10 @@ test('macOS head: the drawer figure stands in the figure row; pressed, FILES sho
   const { text, keys } = await showFiles($)
   expect(text).toContain('Inbox')
   expect(text).toMatch(/Company PC\s+\d\d:\d\d\s+2\.6 MB\s+build\.log/)
-  expect(text).toContain(' ✓')
-  expect(text).toContain('[Choose…]')
-  expect(text).toContain('( ) Home PC')
-  expect(text).toContain('( ) Company PC')
+  expect(text).toContain('✓')
+  expect(text).toContain(' Choose… ')
+  expect(text).toContain(' Home PC ')
+  expect(text).toContain(' Company PC ')
   expect(text).toContain('From the PCs')
   expect(keys).toEqual(expect.arrayContaining(['files-open-folder', 'files-in-0', 'files-choose', 'files-to-home', 'files-to-company']))
   // SEND shows only once a file and a machine are chosen.
@@ -388,11 +391,12 @@ for (const fail of [undefined, 'mkdir', 'open'] as const) {
     expect(calls[0]).toEqual(['mkdir', '-p', '/Mgr/exchange', '/Mgr/exchange/home', '/Mgr/exchange/company'])
     expect(calls.slice(1)).toEqual(fail === 'mkdir' ? [] : [['open', '/Mgr/exchange']])
     pane = await $.ui.mount(PANE)
-    const texts = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
+    // The tab's text with the board's padding as single spaces (a long line wraps by words across rows).
+    const all = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text ?? '').join('').replace(/\s+/g, ' ')
     await pane.unmount()
-    if (fail === undefined) expect(texts.some(text => text.startsWith('Could not'))).toBe(false)
-    if (fail === 'mkdir') expect(texts).toContain('Could not make /Mgr/exchange (mkdir: /Mgr/exchange: Permission denied)')
-    if (fail === 'open') expect(texts).toContain('Could not open /Mgr/exchange (The file /Mgr/exchange does not exist.)')
+    if (fail === undefined) expect(all).not.toContain('Could not')
+    if (fail === 'mkdir') expect(all).toContain('Could not make /Mgr/exchange (mkdir: /Mgr/exchange: Permission denied)')
+    if (fail === 'open') expect(all).toContain('Could not open /Mgr/exchange (The file /Mgr/exchange does not exist.)')
     filesState.said = []
   })
 }
@@ -424,10 +428,11 @@ test('the connection (0.1.40): with Tailscale showing the Company PC offline (to
   // The FILES tab: a Connection line per machine; the Company PC offline, in amber.
   await pressFigureOn($, 'filedrop')
   let pane = await $.ui.mount(PANE)
-  const lines = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string; props?: { color?: string } }[]).filter(one => /^(Company|Home) PC: /.test(one.text ?? ''))
+  const lines = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string; props?: { color?: string } }[]).filter(one => /^\s*(Company|Home) PC: /.test(one.text ?? '')).map(one => ({ ...one, text: one.text.trim() }))
   await pane.unmount()
   expect(lines.map(one => one.text)).toEqual([expect.stringMatching(/^Home PC: online · direct · /), expect.stringMatching(/^Company PC: offline · seen \d\d:\d\d · no ok yet$/)])
-  expect(lines[1]?.props?.color).toBe('#e0af4f')
+  expect(lines[1]?.props?.color).toBe(FOLDER.bad)
+  expect(lines[0]?.props?.color).toBe(FOLDER.inkDim)
   // Online again (a peer last seen offline is asked of anew at each step): two time-outs on the way, the third try gets there.
   status = TONIGHT.replace('"Online":false', '"Online":true').replace('"CurAddr":"","Relay":"hkg"', '"CurAddr":"203.0.113.7:41641","Relay":"hkg"')
   flaky.left = 2
@@ -436,7 +441,154 @@ test('the connection (0.1.40): with Tailscale showing the Company PC offline (to
   const first = w.ran.slice(start).filter(one => one.argv[0] === 'ssh').slice(0, 3)
   expect(first.map(one => one.argv.at(-1))).toEqual([first[0]?.argv.at(-1), first[0]?.argv.at(-1), first[0]?.argv.at(-1)])
   pane = await $.ui.mount(PANE)
-  const after = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text ?? '').filter(text => text.startsWith('Company PC: '))
+  const after = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => (one.text ?? '').trim()).filter(text => text.startsWith('Company PC: '))
   await pane.unmount()
   expect(after.some(text => /^Company PC: .* · ok \d\d:\d\d$/.test(text))).toBe(true)
+})
+
+// ---- the FILES tab as manila folders (0.1.41) ----
+
+const cellsOfRow = (row: readonly BoardRun[]): number => row.reduce((n, run) => n + [...run.text].reduce((k, ch) => k + (/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/.test(ch) ? 2 : 1), 0), 0)
+const textOfRow = (row: readonly BoardRun[]): string => row.map(run => run.text).join('')
+const EMPTY_VIEW: FilesView = { inbox: [], folder: '/Mgr/exchange/', targets: [{ id: 'home', name: 'Home PC', isChosen: false }, { id: 'company', name: 'Company PC', isChosen: false }], canSend: false, said: [], connection: [{ text: 'Home PC: online · direct · ok 09:12', isBad: false }], waiting: 'Nothing waiting; their outboxes are looked at once a minute.' }
+const FULL_VIEW: FilesView = {
+  ...EMPTY_VIEW,
+  inbox: [{ from: 'Company PC', at: '10:42', size: '1.2 MB', name: 'Q4-forecast.xlsx' }, { from: 'Home PC', at: '09:15', size: '84 KB', name: 'screenshot 規格.png' }, { from: 'Company PC', at: '08:01', size: '9 B', name: 'notes.txt' }],
+  chosen: 'report.pdf (2.4 MB)',
+  targets: [{ id: 'home', name: 'Home PC', isChosen: false }, { id: 'company', name: 'Company PC', isChosen: true }],
+  canSend: true,
+  said: [{ text: 'Company PC: sent build-log.txt (12 KB), hash checked, C:\\Users\\Eric\\manager\\exchange\\mac\\build-log.txt', isBad: false }, { text: 'Home PC: not reached (Home PC did not answer on port 22 (3 tries): it may be off, asleep or off the network)', isBad: true }],
+  connection: [{ text: 'Home PC: online · direct · ok 09:12', isBad: false }, { text: 'Company PC: offline · seen 00:30 · no ok yet and a long tail that would not fit any narrow tab', isBad: true }],
+  waiting: 'Home PC: 1 waiting',
+}
+
+test('the FILES board (pure, 0.1.41): manila folders, one per part, all alike, each title on its tab at the left edge in line with the content, one empty row between them, no key on a tab; every row exactly as wide as the tab at any width (a CJK name 2 cells); only Windows-safe blocks; the keys solid chips named as the pane\'s Buttons; the chosen machine blue, SEND only when it can send; a long line wraps by words, a Connection line is cut', () => {
+  for (const width of [10, FILES_BOARD_MIN, 49, 76, 120])
+    for (const view of [EMPTY_VIEW, FULL_VIEW]) {
+      const rows = filesBoardOf(view, width)
+      expect(rows.every(row => cellsOfRow(row) === Math.max(FILES_BOARD_MIN, width))).toBe(true)
+      // Nothing but text and the blocks every Windows console font has: no box characters, no quadrants.
+      const drawn = rows.flatMap(row => row.map(run => run.text)).join('')
+      expect(/[\u2500-\u257f\u2581-\u2583\u2585-\u2587\u2589-\u258b\u258d-\u258f\u2591-\u259f]/.test(drawn)).toBe(false)
+      expect([...drawn].filter(ch => ch >= '\u2580' && ch <= '\u259f').every(ch => BOARD_GLYPHS.includes(ch))).toBe(true)
+    }
+  const rows = filesBoardOf(FULL_VIEW, 49)
+  // The tabs: bold ink on manila, all at the left edge (the title in line with the content); every folder alike; one empty row between every two; each folder ends in a half row.
+  const tabs = ['Inbox', 'Send', 'From the PCs'].map(title => rows.findIndex(row => row[0]?.text === ` ${title} ` && row[0]?.isBold === true && row[0]?.background === FOLDER.manila))
+  expect(tabs.every((y, k) => y >= 0 && (k === 0 || y > (tabs[k - 1] ?? 0)))).toBe(true)
+  expect(tabs[0]).toBe(0)
+  for (const y of tabs.slice(1)) {
+    expect(textOfRow(rows[y - 1] ?? []).trim()).toBe('')
+    expect(rows[y - 1]?.[0]?.background).toBeUndefined()
+    expect(rows[y - 2]?.[0]).toEqual({ text: '▀'.repeat(49), colour: FOLDER.manila })
+  }
+  expect(rows[0]?.[1]).toEqual({ text: '▄'.repeat(49 - 7), colour: FOLDER.manila })
+  expect(rows.at(-1)?.[0]).toEqual({ text: '▀'.repeat(49), colour: FOLDER.manila })
+  // One indent for all content: every body row starts with one cell of manila, then its text; no other ground on the folders.
+  const body = rows.filter((row, y) => !tabs.includes(y) && row[0]?.background === FOLDER.manila)
+  expect(body.length).toBeGreaterThan(8)
+  expect(body.every(row => row[0]?.text === ' ')).toBe(true)
+  // After that cell, a text starts at once (a chip's own padding is its ground, not an indent).
+  expect(body.filter(row => row[1]?.background === FOLDER.manila && (row[1]?.text ?? '').trim() !== '' && (row[1]?.text ?? '').startsWith(' ')).map(textOfRow)).toEqual([])
+  expect(rows.flat().every(run => run.background === undefined || [FOLDER.manila, FOLDER.key, FOLDER.chosen, FOLDER.other, FOLDER.send].includes(run.background as never))).toBe(true)
+  // No key on a tab row; [Open folder] first in the Inbox folder, the path beside it.
+  expect(tabs.every(y => (rows[y] ?? []).every(run => run.press === undefined))).toBe(true)
+  const open = rows[1]?.find(run => run.press === 'files-open-folder')
+  expect(open).toEqual({ text: ' Open folder ', colour: FOLDER.keyInk, background: FOLDER.key, isBold: true, press: 'files-open-folder' })
+  expect(textOfRow(rows[1] ?? [])).toMatch(/^  Open folder  \/Mgr\/exchange\/\s*$/)
+  // Each press is one run of runs side by side (one Button in the pane).
+  for (const row of rows) {
+    const seen = row.map(run => run.press ?? '').filter((press, k, all) => press !== '' && all[k - 1] !== press)
+    expect(new Set(seen).size).toBe(seen.length)
+  }
+  // The keys, each named as its Button, each a chip.
+  const runs = rows.flat()
+  const presses = [...new Set(runs.flatMap(run => (run.press === undefined ? [] : [run.press])))]
+  expect(presses).toEqual(['files-open-folder', 'files-in-0', 'files-in-1', 'files-in-2', 'files-choose', 'files-to-home', 'files-to-company', 'files-send'])
+  expect(runs.find(run => run.press === 'files-choose')).toMatchObject({ text: ' Choose… ', background: FOLDER.key })
+  expect(runs.find(run => run.press === 'files-to-company')).toMatchObject({ text: ' Company PC ', background: FOLDER.chosen })
+  expect(runs.find(run => run.press === 'files-to-home')).toMatchObject({ text: ' Home PC ', background: FOLDER.other })
+  expect(runs.find(run => run.press === 'files-send')).toMatchObject({ text: ' SEND ', background: FOLDER.send })
+  expect(runs.filter(run => run.press === 'files-in-1').map(run => run.text).join('')).toMatch(/^Home PC\s+09:15\s+84 KB\s+screenshot 規格… ✓$/)
+  expect(filesBoardOf(FULL_VIEW, 76).flat().filter(run => run.press === 'files-in-1').map(run => run.text).join('')).toMatch(/^Home PC\s+09:15\s+84 KB\s+screenshot 規格\.png\s+✓$/)
+  // A long result wraps by words (nothing lost); a Connection line is cut with … on one row; bad lines in rust.
+  const texts = rows.map(textOfRow)
+  expect(texts.join(' ').replace(/\s+/g, ' ')).toContain('Home PC: not reached (Home PC did not answer on port 22 (3 tries): it may be off, asleep or off the network)')
+  expect(texts.filter(text => text.includes('a long tail'))).toHaveLength(0)
+  expect(texts.filter(text => /Company PC: offline · seen 00:30 .*…/.test(text))).toHaveLength(1)
+  expect(runs.filter(run => run.text.includes('not reached')).every(run => run.colour === FOLDER.bad)).toBe(true)
+  // Nothing to send yet: no SEND; not the head: no From the PCs folder; nothing filed: "No files yet.".
+  const empty = filesBoardOf({ ...EMPTY_VIEW, waiting: undefined }, 49)
+  expect(empty.flat().some(run => run.press === 'files-send')).toBe(false)
+  expect(empty.map(textOfRow).some(text => text.includes('From the PCs'))).toBe(false)
+  expect(empty.map(textOfRow).some(text => text.includes('No files yet.'))).toBe(true)
+  // No folder known: no [Open folder].
+  expect(filesBoardOf({ ...EMPTY_VIEW, folder: undefined }, 49).flat().some(run => run.press === 'files-open-folder')).toBe(false)
+})
+
+type BoardNode = { type?: string; key?: string; props?: Record<string, unknown>; children?: unknown[] }
+
+/** The FILES board as the pane drew it: its rows of runs, a Button's runs carrying its key as `press`. */
+async function drawnBoard(pane: { findAll: (query: never) => Promise<unknown> }): Promise<BoardRun[][]> {
+  const board = ((await pane.findAll({ type: 'Box', key: 'files-board' } as never)) as BoardNode[])[0]
+  const runOf = (t: BoardNode, press?: string): BoardRun => ({
+    text: ((t.children ?? []) as unknown[]).filter(c => typeof c === 'string').join(''),
+    ...(t.props?.color === undefined ? {} : { colour: t.props.color as string }),
+    ...(t.props?.backgroundColor === undefined ? {} : { background: t.props.backgroundColor as string }),
+    ...(t.props?.weight === 'bold' ? { isBold: true } : {}),
+    ...(press === undefined ? {} : { press }),
+  })
+
+  return ((board?.children ?? []) as BoardNode[])
+    .filter(one => String(one.props?.key ?? one.key ?? '').startsWith('files-row-'))
+    .map(row => ((row.children ?? []) as BoardNode[]).flat().flatMap(one => (one.type === 'Button' ? ((one.children ?? []) as BoardNode[]).flat().map(t => runOf(t, String(one.props?.key ?? one.key ?? ''))) : [runOf(one)])))
+}
+
+test('macOS head: the FILES tab is the board at 53 and 80 columns, with no files and with three (every row as wide as the tab\'s room, the keys Buttons: Open folder, each file, Choose…, each machine); a machine pressed turns its chip blue', async ($, on) => {
+  const w = macHead(on, { ssh: () => 'OUT-END\r\n' })
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  for (let turn = 0; turn < 20; turn++) await settled()
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  for (let turn = 0; turn < 20; turn++) await settled()
+  const mountOf = (columns: number) => ({ ...PANE, viewport: { columns: 160, rows: 80 }, props: { ...PANE.props, bodyColumns: columns, scroll: { offset: 0, bodyRows: 70 } } })
+  let pane = await $.ui.mount(mountOf(53))
+  await pressFigure(pane, 'filedrop')
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+  const look = async (columns: number): Promise<{ rows: BoardRun[][]; keys: string[] }> => {
+    const one = await $.ui.mount(mountOf(columns))
+    const rows = await drawnBoard(one)
+    const keys = ((await one.findAll({ type: 'Button' } as never)) as { key?: string }[]).map(b => String(b.key ?? '')).filter(key => key.startsWith('files-'))
+    await one.unmount()
+
+    return { rows, keys }
+  }
+  for (const columns of [53, 80]) {
+    const shown = await look(columns)
+    expect(shown.rows.length).toBeGreaterThan(8)
+    expect(shown.rows.every(row => cellsOfRow(row) === columns - 4)).toBe(true)
+    expect(shown.keys).toEqual(['files-open-folder', 'files-choose', 'files-to-home', 'files-to-company'])
+    expect(shown.rows.map(textOfRow).some(text => text.includes('No files yet.'))).toBe(true)
+  }
+  const received = [
+    { at: '2026-12-24T01:01:00Z', from: 'company', name: 'notes.txt', path: '/Mgr/exchange/company/notes.txt', size: 9, sha256: HASH },
+    { at: '2026-12-24T01:15:00Z', from: 'home', name: 'screenshot-ComfyUI.png', path: '/Mgr/exchange/home/screenshot-ComfyUI.png', size: 86016, sha256: HASH },
+    { at: '2026-12-24T02:42:00Z', from: 'company', name: 'Q4-forecast.xlsx', path: '/Mgr/exchange/company/Q4-forecast.xlsx', size: 1258291, sha256: HASH },
+  ]
+  w.files.set('/Mgr/exchange/.received.jsonl', `${received.map(one => JSON.stringify(one)).join('\n')}\n`)
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  for (let turn = 0; turn < 20; turn++) await settled()
+  pane = await $.ui.mount(mountOf(80))
+  await pane.press({ key: 'files-to-company' })
+  for (let turn = 0; turn < 5; turn++) await settled()
+  await pane.unmount()
+  for (const columns of [53, 80]) {
+    const shown = await look(columns)
+    expect(shown.rows.every(row => cellsOfRow(row) === columns - 4)).toBe(true)
+    expect(shown.keys).toEqual(['files-open-folder', 'files-in-0', 'files-in-1', 'files-in-2', 'files-choose', 'files-to-home', 'files-to-company'])
+    // Newest first.
+    expect(shown.rows.flat().filter(run => run.press === 'files-in-0').map(run => run.text).join('')).toMatch(/^Company PC\s+\d\d:\d\d\s+1\.2 MB\s+Q4-forecast\.xlsx\s*✓$/)
+    expect(shown.rows.flat().find(run => run.press === 'files-to-company')?.background).toBe(FOLDER.chosen)
+    expect(shown.rows.flat().find(run => run.press === 'files-to-home')?.background).toBe(FOLDER.other)
+  }
 })

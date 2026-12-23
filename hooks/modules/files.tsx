@@ -3,12 +3,13 @@ import type { PixelIcon } from '../core/draw'
 import type { Machine } from '../core/network'
 import type { ModuleContract } from '../shell/registry'
 import type { Received, Staged } from './files/logic'
-import { AMBER, GREEN, MUTED, TRACK, here } from '../core/constants'
+import { here } from '../core/constants'
 import { readText } from '../core/config'
 import { networkNow } from '../core/roles'
 import { connectionLineOf, healthOf, lookAround, whoOf } from '../core/connection'
+import { filesBoardOf, type BoardRun, type FilesView } from './files/board'
 import { isThisMachine } from '../core/switch'
-import { fitCells, isWindowsPath, join } from '../core/util'
+import { isWindowsPath, join } from '../core/util'
 import { moduleSettingOf } from '../shell/registry'
 import { COPY_MS, RECEIVED_FILE, clearOutboxScript, exchangeDirOf, fileIdOf, hashOf, listOutboxScript, machineWordOf, noticeOf, outboxRemoteOf, pushFile, sshStep, receivedOf, runOnPc, safeNameOf, scpArgvOf, sizeTextOf, stagedOf, whyOf } from './files/logic'
 
@@ -20,16 +21,16 @@ import { COPY_MS, RECEIVED_FILE, clearOutboxScript, exchangeDirOf, fileIdOf, has
 // in each PC's outbox once a minute; any other machine stages its file for the head. Each
 // arrival is told to the manager in one line. Transport and checks: ./files/logic.tsx.
 
-/** The FILES figure: 8 × 10 pixels (as wide as the Jira tile, so four figures fit the dock), a small chest of two drawers with their handles, in the pane's muted greys. */
+/** The FILES figure (0.1.41): a folder as the Mac's Finder draws it, its tab at the top left, the back a shade darker than the front, a light lip, muted blues; 10 × 10 pixels like the people. */
 export const FILES_ICON: PixelIcon = {
-  rows: ['........', 'dddddddd', 'dDDDDDDd', 'dDDhhDDd', 'dddddddd', 'dDDDDDDd', 'dDDhhDDd', 'dddddddd', 'd......d', '........'],
-  palette: { d: '#8b93a5', D: '#4a5060', h: '#d6dae4' },
+  rows: ['..........', '.tttt.....', 'tttttttttt', 'tttttttttt', 'hhhhhhhhhh', 'ffffffffff', 'ffffffffff', 'ffffffffff', 'ffffffffff', '.dddddddd.'],
+  palette: { t: '#4a78a8', h: '#a3c6e6', f: '#6a9bcc', d: '#3d618a' },
 }
 
-/** Under the pointer: a sheet of paper rising out of the top drawer. */
+/** Under the pointer: a sheet of paper half out of the folder. */
 export const FILES_RAISED: PixelIcon = {
-  rows: ['..ww....', '.wwww...', 'dwwwwddd', 'dDDhhDDd', 'dddddddd', 'dDDDDDDd', 'dDDhhDDd', 'dddddddd', 'd......d', '........'],
-  palette: { ...FILES_ICON.palette, w: '#f4f6fb' },
+  rows: ['...wwww...', '.ttwwwww..', 'tttwwwwwtt', 'tttwwwwwtt', 'hhhhhhhhhh', 'ffffffffff', 'ffffffffff', 'ffffffffff', 'ffffffffff', '.dddddddd.'],
+  palette: { ...FILES_ICON.palette, w: '#e4e8ef' },
 }
 
 /** The module's id (its settings: dispatch.json "settings": { "filedrop": { "maxMB": … } }). */
@@ -286,13 +287,7 @@ export function drawFiles($: EngineInterface, e: RenderInput<'Pane'>, room: numb
   lookAround($, targets.filter(one => one.ssh !== undefined).map(whoOf), () => $.ui.invalidate('ui.render'))
   const machines = networkNow().machines
   const nameOf = (id: string): string => machines.find(one => one.id === id)?.name ?? id
-  const key = (name: string, label: string, colour: string, press: () => void) => (
-    <Button key={name} plain label={label} onPress={press}>
-      <Text color={colour} weight="bold">{`[${label}]`}</Text>
-    </Button>
-  )
   const inbox = state.received.slice(-10).reverse()
-  const fromCells = Math.max(4, ...inbox.map(one => nameOf(one.from).length))
   const time = (at: string): string => {
     const d = new Date(at)
     return Number.isNaN(d.getTime()) ? '' : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
@@ -325,76 +320,64 @@ export function drawFiles($: EngineInterface, e: RenderInput<'Pane'>, room: numb
     })
   }
   const waiting = Object.entries(state.waiting).filter(([, n]) => n > 0)
+  const sep = here.folder !== undefined && isWindowsPath(here.folder) ? '\\' : '/'
+  // The tab as manila folders (0.1.41): ./files/board.tsx lays it out; here its keys become Buttons.
+  const view: FilesView = {
+    inbox: inbox.map(one => ({ from: nameOf(one.from), at: time(one.at), size: sizeTextOf(one.size), name: one.name })),
+    ...(here.folder === undefined ? {} : { folder: `${exchangeDirOf(here.folder)}${sep}` }),
+    ...(state.chosen === undefined ? {} : { chosen: `${safeNameOf(state.chosen.path)} (${sizeTextOf(state.chosen.size)})` }),
+    targets: targets.map(one => ({ id: one.id, name: one.name, isChosen: state.target === one.id })),
+    canSend: state.chosen !== undefined && state.target !== undefined && !state.busy,
+    said: state.said.map(line => ({ text: line, isBad: /not |could not|failed|did not|Too large|No machine/i.test(line) })),
+    // Connection (0.1.40): per machine a file can go to, what Tailscale says and when ssh last got there.
+    connection: targets.filter(one => one.ssh !== undefined).map(one => connectionLineOf(one.name, healthOf(one.id), Date.now())),
+    ...(isHead ? { waiting: waiting.length === 0 ? 'Nothing waiting; their outboxes are looked at once a minute.' : waiting.map(([id, n]) => `${nameOf(id)}: ${n} waiting`).join(' · ') } : {}),
+  }
+  const pressOf = (press: string): { label: string; onPress: () => void } | undefined => {
+    if (press === 'files-open-folder') return { label: 'Open folder', onPress: () => void openExchange($, here.folder ?? '') }
+    if (press === 'files-choose') return { label: 'Choose…', onPress: choose }
+    if (press === 'files-send') return { label: 'SEND', onPress: send }
+    if (press.startsWith('files-to-')) {
+      const one = targets.find(target => `files-to-${target.id}` === press)
+      return one === undefined ? undefined : { label: `To ${one.name}`, onPress: () => { state.target = one.id; $.ui.invalidate('ui.render') } }
+    }
+    const file = press.startsWith('files-in-') ? inbox[Number(press.slice('files-in-'.length))] : undefined
+    return file === undefined ? undefined : { label: `Open ${file.name}`, onPress: () => void openPath($, file.path) }
+  }
+  const textOf = (run: BoardRun, k: string): RenderElement => (
+    <Text key={k} {...(run.colour === undefined ? {} : { color: run.colour })} {...(run.background === undefined ? {} : { backgroundColor: run.background })} {...(run.isBold === true ? { weight: 'bold' as const } : {})}>
+      {run.text}
+    </Text>
+  )
 
   return (
-    <Box flexDirection="column">
-      <Box flexDirection="row" columnGap={1}>
-        <Text color={MUTED} weight="bold">Inbox</Text>
-        <Text color={TRACK}>{fitCells('exchange/', Math.max(4, room - 22))}</Text>
-        {here.folder !== undefined && key('files-open-folder', 'Open folder', MUTED, () => void openExchange($, here.folder ?? ''))}
-      </Box>
-      {inbox.length === 0 && <Text color={MUTED}>No files yet.</Text>}
-      {inbox.length > 0 && <Text color={TRACK}>{fitCells(`${'From'.padEnd(fromCells)}  Time   Size     Name`, room)}</Text>}
-      {inbox.map((one, at) => (
-        <Button key={`files-in-${at}`} plain label={`Open ${one.name}`} onPress={() => void openPath($, one.path)}>
-          <Text color={MUTED}>{fitCells(`${nameOf(one.from).padEnd(fromCells)}  ${time(one.at).padEnd(5)}  ${sizeTextOf(one.size).padEnd(7)}  ${one.name}`, Math.max(8, room - 2))}</Text>
-          <Text color={GREEN}>{' ✓'}</Text>
-        </Button>
-      ))}
-      <Box marginTop={1}>
-        <Text color={MUTED} weight="bold">Send</Text>
-      </Box>
-      <Box flexDirection="row" columnGap={1}>
-        <Text color={MUTED}>File</Text>
-        {key('files-choose', 'Choose…', MUTED, choose)}
-        <Text color={state.chosen === undefined ? TRACK : MUTED}>{state.chosen === undefined ? 'none' : fitCells(`${safeNameOf(state.chosen.path)} (${sizeTextOf(state.chosen.size)})`, Math.max(8, room - 18))}</Text>
-      </Box>
-      <Box flexDirection="row" columnGap={1}>
-        <Text color={MUTED}>To  </Text>
-        {targets.length === 0 && <Text color={TRACK}>no other machine in network.json</Text>}
-        {targets.map(one => (
-          <Button
-            key={`files-to-${one.id}`}
-            plain
-            label={`To ${one.name}`}
-            onPress={() => {
-              state.target = one.id
-              $.ui.invalidate('ui.render')
-            }}
-          >
-            <Text color={state.target === one.id ? GREEN : MUTED}>{`${state.target === one.id ? '(•)' : '( )'} ${one.name}`}</Text>
-          </Button>
-        ))}
-        {state.chosen !== undefined && state.target !== undefined && !state.busy && key('files-send', 'SEND', GREEN, send)}
-      </Box>
-      {state.said.map((line, at) => (
-        <Text key={`files-said-${at}`} color={/not |could not|failed|did not|Too large|No machine/i.test(line) ? AMBER : MUTED} wrap="wrap">
-          {line}
-        </Text>
-      ))}
-      {/* Connection (0.1.40): per machine a file can go to, what Tailscale says and when ssh last got there. */}
-      {targets.some(one => one.ssh !== undefined) && (
-        <Box marginTop={1} flexDirection="column">
-          <Text color={MUTED} weight="bold">Connection</Text>
-          {targets
-            .filter(one => one.ssh !== undefined)
-            .map(one => {
-              const line = connectionLineOf(one.name, healthOf(one.id), Date.now())
+    <Box key="files-board" flexDirection="column">
+      {filesBoardOf(view, room).map((runs, y) => {
+        // Runs of one key side by side are one Button.
+        const groups: { press?: string; runs: BoardRun[] }[] = []
+        for (const run of runs) {
+          const last = groups.at(-1)
+          if (last !== undefined && run.press !== undefined && last.press === run.press) last.runs.push(run)
+          else groups.push({ ...(run.press === undefined ? {} : { press: run.press }), runs: [run] })
+        }
 
-              return (
-                <Text key={`files-conn-${one.id}`} color={line.isBad ? AMBER : TRACK} wrap="truncate">
-                  {line.text}
-                </Text>
+        return (
+          <Box key={`files-row-${y}`} flexDirection="row">
+            {groups.map((group, g) => {
+              const key = group.press === undefined ? undefined : pressOf(group.press)
+              const texts = group.runs.map((run, r) => textOf(run, `files-${y}-${g}-${r}`))
+
+              return key === undefined || group.press === undefined ? (
+                texts
+              ) : (
+                <Button key={group.press} plain label={key.label} onPress={key.onPress}>
+                  {texts}
+                </Button>
               )
             })}
-        </Box>
-      )}
-      {isHead && (
-        <Box marginTop={1} flexDirection="column">
-          <Text color={MUTED} weight="bold">From the PCs</Text>
-          <Text color={TRACK} wrap="wrap">{waiting.length === 0 ? 'Nothing waiting; their outboxes are looked at once a minute.' : waiting.map(([id, n]) => `${nameOf(id)}: ${n} waiting`).join(' · ')}</Text>
-        </Box>
-      )}
+          </Box>
+        )
+      })}
     </Box>
   )
 }

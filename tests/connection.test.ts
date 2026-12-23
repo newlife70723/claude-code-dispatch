@@ -100,5 +100,7 @@ test('the Connection line (pure): a machine\'s name, what Tailscale says (online
   const ok = Date.parse('2026-12-24T00:36:58+08:00')
   expect(connectionLineOf('Home PC', { ...(home === undefined ? {} : { peer: home }), checkedAt: NOW, lastOk: ok }, NOW)).toEqual({ text: `Home PC: online · direct · ok ${whenTextOf(new Date(ok).toISOString(), NOW)}`, isBad: false })
   expect(connectionLineOf('Lab PC', undefined, NOW)).toEqual({ text: 'Lab PC: not looked at yet · no ok yet', isBad: false })
+  // No Tailscale here (or not read yet) but ssh got there: said so, not "not looked at".
+  expect(connectionLineOf('Lab PC', { lastOk: ok }, NOW).text).toMatch(/^Lab PC: Tailscale not read · ok \d\d:\d\d$/)
   expect(connectionLineOf('Lab PC', { checkedAt: NOW, cause: 'Lab PC refused the key (Permission denied): …' }, NOW)).toEqual({ text: 'Lab PC: not on Tailscale · no ok yet', isBad: true })
 })
