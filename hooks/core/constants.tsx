@@ -318,8 +318,10 @@ export const LINE_CAP = 300
 export const ASK_CAP = 5
 
 /**
- * The writing rule every manager, executor and the secretary follow (0.1.30): a table's cells wrap into an unreadable
- * block in a terminal once one holds a sentence, so a table is for short cells only.
+ * The writing rule every manager, executor and the secretary follow (0.1.35; 0.1.30 had tables for short cells only):
+ * Claude Code draws no line between a Markdown table's rows, so a wrapped cell blurs into the next row. In chat a table
+ * is drawn with box characters in a code block, a line between every row; files for the person keep plain tables for
+ * short cells.
  */
 export const TABLE_RULE =
-  'Tables only for short cells (names, states, numbers, paths, yes/no). Anything a sentence long or more goes in a numbered or bulleted list instead: a bold heading line per item, the explanation under it. This holds in chat, reports, details files and every file you write for the person.'
+  'Markdown tables are not used in chat: Claude Code draws no line between rows, so a wrapped cell blurs into the next row. Where a table helps, draw it inside a code block with box characters and a line between every row (┌─┬─┐ │ ├─┼─┤ └─┴─┘, ═ under the header: ╞═╪═╡), each column padded by display width (a CJK character counts 2), at most about 80 columns wide. Where it would be wider, or any cell is longer than a short phrase, use a numbered or bulleted list instead: a bold heading line per item, the details under it. Files for the person (reports, details files) may keep plain Markdown tables, only for short cells (names, states, numbers, paths, yes/no); anything a sentence long there goes in such a list too.'

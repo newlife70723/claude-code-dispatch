@@ -203,7 +203,7 @@ export function managerRules(folder: string, model: ExecutorModel, mode: Executo
     `A message that starts with "[<id>]" or "[<id>][<n>]" (pressing a task's name on its card, or a tag line in the conversation, puts that in front of the prompt) is for that task. Admin work (see Admin work and task work) you answer yourself, and note it in the task's progress.md where it changes something. Task work: send the rest to its executor with ${isSession ? `${send} (it wakes a stopped one; where the task has none, start one with the message)` : 'SendMessage (if it is gone: resume it by its recorded id; if that fails, start a new one on the folder with the message, and record its id as in step 5)'}. ${isSession ? 'Update its Waiting on; the mod sets running once the message is delivered.' : 'Update the row (status, waiting on, updated).'} An id that names no task: ask the person which task they mean.`,
     '',
     '## Writing',
-    `- ${TABLE_RULE} Relay an executor's table the same way where its cells are sentences.`,
+    `- ${TABLE_RULE} Relay an executor's table the same way: a box table in a code block, or a list where its cells are sentences.`,
     '',
     "The person's own rules are in this folder's CLAUDE.md: put them into every brief's constraints.",
     '',

@@ -1813,11 +1813,15 @@ test('session mode (the default): the manager starts and messages executors thro
   const executor = files.get('C:\\Mgr\\.dispatch\\executor.md') ?? ''
   expect(executor).toContain('You are an executor.')
   expect(executor).toContain('## You run as a Claude session of your own')
-  // 0.1.30: the writing rule (tables only for short cells; sentences in lists) in the manager's rules and the executor's, on the files written.
-  expect(rules).toContain(`## Writing\n- ${TABLE_RULE}`)
+  // 0.1.35: the writing rule (0.1.30's, its tables now box tables in chat) in the manager's rules and the executor's, on the files written.
+  expect(rules).toContain(`## Writing\n- ${TABLE_RULE} Relay an executor's table the same way: a box table in a code block, or a list where its cells are sentences.`)
   expect(executor).toContain(`Writing: ${TABLE_RULE}`)
-  expect(TABLE_RULE).toContain('Tables only for short cells (names, states, numbers, paths')
-  expect(TABLE_RULE).toContain('goes in a numbered or bulleted list instead: a bold heading line per item, the explanation under it')
+  expect(TABLE_RULE).toContain('Markdown tables are not used in chat: Claude Code draws no line between rows')
+  expect(TABLE_RULE).toContain('draw it inside a code block with box characters and a line between every row (┌─┬─┐ │ ├─┼─┤ └─┴─┘, ═ under the header: ╞═╪═╡)')
+  expect(TABLE_RULE).toContain('padded by display width (a CJK character counts 2), at most about 80 columns wide')
+  expect(TABLE_RULE).toContain('use a numbered or bulleted list instead: a bold heading line per item, the details under it')
+  expect(TABLE_RULE).toContain('Files for the person (reports, details files) may keep plain Markdown tables, only for short cells')
+  expect(TABLE_RULE).not.toContain('Tables only for short cells')
   // Several repos: plans as lists, one unit; the manager lists the repos numbered under the Repo line.
   expect(executor).toContain('writes commit-plan.json as a list, one such object per repo')
   expect(executor).toContain('all or none')
