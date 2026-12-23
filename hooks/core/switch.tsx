@@ -100,7 +100,10 @@ export function switchableNow(): Set<string> {
   return new Set(networkNow().machines.filter(one => one.manager !== undefined && one.ssh !== undefined && !isThisMachine(one) && attachArgvOf(one.ssh, one.manager) !== undefined).map(one => one.id))
 }
 
-const switches = { said: [] as string[], old: undefined as { id: string; ids: string[] } | undefined }
+const switches = { said: [] as string[], old: undefined as { id: string; ids: string[] } | undefined, busy: new Set<string>() }
+
+/** The ssh check's limit (0.1.33): the PC's check stops waiting CHECK_BUDGET_S after it starts, so it ends well within it. */
+export const SWITCH_CHECK_MS = 75_000
 
 /** What the last ⇄ SWITCH did, a line. */
 export const switchedNow = (): string[] => switches.said
@@ -141,6 +144,23 @@ export async function openSwitch($: EngineInterface, id: string): Promise<boolea
   if (!switchableNow().has(id)) return false
   const machine = networkNow().machines.find(one => one.id === id)
   if (machine?.ssh === undefined || machine.manager === undefined) return false
+  // One at a time a machine (0.1.33): a click while its check runs does nothing more (on 2026-12-23 clicks during a long
+  // check each woke the manager again).
+  if (switches.busy.has(id)) {
+    switches.said = [`${machine.name}: still checking its manager…`]
+
+    return true
+  }
+  switches.busy.add(id)
+  try {
+    return await checkAndAttach($, id, machine)
+  } finally {
+    switches.busy.delete(id)
+  }
+}
+
+async function checkAndAttach($: EngineInterface, id: string, machine: Machine): Promise<boolean> {
+  if (machine.ssh === undefined || machine.manager === undefined) return false
   switches.old = undefined
   // Windows: the manager in the desktop session first (woken there by a task where it does not run); the window attaches to that session.
   let target = machine.manager
@@ -148,7 +168,7 @@ export async function openSwitch($: EngineInterface, id: string): Promise<boolea
     const argv = scriptArgvOf(machine.ssh)
     if (argv === undefined) return false
     switches.said = [`${machine.name}: checking its manager…`]
-    const ran = await $.process.run(argv, { stdin: prepareScriptOf(machine.manager), timeoutMs: 90_000 }).catch((error: unknown) => ({ exitCode: -1, stdout: '', stderr: error instanceof Error ? error.message : String(error) }))
+    const ran = await $.process.run(argv, { stdin: prepareScriptOf(machine.manager), timeoutMs: SWITCH_CHECK_MS }).catch((error: unknown) => ({ exitCode: -1, stdout: '', stderr: error instanceof Error ? error.message : String(error) }))
     const prepared = preparedOf(ran.stdout)
     markReach(id, ran.exitCode)
     if (prepared === undefined || 'why' in prepared) {

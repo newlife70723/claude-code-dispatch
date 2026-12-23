@@ -3,7 +3,8 @@
 
 import { expect } from 'claude-code/testing'
 import { HEAD_LABEL, NODE_LABEL, freedOf, layoutOf, listLinesOf, machineLineOf, mapCellsOf, networkOf, rolesOf } from '../hooks/core/network'
-import { STDIN_RUNNER, attachScriptOf, encodedOf, installScriptOf, prepareScriptOf, removeScriptOf, uninstallScriptOf, wakeScriptOf } from '../hooks/core/desktop'
+import { CHECK_BUDGET_S, STDIN_RUNNER, attachScriptOf, encodedOf, installScriptOf, prepareScriptOf, removeScriptOf, uninstallScriptOf, wakeScriptOf } from '../hooks/core/desktop'
+import { SWITCH_CHECK_MS } from '../hooks/core/switch'
 import { attachArgvOf, isManagerName, preparedOf, removeKeyOf, scriptArgvOf, switchKeyOf, switchTo, switchableNow, windowArgvsOf } from '../hooks/core/switch'
 import { SWITCH_LABEL } from '../hooks/core/network'
 import { ACCEPT_KEY, SYNC_KEY, forgetHost, acceptRoles, base64Of, encodedCommandOf, isSelfCompany, readRoles, syncArgvOf, syncRoles } from '../hooks/core/roles'
@@ -402,6 +403,29 @@ test('the switch (pure): network.json gives each machine its manager session nam
   expect(nas[key]?.[centre]?.ch).toBe(' ')
 })
 
+test('0.1.33: a click on a Windows PC while its check still runs checks nothing more (each such click once woke the manager again, 2026-12-23); once it ends, the next click checks again', async ($, on) => {
+  const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro', ssh: () => ({ code: 0, out: 'SWITCH-NO company-manager did not wake in the desktop session (a one-off task): is the person logged on at the PC?\r\n' }) })
+  w.setRoles(MANAGED)
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
+  for (let turn = 0; turn < 20; turn++) await settled()
+  // The hooks run in the engine's own copy of the mod: the presses go through the pane, as the person's would.
+  let pane = await mountMap($)
+  const checks = () => w.ran.filter(one => one.argv[0] === 'ssh').length
+  const first = pane.press({ key: switchKeyOf('company') })
+  const second = pane.press({ key: switchKeyOf('company') })
+  await Promise.all([first, second])
+  for (let turn = 0; turn < 10; turn++) await settled()
+  expect(checks()).toBe(1)
+  await pane.unmount()
+  pane = await mountMap($)
+  await pane.press({ key: switchKeyOf('company') })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  expect(checks()).toBe(2)
+  await pane.unmount()
+})
+
 test('macOS head: ⇄ SWITCH under the Home and Company PCs (manager and ssh given), none under this Mac; pressed on a Windows PC, its manager is checked over SSH first (the script on stdin; woken in its desktop by a task, never started over SSH), then a window opens on that session (Ghostty, else Terminal); a refusal is said and opens nothing; old entries get REMOVE; no host name or no manager: no switch', async ($, on) => {
   const ran: string[][] = []
   let isGhostty = true
@@ -483,7 +507,9 @@ test('the desktop session (pure): nothing reached over SSH starts a session; the
   // (What it says to the person is in quotes: run at the PC.)
   expect(prepare.replace(/'[^']*'|"[^"]*"/g, '')).not.toMatch(/claude (--bg|attach)/)
   expect(prepare).toContain("at the PC, in the manager folder, run: claude --bg --name company-manager")
-  expect(prepare).toContain("Start-ScheduledTask -TaskName 'dispatch-wake-company-manager'")
+  // 0.1.33: always a one-off task with this wake script, never the at-logon task (it may hold an older script).
+  expect(prepare).not.toContain("Start-ScheduledTask -TaskName 'dispatch-wake-company-manager'")
+  expect(prepare).toContain('Start-ScheduledTask -TaskName $n')
   expect(prepare).toContain('-LogonType Interactive -RunLevel Limited')
   expect(prepare).toContain('Unregister-ScheduledTask -TaskName $n -Confirm:$false')
   expect(prepare).toContain(`-EncodedCommand ${encodedOf(wakeScriptOf('company-manager'))}`)
@@ -496,8 +522,26 @@ test('the desktop session (pure): nothing reached over SSH starts a session; the
   const wake = wakeScriptOf('company-manager')
   expect(wake).toContain('if ($d -and $d.s -eq 0) { exit }')
   expect(wake).toContain('if ($m.Count -eq 0 -or @(DispatchRunning $d $m).Count -gt 0) { exit }')
-  expect(wake).toContain('Set-Location -LiteralPath $m[0].cwd')
-  expect(wake).toContain('claude --bg --resume $m[0].sessionId')
+  // 0.1.33: never a resume of a session that runs (that starts a copy, as four did on 2026-12-23): the service's list
+  // and claude agents (asked in the desktop session) both say none of that name runs; then the manager's own
+  // conversation (the largest transcript, else the oldest), never simply the newest entry.
+  expect(wake).toContain("$live = @(try { claude agents --json 2>$null | Out-String | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_.name -eq 'company-manager' } } catch { })")
+  expect(wake).toContain('if ($live.Count -gt 0) { exit }')
+  expect(wake.indexOf('if ($live.Count -gt 0) { exit }')).toBeLessThan(wake.indexOf('claude --bg --resume'))
+  expect(wake).toContain('$e = DispatchPick $m')
+  expect(wake).toContain('Set-Location -LiteralPath $e.cwd')
+  expect(wake).toContain('claude --bg --resume $e.sessionId')
+  expect(wake).not.toContain('$m[0].sessionId')
+  expect(wake.match(/claude --bg/g)).toHaveLength(1)
+  for (const script of [prepare, wake]) {
+    expect(script).toContain("Sort-Object @{ Expression = { DispatchSize $_ }; Descending = $true }, @{ Expression = { $_.createdAt }; Descending = $false }")
+    expect(script).toContain("Join-Path $_.FullName ($e.sessionId + '.jsonl')")
+  }
+  // The attach goes to the manager's own conversation of those running, and the check answers by its own clock.
+  expect(prepare).toContain('$c = DispatchPick @(DispatchRunning $d $m)')
+  expect(prepare).toContain('$t0 = Get-Date')
+  expect(prepare).toContain(`$until = $t0.AddSeconds(${CHECK_BUDGET_S})`)
+  expect(CHECK_BUDGET_S * 1000 + 30_000).toBeLessThanOrEqual(SWITCH_CHECK_MS)
   // The person's at-logon task, and its removal.
   const install = installScriptOf('company-manager')
   expect(install).toContain('New-ScheduledTaskTrigger -AtLogOn')
