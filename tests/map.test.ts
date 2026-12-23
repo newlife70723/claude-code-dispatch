@@ -13,10 +13,10 @@ import { GEAR_ICON, escapeTargetOf } from '../hooks/manager/settings'
 import { isCloseBack } from '../hooks/manager/map'
 import { pixelLinesOf } from '../hooks/core/draw'
 import { pageOf, blockLayoutOf, blockMachinesOf, blockTextOf, centredOf } from '../hooks/manager/mapblock'
-import { clickedOf, counterOf, cutRunsOf, pageStepOf, targetAtOf, walkOf } from '../hooks/manager/mapblockclient'
+import { clickedOf, counterOf, cutRunsOf, pageStepOf, targetAtOf } from '../hooks/manager/mapblockclient'
 import type { Files } from './helpers'
 import { figureKeysOf, figuresOf, pressFigure } from './helpers'
-import { figureAtOf, figureClickedOf, figureWalkOf } from '../hooks/shell/figureclient'
+import { figureAtOf, figureClickedOf } from '../hooks/shell/figureclient'
 import { MANAGER_ICON, MANAGER_RAISED } from '../hooks/manager/view'
 import { SECRETARY_ICON, SECRETARY_RAISED } from '../hooks/modules/secretary'
 import { test, RUN, PANE as SMALL_PANE, viewTo, engine, briefFiles, settled, lastOpen } from './helpers'
@@ -679,7 +679,7 @@ test('the MAP block (pure): one machine a page (0.1.23; a page\'s drawing lays a
   expect(blockTextOf(one.pages[0]?.rows ?? []).split('\n')[6]?.trim()).toBe('★ MacBook')
 })
 
-test('the MAP block\'s clicks (pure): what is under the press: ‹ or › at the sides (where they show), else a machine of the page shown, by its place among all; a release within a few cells is a click, a longer drag or a press outside none; ‹ › wrap; ← → walk the machines', () => {
+test('the MAP block\'s clicks (pure): what is under the press: ‹ or › at the sides (where they show), else a machine of the page shown, by its place among all; a release within a few cells is a click, a longer drag or a press outside none; ‹ › wrap', () => {
   const page = (ids: string[], first: number) => ({ rows: [], columns: ids.map((id, at) => ({ id, at: first + at, from: at * 20, to: at * 20 + 20, canSwitch: true, isHere: false, hereText: '' })) })
   const props = { pages: [page(['mac', 'home'], 0), page(['company'], 2)], arrows: true, width: 45 }
   expect(targetAtOf(props, 0, 0, 3)).toEqual({ kind: 'prev' })
@@ -695,13 +695,9 @@ test('the MAP block\'s clicks (pure): what is under the press: ‹ or › at the
   expect(clickedOf(props, 0, undefined, { x: 25, y: 2 })).toBeUndefined()
   expect(pageStepOf(2, 1, 1)).toBe(0)
   expect(pageStepOf(2, 0, -1)).toBe(1)
-  expect(walkOf(3, undefined, 'right')).toBe(0)
-  expect(walkOf(3, 2, 'right')).toBe(0)
-  expect(walkOf(3, 0, 'left')).toBe(2)
-  expect(walkOf(0, undefined, 'right')).toBeUndefined()
 })
 
-test('macOS head: the MAP block in the DISPATCH pane: a click on the Company PC (with a small move) does what ⇄ SWITCH does, a drag nothing, a click on this Mac only "you are here"; ← → and Enter too; an ssh that cannot connect turns that machine dim; [⤢ Expand] opens the NETWORK view', async ($, on) => {
+test('macOS head: the MAP block in the DISPATCH pane: a click on the Company PC (with a small move) does what ⇄ SWITCH does, a drag nothing, a click on this Mac only "you are here"; no keys (0.1.28); an ssh that cannot connect turns that machine dim; [⤢ Expand] opens the NETWORK view', async ($, on) => {
   const ran: string[][] = []
   const answers: Record<string, { code: number; out: string }> = { 'Eric@100.121.7.107': { code: 0, out: 'SWITCH-OK 1a2b3c4d\r\n' }, 'wei@100.109.9.36': { code: 255, out: '' } }
   const w = world($, on, {
@@ -746,10 +742,15 @@ test('macOS head: the MAP block in the DISPATCH pane: a click on the Company PC 
   expect(sshes()).toHaveLength(1)
   expect(sshes()[0]?.stdin).toBe(prepareScriptOf('company-manager'))
   expect(ran[0]?.slice(0, 6)).toEqual(['open', '-na', 'Ghostty', '--args', '--title=Company PC manager', '-e'])
-  // The keys: → lights the Mac, → the Home PC, Enter switches to it; its ssh cannot connect (255): no window, and it turns dim.
-  await pane.key({ key: 'right', in: 'map-block' })
-  await pane.key({ key: 'right', in: 'map-block' })
-  await pane.key({ key: 'return', in: 'map-block' })
+  // Keys do nothing (0.1.28: the block takes none, so a click leaves the keyboard with the prompt).
+  for (const key of ['right', 'right', 'return']) await pane.key({ key, in: 'map-block' }).catch(() => undefined)
+  await wait()
+  expect(sshes()).toHaveLength(1)
+  // ‹ again shows the Home PC; a click on it: its ssh cannot connect (255): no window, and it turns dim.
+  await pane.pointer({ type: 'down', x: 0, y: 3, button: 'left', in: 'map-block' })
+  await pane.pointer({ type: 'up', x: 0, y: 3, button: 'left', in: 'map-block' })
+  await pane.pointer({ type: 'down', x: 24, y: 2, button: 'left', in: 'map-block' })
+  await pane.pointer({ type: 'up', x: 24, y: 2, button: 'left', in: 'map-block' })
   await wait()
   expect(sshes()).toHaveLength(2)
   expect(ran).toHaveLength(1)
@@ -766,7 +767,7 @@ test('macOS head: the MAP block in the DISPATCH pane: a click on the Company PC 
   await pane.unmount()
 })
 
-test('macOS head: the MAP block at the default dock width: on top of the DISPATCH pane\'s content, above the notes and tasks (the folder is in SETTINGS); one machine a page (0.1.23) with ‹ ›; › (a tap with a small move) twice shows the Company PC, a click on it switches; ← walks back and the page follows; Enter on the Home PC switches to it', async ($, on) => {
+test('macOS head: the MAP block at the default dock width: on top of the DISPATCH pane\'s content, above the notes and tasks (the folder is in SETTINGS); one machine a page (0.1.23) with ‹ ›; › (a tap with a small move) twice shows the Company PC, a click on it switches; it takes no keys (0.1.28): ← and Enter do nothing', async ($, on) => {
   const ran: string[][] = []
   const w = world($, on, {
     mac: true,
@@ -811,12 +812,10 @@ test('macOS head: the MAP block at the default dock width: on top of the DISPATC
   await pane.pointer({ type: 'up', x: 30, y: 2, button: 'left', in: 'map-block' })
   await wait()
   expect(titles()).toEqual(['--title=Company PC manager', '--title=Home PC manager'])
-  // Keys: ← from none lights the last (the Company PC, page 2), ← again the Home PC (page 1), Enter switches to it.
-  await pane.key({ key: 'left', in: 'map-block' })
-  await pane.key({ key: 'left', in: 'map-block' })
-  await pane.key({ key: 'return', in: 'map-block' })
+  // 0.1.28: the block takes no keys, so a click leaves the keyboard with the prompt: ← ← Enter (which once switched to the Home PC) do nothing.
+  for (const key of ['left', 'left', 'return', ' ']) await pane.key({ key, in: 'map-block' }).catch(() => undefined)
   await wait()
-  expect(titles()).toEqual(['--title=Company PC manager', '--title=Home PC manager', '--title=Home PC manager'])
+  expect(titles()).toEqual(['--title=Company PC manager', '--title=Home PC manager'])
   await pane.unmount()
 })
 
@@ -1007,7 +1006,6 @@ test('0.1.26: the figures are one Client (no Button for the terminal to invert):
   expect(figureClickedOf(props, { x: 3, y: 2 }, { x: 5, y: 3 })).toBe(0)
   expect(figureClickedOf(props, { x: 3, y: 2 }, { x: 20, y: 2 })).toBeUndefined()
   expect(figureClickedOf(props, undefined, { x: 30, y: 1 })).toBe(2)
-  expect([figureWalkOf(3, undefined, 'right'), figureWalkOf(3, 2, 'right'), figureWalkOf(3, 0, 'left'), figureWalkOf(3, 1, 'return')]).toEqual([0, 0, 2, 1])
   // The raised frames: as tall and as wide as the figures; the hand where the figure has none.
   expect([MANAGER_RAISED.rows.length, SECRETARY_RAISED.rows.length]).toEqual([MANAGER_ICON.rows.length, SECRETARY_ICON.rows.length])
   expect(MANAGER_RAISED.rows.every(row => row.length === 12) && SECRETARY_RAISED.rows.every(row => row.length === 9)).toBe(true)
@@ -1083,4 +1081,32 @@ test('0.1.27: coming back from NETWORK gives the dock the width it had: every op
   await $.command.run({ command: 'dispatch', args: 'mousetest', ...RUN })
   await wait()
   expect(lastOpen).toMatchObject({ id: 'dispatch', columns: 61 })
+})
+
+test('0.1.28: the figure row takes no keys, so a figure clicked from the full window leaves the keyboard with the prompt: → and Enter sent to it press nothing, while a click on the Secretary still brings the pane back to the dock on her tab', async ($, on) => {
+  const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro' })
+  w.setRoles(SETUP)
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  const wait = async (): Promise<void> => {
+    for (let turn = 0; turn < 20; turn++) await settled()
+  }
+  await wait()
+  await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
+  await wait()
+  let pane = await $.ui.mount(MAP)
+  // Keys sent to the row: a row that listened would light the Manager on → and press him on Enter (back to the dock).
+  const before = lastOpen
+  for (const key of ['right', 'return', ' ']) await pane.key({ key, in: 'figure-row' }).catch(() => undefined)
+  await wait()
+  expect(lastOpen).toBe(before)
+  // A click on the Secretary: back to the dock, her tab chosen.
+  await pressFigure(pane, 'secretary')
+  await wait()
+  await pane.unmount()
+  expect(lastOpen).toMatchObject({ id: 'dispatch', title: 'DISPATCH' })
+  expect(lastOpen?.placement).toBeUndefined()
+  pane = await $.ui.mount(TALL)
+  expect((await figuresOf(pane)).find(one => one.id === 'secretary')).toBeDefined()
+  await pane.unmount()
 })

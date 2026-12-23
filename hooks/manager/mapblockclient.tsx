@@ -5,9 +5,12 @@
 // from its press to its release, so a click never selects text; as the DISPATCH ⇄ NETWORK bar
 // (switchbar.tsx), a release within a few cells of its press is a click on what it went down on:
 // a machine, or ‹ / › where not every machine fits (they page through the rest, wrapping).
-// Pointing at a machine that can be clicked lights its name; the keys ← / → walk the machines
-// (the page follows) and Enter or space clicks the one lit. A click on this machine flashes
+// Pointing at a machine that can be clicked lights its name. A click on this machine flashes
 // "you are here"; on another, the hooks module opens ⇄ SWITCH's window.
+//
+// It listens for no keys (0.1.28): a Client that does is handed the keyboard by a click and keeps
+// it, typed text included, until Escape or a click elsewhere, so after ‹, › or a machine the prompt
+// took no keys. Without a key listener a click leaves the keyboard with the prompt.
 import type { ClientModule, ClientPointerEvent } from 'claude-code'
 
 /** One run of a row: its text, colours, which machine of its page it belongs to (-1: none) and what part it is. */
@@ -58,15 +61,6 @@ export function clickedOf(props: Pick<BlockProps, 'pages' | 'arrows' | 'width'>,
 /** The page after a step of ‹ (-1) or › (+1), wrapping. */
 export const pageStepOf = (pages: number, page: number, step: number): number => (pages <= 0 ? 0 : (((page + step) % pages) + pages) % pages)
 
-/** The machine the keys light next: ← and → walk them (wrapping), from none to the first or last. */
-export function walkOf(count: number, from: number | undefined, key: string): number | undefined {
-  if (count === 0) return undefined
-  if (key === 'right' || key === 'down') return from === undefined ? 0 : (from + 1) % count
-  if (key === 'left' || key === 'up') return from === undefined ? count - 1 : (from - 1 + count) % count
-
-  return from
-}
-
 /** The page counter, " 2 / 3" (a cell before it), at the right end of the tag row; none with one page. */
 export const counterOf = (page: number, pages: number): string => (pages > 1 ? ` ${page + 1} / ${pages}` : '')
 
@@ -95,7 +89,6 @@ const MapBlock: ClientModule<BlockProps, BlockState> = (props, surface) => {
   const pages = Math.max(1, props.pages.length)
   const page = Math.min(state.page ?? 0, pages - 1)
   const all = props.pages.flatMap(one => one.columns)
-  const pageOfMachine = (at: number): number => Math.min(pages - 1, Math.floor(at / Math.max(1, props.perPage)))
   const act = (target: BlockTarget): void => {
     const now = surface.state ?? {}
     if (target === undefined) return
@@ -132,17 +125,6 @@ const MapBlock: ClientModule<BlockProps, BlockState> = (props, surface) => {
       const hover = one !== undefined && (one.canSwitch || one.isHere) ? one.at : undefined
       if (hover !== now.hover) surface.setState({ ...now, hover })
     } else if (event.type === 'leave' && now.hover !== undefined) surface.setState({ ...now, hover: undefined })
-  })
-  surface.onKey(event => {
-    const now = surface.state ?? {}
-    if (event.key === 'return' || event.key === ' ' || event.key === 'space') {
-      if (now.hover !== undefined) act({ kind: 'machine', at: now.hover })
-
-      return
-    }
-    const next = walkOf(all.length, now.hover, event.key)
-    // The page follows the machine lit.
-    if (next !== now.hover) surface.setState({ ...now, hover: next, page: next === undefined ? now.page : pageOfMachine(next) })
   })
   const arrowOf = (glyph: string, y: number, key: string) => (
     <Text key={key} color="#c8d8ff" weight="bold">

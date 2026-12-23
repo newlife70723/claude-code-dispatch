@@ -7,8 +7,12 @@
 // the pointer from its press to its release, so a click never selects text, and a release within
 // a few cells of its press is a click on the figure it went down on. A release with no press
 // before it (a trackpad tap whose press got lost, as the mouse test showed) counts as a click on
-// the figure under it. ← / → walk the figures and Enter or space presses the one lit. A press is
-// posted to the hooks module ({ figure: id }), which does what the figure's key did.
+// the figure under it. A press is posted to the hooks module ({ figure: id }), which does what the
+// figure's key did.
+//
+// It listens for no keys (0.1.28): a Client that does is handed the keyboard by a click and keeps
+// it, typed text included, until Escape or a click elsewhere, so after a figure the prompt took no
+// keys. Without a key listener a click leaves the keyboard where it was: with the prompt.
 import type { ClientModule, ClientPointerEvent } from 'claude-code'
 import type { IconRun } from '../core/draw'
 
@@ -40,15 +44,6 @@ export function figureClickedOf(props: Pick<FigureProps, 'figures' | 'width' | '
   return figureAtOf(props, down.x, down.y)
 }
 
-/** ← / → from the figure lit (none: the first or the last), wrapping. */
-export function figureWalkOf(count: number, now: number | undefined, key: string): number | undefined {
-  if (count === 0) return undefined
-  if (key === 'right') return now === undefined ? 0 : (now + 1) % count
-  if (key === 'left') return now === undefined ? count - 1 : (now - 1 + count) % count
-
-  return now
-}
-
 const FigureRow: ClientModule<FigureProps, FigureState> = (props, surface) => {
   const { Box, Text } = surface.elements
   const state = surface.state ?? {}
@@ -67,16 +62,6 @@ const FigureRow: ClientModule<FigureProps, FigureState> = (props, surface) => {
       const hover = figureAtOf(props, event.x, event.y)
       if (hover !== now.hover) surface.setState({ ...now, hover })
     } else if (event.type === 'leave' && now.hover !== undefined) surface.setState({ ...now, hover: undefined })
-  })
-  surface.onKey(event => {
-    const now = surface.state ?? {}
-    if (event.key === 'return' || event.key === ' ' || event.key === 'space') {
-      press(now.hover)
-
-      return
-    }
-    const next = figureWalkOf(props.figures.length, now.hover, event.key)
-    if (next !== now.hover) surface.setState({ ...now, hover: next })
   })
 
   return (
