@@ -3,9 +3,9 @@
 
 import { expect } from 'claude-code/testing'
 import { HEAD_LABEL, NODE_LABEL, freedOf, layoutOf, listLinesOf, machineLineOf, mapCellsOf, networkOf, rolesOf } from '../hooks/core/network'
-import { CHECK_BUDGET_S, STDIN_RUNNER, attachScriptOf, encodedOf, installScriptOf, prepareScriptOf, removeScriptOf, uninstallScriptOf, wakeScriptOf } from '../hooks/core/desktop'
+import { CHECK_BUDGET_S, PIECE_CHARS, REMOVE_WATCHDOG_S, SWITCH_WATCHDOG_S, scriptCommandsOf, switchLogOf, watchdogPs, attachScriptOf, encodedOf, installScriptOf, prepareScriptOf, removeScriptOf, uninstallScriptOf, wakeScriptOf } from '../hooks/core/desktop'
 import { SWITCH_CHECK_MS } from '../hooks/core/switch'
-import { attachArgvOf, isManagerName, preparedOf, removeKeyOf, scriptArgvOf, switchKeyOf, switchTo, switchableNow, windowArgvsOf } from '../hooks/core/switch'
+import { attachArgvOf, isManagerName, preparedOf, removeKeyOf, scriptArgvsOf, switchKeyOf, switchTo, switchableNow, windowArgvsOf } from '../hooks/core/switch'
 import { SWITCH_LABEL } from '../hooks/core/network'
 import { ACCEPT_KEY, SYNC_KEY, forgetHost, acceptRoles, base64Of, encodedCommandOf, isSelfCompany, readRoles, syncArgvOf, syncRoles } from '../hooks/core/roles'
 import { here } from '../hooks/core/constants'
@@ -143,6 +143,22 @@ function world($: Parameters<Parameters<typeof test>[1]>[0], on: Parameters<Para
   const file = options.mac === true ? '/Mgr/network.json' : 'C:\\Mgr\\network.json'
 
   return { files, store, opened, ran, folder, file, setRoles: (roles: unknown) => files.set(file, JSON.stringify(roles)) }
+}
+
+/** The scripts the ssh calls carried to a Windows PC (0.1.34: in pieces on the command line), each decoded whole, in order. */
+function sentScripts(ran: { argv: string[] }[]): string[] {
+  const out: string[] = []
+  let bytes: number[] = []
+  for (const one of ran.filter(call => call.argv[0] === 'ssh')) {
+    const command = one.argv.at(-1) ?? ''
+    const piece = /FromBase64String\('([A-Za-z0-9+/=]+)'\)/.exec(command)?.[1]
+    if (piece === undefined) continue
+    if (command.includes("'Create'")) bytes = []
+    bytes.push(...[...atob(piece)].map(char => char.charCodeAt(0)))
+    if (command.includes('Invoke-Expression ([IO.File]::ReadAllText(')) out.push(new TextDecoder().decode(new Uint8Array(bytes)))
+  }
+
+  return out
 }
 
 const texts = async (pane: { findAll: (query: { type: 'Text' }) => Promise<unknown> }): Promise<string> => ((await pane.findAll({ type: 'Text' })) as { text?: string }[]).map(one => one.text ?? '').join('\n')
@@ -359,9 +375,28 @@ test('the switch (pure): network.json gives each machine its manager session nam
   expect(attachArgvOf({ ...way, os: 'mac' } as never, 'mac-manager')?.at(-1)).toBe("/bin/zsh -lc 'claude attach mac-manager'")
   for (const bad of [{ address: '-oProxyCommand=sh' }, { user: 'a b' }, { key: '$(x)' }, { knownHosts: 'a%b' }]) expect(attachArgvOf({ ...way, ...bad }, 'company-manager')).toBeUndefined()
   expect(attachArgvOf(way, 'x y')).toBeUndefined()
-  // The check before it: BatchMode, no terminal, the script on standard input (too long for cmd.exe's command line).
-  expect(scriptArgvOf(way)).toEqual(['ssh', '-i', '~/.ssh/company-pc', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=~/.ssh/known_hosts_company-pc', '-o', 'BatchMode=yes', 'Eric@100.121.7.107', STDIN_RUNNER])
-  expect(scriptArgvOf({ ...way, os: 'mac' })).toBeUndefined()
+  // The check before it (0.1.34): BatchMode, no terminal, the script on the command line in pieces, never on standard
+  // input (that stalled on the PC from some size on); each call within cmd.exe's 8191 characters, none of its characters.
+  const prepare = prepareScriptOf('company-manager')
+  const argvs = scriptArgvsOf(way, 'switch-company-manager', prepare) ?? []
+  expect(argvs.length).toBe(Math.ceil(Math.ceil(prepare.length / 3) * 4 / PIECE_CHARS))
+  expect(argvs.length).toBeGreaterThan(1)
+  for (const [index, argv] of argvs.entries()) {
+    expect(argv.slice(0, -1)).toEqual(['ssh', '-i', '~/.ssh/company-pc', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none', '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=yes', '-o', 'UserKnownHostsFile=~/.ssh/known_hosts_company-pc', '-o', 'BatchMode=yes', 'Eric@100.121.7.107'])
+    const command = argv.at(-1) ?? ''
+    expect(command.length).toBeLessThan(7000)
+    expect(command).not.toMatch(/["%^&|<>]/)
+    expect(command.startsWith("powershell -NoProfile -NonInteractive -Command $b=[Convert]::FromBase64String('")).toBe(true)
+    expect(command).toContain(`$s=[IO.File]::Open((Join-Path $env:TEMP 'dispatch-switch-company-manager.ps1'),'${index === 0 ? 'Create' : 'Append'}');$s.Write($b,0,$b.Length);$s.Close()`)
+    expect(command.includes("Invoke-Expression ([IO.File]::ReadAllText((Join-Path $env:TEMP 'dispatch-switch-company-manager.ps1')))")).toBe(index === argvs.length - 1)
+    expect(command).not.toContain('ReadToEnd')
+  }
+  expect(sentScripts(argvs.map(argv => ({ argv })))).toEqual([prepare])
+  // Not ASCII travels as UTF-8, whole across a piece's end.
+  const odd = `${'x'.repeat(4499)}…é${'y'.repeat(9000)}`
+  expect(sentScripts(scriptCommandsOf('t', odd).map(command => ({ argv: ['ssh', command] })))).toEqual([odd])
+  expect(scriptArgvsOf({ ...way, os: 'mac' }, 'switch-company-manager', prepare)).toBeUndefined()
+  expect(scriptArgvsOf(way, 'a b', prepare)).toBeUndefined()
   expect(prepareScriptOf('company-manager').length).toBeGreaterThan(8191 / 2)
   // A Mac: Ghostty first (a new window, the command as -e words), else Terminal (the command a single argument, each word a shell word).
   const mac = windowArgvsOf(attach, 'Company PC manager', false)
@@ -403,6 +438,44 @@ test('the switch (pure): network.json gives each machine its manager session nam
   expect(nas[key]?.[centre]?.ch).toBe(' ')
 })
 
+test('0.1.34: the switch check writes its steps to a log on the PC (begun anew each check, the time since its start in ms), and a check that gave no answer says where that log is', async ($, on) => {
+  const prepare = prepareScriptOf('company-manager')
+  expect(switchLogOf('company-manager')).toBe('%TEMP%\\dispatch-switch-company-manager.log')
+  expect(prepare).toContain("$log = Join-Path $env:TEMP 'dispatch-switch-company-manager.log'")
+  expect(prepare).toContain("('began ' + $t0.ToString('s')) | Set-Content -LiteralPath $log -Encoding UTF8")
+  expect(prepare).toContain("[int]((Get-Date) - $t0).TotalMilliseconds")
+  // Each step, in order: the script read, the service, the entries, a wake and its wait, the session attached to.
+  const steps = ["DispatchLog 'script read'", "DispatchLog ('service: session ", "DispatchLog ('entries: ", "DispatchLog ('woken by ' + $n)", "DispatchLog ('waited: running ", "DispatchLog ('attach to ' + $c.id)"]
+  const at = steps.map(step => prepare.indexOf(step))
+  expect(at.every(one => one > 0)).toBe(true)
+  expect([...at].sort((a, b) => a - b)).toEqual(at)
+  expect(prepare.indexOf('function DispatchLog')).toBeLessThan(prepare.indexOf("DispatchLog 'script read'"))
+  // A check that hangs is ended on the PC by a watchdog started apart from it, before the Mac gives up (0.1.34).
+  expect(prepare.indexOf(watchdogPs(SWITCH_WATCHDOG_S))).toBeGreaterThan(0)
+  expect(prepare.indexOf(watchdogPs(SWITCH_WATCHDOG_S))).toBeLessThan(prepare.indexOf('$d = DispatchService'))
+  expect(removeScriptOf('company-manager', ['9f8e7d6c'])).toContain(watchdogPs(REMOVE_WATCHDOG_S))
+  expect(watchdogPs(55)).toContain("Start-Process powershell.exe -WindowStyle Hidden -ArgumentList ('-NoProfile -NonInteractive -Command Start-Sleep 55; $p = Get-Process -Id ' + $PID")
+  expect(watchdogPs(55)).toContain("if ($p -and $p.StartTime.Ticks -eq ' + $me.StartTime.Ticks + ') { Stop-Process -Id ' + $PID + ' -Force }')")
+  expect(SWITCH_WATCHDOG_S).toBeGreaterThan(CHECK_BUDGET_S)
+  expect(SWITCH_WATCHDOG_S * 1000 + 10_000).toBeLessThanOrEqual(SWITCH_CHECK_MS)
+  expect(REMOVE_WATCHDOG_S * 1000 + 10_000).toBeLessThanOrEqual(60_000)
+  // One entry (or one running): no look at the transcripts at all.
+  expect(prepare).toContain('function DispatchPick($list) { if (@($list).Count -le 1) { return @($list)[0] };')
+  const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro', ssh: () => ({ code: 255, out: '', err: 'dispatch: $.process.run(ssh) aborted: still running after 75000ms' }) })
+  w.setRoles(MANAGED)
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
+  for (let turn = 0; turn < 20; turn++) await settled()
+  let pane = await mountMap($)
+  await pane.press({ key: switchKeyOf('company') })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+  pane = await mountMap($)
+  expect(await texts(pane)).toContain('Company PC: no window opened (dispatch: $.process.run(ssh) aborted: still running after 75000ms; its steps: %TEMP%\\dispatch-switch-company-manager.log on the PC)')
+  await pane.unmount()
+})
+
 test('0.1.33: a click on a Windows PC while its check still runs checks nothing more (each such click once woke the manager again, 2026-12-23); once it ends, the next click checks again', async ($, on) => {
   const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro', ssh: () => ({ code: 0, out: 'SWITCH-NO company-manager did not wake in the desktop session (a one-off task): is the person logged on at the PC?\r\n' }) })
   w.setRoles(MANAGED)
@@ -412,7 +485,7 @@ test('0.1.33: a click on a Windows PC while its check still runs checks nothing 
   for (let turn = 0; turn < 20; turn++) await settled()
   // The hooks run in the engine's own copy of the mod: the presses go through the pane, as the person's would.
   let pane = await mountMap($)
-  const checks = () => w.ran.filter(one => one.argv[0] === 'ssh').length
+  const checks = () => sentScripts(w.ran).length
   const first = pane.press({ key: switchKeyOf('company') })
   const second = pane.press({ key: switchKeyOf('company') })
   await Promise.all([first, second])
@@ -447,14 +520,13 @@ test('macOS head: ⇄ SWITCH under the Home and Company PCs (manager and ssh giv
   expect(await texts(pane)).toContain('⇄ SWITCH opens a terminal window here (Ghostty where installed)')
   expect(ran).toHaveLength(0)
   expect(w.ran.filter(one => one.argv[0] === 'ssh')).toHaveLength(0)
-  // The Company PC: checked (BatchMode, the check on stdin), then Ghostty opens on the session it gave.
+  // The Company PC: checked (BatchMode, the check in pieces on the command line), then Ghostty opens on the session it gave.
   await pane.press({ key: switchKeyOf('company') })
   for (let turn = 0; turn < 10; turn++) await settled()
   await pane.unmount()
   const checks = w.ran.filter(one => one.argv[0] === 'ssh')
-  expect(checks).toHaveLength(1)
-  expect(checks[0]?.argv).toContain('BatchMode=yes')
-  expect(checks[0]?.stdin).toBe(prepareScriptOf('company-manager'))
+  expect(checks.every(one => one.argv.includes('BatchMode=yes') && one.stdin === undefined)).toBe(true)
+  expect(sentScripts(w.ran)).toEqual([prepareScriptOf('company-manager')])
   expect(ran).toHaveLength(1)
   expect(ran[0]?.slice(0, 6)).toEqual(['open', '-na', 'Ghostty', '--args', '--title=Company PC manager', '-e'])
   expect(ran[0]?.at(-1)).toBe(`powershell -NoProfile -EncodedCommand ${encodedOf(attachScriptOf('1a2b3c4d'))}`)
@@ -467,7 +539,8 @@ test('macOS head: ⇄ SWITCH under the Home and Company PCs (manager and ssh giv
   await pane.press({ key: removeKeyOf('company') })
   for (let turn = 0; turn < 10; turn++) await settled()
   await pane.unmount()
-  expect(w.ran.filter(one => one.argv[0] === 'ssh').at(-1)?.stdin).toBe(removeScriptOf('company-manager', ['9f8e7d6c']))
+  expect(sentScripts(w.ran).at(-1)).toBe(removeScriptOf('company-manager', ['9f8e7d6c']))
+  expect(w.ran.filter(one => one.argv[0] === 'ssh').at(-1)?.argv.at(-1)).toContain("'dispatch-remove-company-manager.ps1'")
   pane = await mountMap($)
   expect(await texts(pane)).toContain('Company PC: 9f8e7d6c: removed 9f8e7d6c')
   expect(((await pane.findAll({ type: 'Button' })) as { key?: string }[]).map(one => one.key ?? '')).not.toContain(removeKeyOf('company'))
@@ -552,16 +625,17 @@ test('the desktop session (pure): nothing reached over SSH starts a session; the
   // 0.1.32: a running manager is found by any name it goes by, not by its conversation id alone (a /clear or a hand-off
   // moves that on; on 2026-12-23 a running company-manager was taken for a stopped one and "did not wake").
   for (const script of [prepare, wake, removeScriptOf('company-manager', ['9f8e7d6c'])]) {
-    // The roster's names: each worker's key and every short text it holds, one level down too; never its sessionId alone.
-    expect(script).toContain('$w = @($j.workers.PSObject.Properties | ForEach-Object { $_.Name; foreach ($v in $_.Value.PSObject.Properties)')
-    expect(script).toContain('Where-Object { $_ -and $_.Length -le 64 }')
+    // 0.1.34, by the roster's shape on the PC: each worker's key (its short id), sessionId, dispatch.short,
+    // dispatch.sessionId, dispatch.launch.sessionId and dispatch.seed.name; not any text (a session the manager started
+    // holds the manager's session id in dispatch.env, and must not make it count as running).
+    expect(script).toContain('$w = @($j.workers.PSObject.Properties | ForEach-Object { $v = $_.Value; $_.Name; $v.sessionId; $v.dispatch.short; $v.dispatch.sessionId; $v.dispatch.launch.sessionId; $v.dispatch.seed.name } | Where-Object { $_ -is [string] -and $_ })')
+    expect(script).not.toMatch(/dispatch\.env|-like|foreach \(\$v in/)
     expect(script).not.toContain('$_.Value.sessionId')
-    // An entry's names: its job id, session id, the session it resumes and its short id.
-    expect(script).toContain('resume = [string]$x.resumeSessionId; short = [string]$x.daemonShort')
-    expect(script).toContain('function DispatchNames($e) { @($e.id, $e.sessionId, $e.resume, $e.short) | Where-Object { $_ } }')
-    expect(script).toContain('@(DispatchNames $e | Where-Object { $d.w -contains $_ }).Count -gt 0')
+    // An entry's names, each compared whole: its job id, the manager's name, its session id and the session it resumed.
+    expect(script).toContain("names = @(@($jid, 'company-manager', $x.sessionId, $x.resumeSessionId, $x.daemonShort) | Where-Object { $_ -is [string] -and $_ } | Select-Object -Unique)")
+    expect(script).toContain('@($e.names | Where-Object { $d.w -contains $_ }).Count -gt 0')
     expect(script).not.toMatch(/\$d\.w -(not)?contains \$_\.sessionId|\$d\.w -contains \$e\[0\]\.sessionId/)
-    expect(script).not.toMatch(/function [A-Z]\b|[^@]\(DispatchRunning|[^@]\(DispatchNames/)
+    expect(script).not.toMatch(/function [A-Z]\b|[^@]\(DispatchRunning|[^@]\(DispatchNames|DispatchNames/)
   }
   // What it saw goes with a "did not wake", so a next one says why.
   expect(prepare).toContain('(seen: $($m.Count) of that name, newest $($m[0].id); $(@($d.w).Count) names in the service)')
@@ -612,7 +686,7 @@ test('⇄ SWITCH (pure): only its own key\'s press opens a window, for that mach
   expect(runs.filter(argv => argv[0] !== 'hostname')).toHaveLength(0)
   expect(await switchTo(fake, { element: switchKeyOf('company') } as never, 'company')).toBe(true)
   // The Company PC is Windows: its check over SSH, then the window (Ghostty here) on the session it gave.
-  expect(runs.filter(argv => argv[0] !== 'hostname').map(argv => [argv[0], argv.at(-1) === `powershell -NoProfile -EncodedCommand ${encodedOf(attachScriptOf('1a2b3c4d'))}`])).toEqual([['ssh', false], ['open', true]])
+  expect(runs.filter(argv => argv[0] !== 'hostname').map(argv => [argv[0], argv.at(-1) === `powershell -NoProfile -EncodedCommand ${encodedOf(attachScriptOf('1a2b3c4d'))}`]).filter((one, index, all) => one[0] !== 'ssh' || all[index - 1]?.[0] !== 'ssh')).toEqual([['ssh', false], ['open', true]])
   // The host name unknown: no machine counts as another, so none is offered.
   host = ''
   forgetHost()
@@ -800,20 +874,21 @@ test('macOS head: the MAP block in the DISPATCH pane: a click on the Company PC 
   await pane.pointer({ type: 'down', x: 24, y: 2, button: 'left', in: 'map-block' })
   await pane.pointer({ type: 'up', x: 26, y: 3, button: 'left', in: 'map-block' })
   await wait()
-  expect(sshes()).toHaveLength(1)
-  expect(sshes()[0]?.stdin).toBe(prepareScriptOf('company-manager'))
+  expect(sentScripts(sshes())).toEqual([prepareScriptOf('company-manager')])
   expect(ran[0]?.slice(0, 6)).toEqual(['open', '-na', 'Ghostty', '--args', '--title=Company PC manager', '-e'])
   // Keys do nothing (0.1.28: the block takes none, so a click leaves the keyboard with the prompt).
+  const pieces = sshes().length
   for (const key of ['right', 'right', 'return']) await pane.key({ key, in: 'map-block' }).catch(() => undefined)
   await wait()
-  expect(sshes()).toHaveLength(1)
+  expect(sshes()).toHaveLength(pieces)
   // ‹ again shows the Home PC; a click on it: its ssh cannot connect (255): no window, and it turns dim.
   await pane.pointer({ type: 'down', x: 0, y: 3, button: 'left', in: 'map-block' })
   await pane.pointer({ type: 'up', x: 0, y: 3, button: 'left', in: 'map-block' })
   await pane.pointer({ type: 'down', x: 24, y: 2, button: 'left', in: 'map-block' })
   await pane.pointer({ type: 'up', x: 24, y: 2, button: 'left', in: 'map-block' })
   await wait()
-  expect(sshes()).toHaveLength(2)
+  // The first piece's call could not connect: the rest are not tried.
+  expect(sshes()).toHaveLength(pieces + 1)
   expect(ran).toHaveLength(1)
   await pane.unmount()
   pane = await $.ui.mount(WIDE)

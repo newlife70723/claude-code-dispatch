@@ -18,7 +18,7 @@ import { hostNow, networkNow } from './roles'
 import { here } from './constants'
 import { markReach } from './reach'
 import { isWindowsPath } from './util'
-import { STDIN_RUNNER, attachScriptOf, encodedOf, isEntryId, prepareScriptOf, removeScriptOf } from './desktop'
+import { attachScriptOf, encodedOf, isEntryId, prepareScriptOf, removeScriptOf, scriptCommandsOf, switchLogOf } from './desktop'
 
 /** The press key of a machine's ⇄ SWITCH in the map. */
 export const switchKeyOf = (id: string): string => `map-switch-${id}`
@@ -60,11 +60,29 @@ export function attachArgvOf(way: SshWay, target: string): string[] | undefined 
   ]
 }
 
-/** The ssh call that runs a PowerShell script from standard input on a Windows machine: no prompt (BatchMode), no terminal. */
-export function scriptArgvOf(way: SshWay): string[] | undefined {
-  if (!isPlainWay(way) || way.os !== 'windows') return undefined
+/**
+ * The ssh calls that carry a script to a Windows PC and run it (0.1.34: on the command line in pieces, never on
+ * standard input, see scriptCommandsOf): BatchMode, no terminal, the fixed options. Undefined where the entry is not plain.
+ */
+export function scriptArgvsOf(way: SshWay, name: string, script: string): string[][] | undefined {
+  if (!isPlainWay(way) || way.os !== 'windows' || !isManagerName(name)) return undefined
 
-  return ['ssh', ...sshOptionsOf(way), '-o', 'BatchMode=yes', `${way.user}@${way.address}`, STDIN_RUNNER]
+  return scriptCommandsOf(name, script).map(command => ['ssh', ...sshOptionsOf(way), '-o', 'BatchMode=yes', `${way.user}@${way.address}`, command])
+}
+
+/** How long a call that only writes a piece may take. */
+export const PIECE_MS = 20_000
+
+/** Runs the calls in turn; the first that fails, or the last (which runs the script), is the answer. */
+async function runPieces($: EngineInterface, argvs: string[][], timeoutMs: number): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+  let ran = { exitCode: -1, stdout: '', stderr: 'nothing to run' }
+  for (const [index, argv] of argvs.entries()) {
+    const isLast = index === argvs.length - 1
+    ran = await $.process.run(argv, { timeoutMs: isLast ? timeoutMs : PIECE_MS }).catch((error: unknown) => ({ exitCode: -1, stdout: '', stderr: error instanceof Error ? error.message : String(error) }))
+    if (ran.exitCode !== 0) return ran
+  }
+
+  return ran
 }
 
 /** One word for a POSIX shell: single-quoted where it holds anything but plain characters. */
@@ -165,14 +183,16 @@ async function checkAndAttach($: EngineInterface, id: string, machine: Machine):
   // Windows: the manager in the desktop session first (woken there by a task where it does not run); the window attaches to that session.
   let target = machine.manager
   if (machine.ssh.os === 'windows') {
-    const argv = scriptArgvOf(machine.ssh)
-    if (argv === undefined) return false
+    const argvs = scriptArgvsOf(machine.ssh, `switch-${machine.manager}`, prepareScriptOf(machine.manager))
+    if (argvs === undefined) return false
     switches.said = [`${machine.name}: checking its manager…`]
-    const ran = await $.process.run(argv, { stdin: prepareScriptOf(machine.manager), timeoutMs: SWITCH_CHECK_MS }).catch((error: unknown) => ({ exitCode: -1, stdout: '', stderr: error instanceof Error ? error.message : String(error) }))
+    const ran = await runPieces($, argvs, SWITCH_CHECK_MS)
     const prepared = preparedOf(ran.stdout)
     markReach(id, ran.exitCode)
     if (prepared === undefined || 'why' in prepared) {
-      switches.said = [`${machine.name}: no window opened (${prepared === undefined ? reasonOf(ran) : prepared.why})`]
+      // Its steps are in a log on the PC (0.1.34): where the check gave no answer, the Mac says where.
+      const where = prepared === undefined ? `; its steps: ${switchLogOf(machine.manager)} on the PC` : ''
+      switches.said = [`${machine.name}: no window opened (${prepared === undefined ? reasonOf(ran) : prepared.why}${where})`]
 
       return true
     }
@@ -203,9 +223,9 @@ export async function removeOld($: EngineInterface, press: UiPressArgument | und
   const old = switches.old
   if (press?.element !== removeKeyOf(id) || old?.id !== id) return false
   const machine = networkNow().machines.find(one => one.id === id)
-  const argv = machine?.ssh === undefined ? undefined : scriptArgvOf(machine.ssh)
-  if (machine?.manager === undefined || argv === undefined) return false
-  const ran = await $.process.run(argv, { stdin: removeScriptOf(machine.manager, old.ids), timeoutMs: 60_000 }).catch((error: unknown) => ({ exitCode: -1, stdout: '', stderr: error instanceof Error ? error.message : String(error) }))
+  const argvs = machine?.ssh === undefined || machine.manager === undefined ? undefined : scriptArgvsOf(machine.ssh, `remove-${machine.manager}`, removeScriptOf(machine.manager, old.ids))
+  if (machine?.manager === undefined || argvs === undefined) return false
+  const ran = await runPieces($, argvs, 60_000)
   const lines = ran.stdout.split(/\r?\n/).map(one => one.trim()).filter(one => old.ids.some(entry => one.startsWith(`${entry}:`)))
   switches.old = undefined
   switches.said = lines.length > 0 ? lines.map(line => `${machine.name}: ${line}`) : [`${machine.name}: old entries not removed (${reasonOf(ran)})`]
