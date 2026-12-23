@@ -1,10 +1,13 @@
 // The Secretary's tests: requests, its tab and icon, its own session (shared parts in helpers.ts).
 
 import { expect } from 'claude-code/testing'
-import { test, RUN, PANE, git, settled, shapeOf, CA_SESSION, sessionEngine, sessionFiles } from './helpers'
+import { test, RUN, PANE, git, settled, shapeOf, CA_SESSION, sessionEngine, sessionFiles, pressFigure } from './helpers'
 import { figurePartsOf, figuresOf } from './helpers'
 import { ADDED_GROUP, CATALOG, groupOf, groupsOf } from '../hooks/modules/secretary/logic'
 import { TABLE_RULE } from '../hooks/core/constants'
+import { logbookOf } from '../hooks/modules/secretary/logbook'
+import type { LogbookLine, PageRun } from '../hooks/modules/secretary/logbook'
+import { cellsOf } from '../hooks/core/util'
 
 test('secretary: request_secretary checks the capability and the commands; off, it waits for the tab; on, the mod asks the person with the exact commands, and on Approve starts the secretary in dontAsk with the capability allowed and sends the request; its report ends the request', async ($, on) => {
   const files = sessionFiles()
@@ -697,4 +700,93 @@ test('0.1.31: an approved capability reaches the secretary: it loads only the pe
   expect(allow).not.toContain('Bash(npm:*)')
   // The stale file is left as it was (the mod cannot write a .claude settings file).
   expect(files.get(`${dir}\\.claude\\settings.local.json`)).toBe(stale)
+})
+
+// The Log as a book page (0.1.37) in the tab; the page itself: tests/logbook.test.ts.
+const BOOK_LOG: LogbookLine[] = ([
+  ['request', 'r7k2', '', 'jira-comment'], ['approved', 'r7k2', '', ''], ['started', 'r7k2', '', ''], ['tool', 'r7k2', 'mcp__claude_ai_Atlassian_Rovo__addCommentToJiraIssue', ''],
+  ['report', 'r7k2', '', ''], ['request', 'r7k3', '', 'pkg-install'], ['approved', 'r7k3', '', ''], ['tool', 'r7k3', 'Bash', ''], ['report', 'r7k3', '', ''],
+  ['request', 'r7k4', '', 'az-upload'], ['waiting', 'r7k4', '', 'az-upload'], ['approved', 'r7k4', '', ''], ['tool', 'r7k4', 'Bash', ''], ['report', 'r7k4', '', ''],
+] as const).map((e, i) => ({ at: `2026-12-23T09:${String(10 + i * 3).padStart(2, '0')}:00.000Z`, event: e[0], request: e[1], ...(e[2] ? { tool: e[2] } : {}), ...(e[3] ? { capability: e[3] } : {}) }))
+const bookTextOf = (row: readonly PageRun[]): string => row.map(run => run.text).join('')
+const bookWidthOf = (row: readonly PageRun[]): number => cellsOf(bookTextOf(row))
+
+type Finds = { findAll: (query: never) => Promise<unknown> }
+type BookNode = { type?: string; props?: Record<string, unknown>; children?: unknown[] }
+
+/** The Log's rows as drawn in the secretary tab: per row its Text runs. */
+async function drawnRows(pane: Finds): Promise<PageRun[][]> {
+  const book = ((await pane.findAll({ type: 'Box', key: 'log-book' } as never)) as BookNode[])[0]
+  if (book === undefined) return []
+
+  return ((book.children ?? []) as BookNode[])
+    .filter(one => String(one.props?.key ?? '').startsWith('log-book-row-'))
+    .map(row =>
+      ((row.children ?? []) as BookNode[]).map(t => ({
+        text: ((t.children ?? []) as unknown[]).filter(c => typeof c === 'string').join(''),
+        ...(t.props?.color === undefined ? {} : { colour: t.props.color as string }),
+        ...(t.props?.backgroundColor === undefined ? {} : { background: t.props.backgroundColor as string }),
+        ...(t.props?.weight === 'bold' ? { isBold: true } : {}),
+      })),
+    )
+}
+
+test('secretary: the tab draws the Log as the book page, half the tab high, at 53 and 80 columns and a narrow pane; "older ›" turns to the next page and "‹ newer" back (clicks only, each dim where there is nothing that way); all on one page: no turn row; the tab keeps the last 100 lines', async ($, on) => {
+  const files = sessionFiles()
+  const LOG = BOOK_LOG
+  const many = [...Array.from({ length: 110 - LOG.length }, (_, i) => ({ at: `2026-12-22T08:${String(i % 60).padStart(2, '0')}:00.000Z`, event: 'old', request: `r${i}` })), ...LOG]
+  files.set('C:\\Mgr\\secretary\\log.jsonl', `${LOG.map(one => JSON.stringify(one)).join('\n')}\n`)
+  sessionEngine(on, 'C:\\Mgr', files, { store: new Map() })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  for (let turn = 0; turn < 20; turn++) await settled()
+  const mountOf = (columns: number, rows: number) => ({ ...PANE, viewport: { columns: 160, rows: 60 }, props: { ...PANE.props, bodyColumns: columns, scroll: { offset: 0, bodyRows: rows } } })
+  let pane = await $.ui.mount(mountOf(53, 20))
+  await pressFigure(pane, 'secretary')
+  for (let turn = 0; turn < 20; turn++) await settled()
+  await pane.unmount()
+  const look = async (columns: number, rows: number): Promise<{ drawn: PageRun[][]; keys: string[]; texts: string[] }> => {
+    const one = await $.ui.mount(mountOf(columns, rows))
+    const drawn = await drawnRows(one)
+    const keys = ((await one.findAll({ type: 'Button' } as never)) as { key?: string }[]).map(b => String(b.key ?? ''))
+    const texts = ((await one.findAll({ type: 'Text' } as never)) as { text?: string }[]).map(t => t.text ?? '')
+    await one.unmount()
+
+    return { drawn, keys, texts }
+  }
+  // 53 columns, 20 rows: a page of 10 rows (half the tab), exactly the pure page, as wide as the tab's room (49).
+  const first = await look(53, 20)
+  expect(first.drawn).toEqual(logbookOf(LOG, 49, 10, 0).rows)
+  expect(first.drawn.map(bookWidthOf).every(cells => cells === 49)).toBe(true)
+  expect(first.keys).toContain('log-older')
+  expect(first.keys).not.toContain('log-newer')
+  expect(first.texts).toContain('‹ newer')
+  // older ›: page 2; ‹ newer now a key; back again.
+  pane = await $.ui.mount(mountOf(53, 20))
+  await pane.press({ key: 'log-older' })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+  const second = await look(53, 20)
+  expect(second.drawn).toEqual(logbookOf(LOG, 49, 10, 6).rows)
+  expect(second.keys).toEqual(expect.arrayContaining(['log-newer', 'log-older']))
+  pane = await $.ui.mount(mountOf(53, 20))
+  await pane.press({ key: 'log-newer' })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+  expect((await look(53, 20)).drawn).toEqual(logbookOf(LOG, 49, 10, 0).rows)
+  // 80 columns, 36 rows: 18 rows hold all 14 entries: no page number, no turn row.
+  const tall = await look(80, 36)
+  expect(tall.drawn).toEqual(logbookOf(LOG, 76, 18, 0).rows)
+  expect(tall.keys.filter(key => key.startsWith('log-'))).toEqual([])
+  expect(tall.texts).not.toContain('‹ newer')
+  // A narrow pane (30 columns): the page as wide as its room (26), every row exact.
+  const narrow = await look(30, 20)
+  expect(narrow.drawn.length).toBe(10)
+  expect(narrow.drawn.every(row => bookWidthOf(row) === 26)).toBe(true)
+  // 110 lines in the file: the tab keeps the last 100 (6 before 0.1.37).
+  files.set('C:\\Mgr\\secretary\\log.jsonl', `${many.map(one => JSON.stringify(one)).join('\n')}\n`)
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  for (let turn = 0; turn < 20; turn++) await settled()
+  const kept = await look(80, 36)
+  expect(bookTextOf(kept.drawn[1] ?? [])).toContain('p. 1/8')
 })

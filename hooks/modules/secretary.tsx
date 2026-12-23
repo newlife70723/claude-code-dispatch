@@ -5,6 +5,7 @@ import type { ModuleContract, SessionToolCall } from '../shell/registry'
 import type { Capability, Proposal, SecretaryRequest, Toggles } from './secretary/logic'
 import { AMBER, CALM, GREEN, MUTED, TOOL_PREFIX, TRACK, here } from '../core/constants'
 import { fitCells } from '../core/util'
+import { logbookOf } from './secretary/logbook'
 import { MID_ON_MS, SECRETARY, logSecretary, proposeCapability, registerSecretaryTools, requestSecretary, secretaryDelete, secretaryHere, secretaryNoteOf, secretaryReported, activeOf, approveRequest, catalogOf, inFlightOf, decideProposal, keepSecretaryCurrent, readProposals, readRequests, readToggles, refuseRequest, secretaryDirOf, secretaryLive, setCapability, groupOf, groupsOf } from './secretary/logic'
 import { join } from '../core/util'
 import { readText } from '../core/config'
@@ -97,7 +98,7 @@ export async function refreshSecretary($: EngineInterface, isTick = false): Prom
         return []
       }
     })
-    .slice(-6)
+    .slice(-LOG_KEPT)
   const trash: { name: string; items: number }[] = []
   for (const day of await $.fs.list('E:\\_trash\\secretary').catch(() => [])) {
     if (day.kind !== 'dir') continue
@@ -138,6 +139,12 @@ export async function refreshSecretary($: EngineInterface, isTick = false): Prom
   Object.assign(secretaryState, next)
   $.ui.invalidate('ui.render')
 }
+
+/** How many log lines the tab keeps to page through (0.1.37; 6 before). */
+export const LOG_KEPT = 100
+
+/** Where the Log's book stands, kept for the session: entries skipped from the newest. */
+const logbook = { offset: 0 }
 
 const RISK_COLOUR = { low: GREEN, mid: AMBER, high: RED } as const
 
@@ -293,20 +300,48 @@ export function drawSecretary($: EngineInterface, e: RenderInput<'Pane'>, room: 
           {fitCells(`${request.status.padEnd(8)} ${request.task} ${request.ref} · ${request.what}`, room)}
         </Text>
       ))}
-      {/* The last log lines (written by the mod). */}
-      {state.log.length > 0 && (
-        <Box marginTop={1}>
-          <Text color={MUTED} weight="bold">Log</Text>
-        </Box>
-      )}
-      {state.log
-        .slice()
-        .reverse()
-        .map((line, at) => (
-          <Text key={`log-${at}`} color={MUTED}>
-            {fitCells(`${line.at.slice(11, 16)} ${line.event}${line.request === undefined ? '' : ` ${line.request}`}${line.tool === undefined ? '' : ` ${line.tool.replace(/^mcp__/, '')}`}${line.capability === undefined ? '' : ` ${line.capability}`}`, room)}
-          </Text>
-        ))}
+      {/* The log as a book page (0.1.37), drawn like the NOTES blackboard; about half the tab's height; it pages with ‹ newer / older › (clicks only) where longer. */}
+      {state.log.length > 0 && (() => {
+        const height = Math.max(6, Math.floor(((e.props as { scroll?: { bodyRows?: number } }).scroll?.bodyRows ?? 20) / 2))
+        const book = logbookOf(state.log, room, height, logbook.offset)
+        logbook.offset = book.shown[0]
+        const turn = (by: number): void => {
+          logbook.offset = Math.max(0, logbook.offset + by)
+          $.ui.invalidate('ui.render')
+        }
+
+        return (
+          <Box key="log-book" flexDirection="column" marginTop={1}>
+            {book.rows.map((runs, y) => (
+              <Box key={`log-book-row-${y}`} flexDirection="row">
+                {runs.map((run, r) => (
+                  <Text key={`log-book-${y}-${r}`} {...(run.colour === undefined ? {} : { color: run.colour })} {...(run.background === undefined ? {} : { backgroundColor: run.background })} {...(run.isBold === true ? { weight: 'bold' as const } : {})}>
+                    {run.text}
+                  </Text>
+                ))}
+              </Box>
+            ))}
+            {book.pages > 1 && (
+              <Box key="log-book-turn" flexDirection="row" columnGap={2}>
+                {book.page > 1 ? (
+                  <Button key="log-newer" plain label="Newer log entries" onPress={() => turn(-book.perPage)}>
+                    <Text color={MUTED}>‹ newer</Text>
+                  </Button>
+                ) : (
+                  <Text color={TRACK}>‹ newer</Text>
+                )}
+                {book.page < book.pages ? (
+                  <Button key="log-older" plain label="Older log entries" onPress={() => turn(book.perPage)}>
+                    <Text color={MUTED}>older ›</Text>
+                  </Button>
+                ) : (
+                  <Text color={TRACK}>older ›</Text>
+                )}
+              </Box>
+            )}
+          </Box>
+        )
+      })()}
       {/* The trash batches (E:\_trash\secretary), newest first; nothing is purged. */}
       {state.trash.length > 0 && (
         <Box marginTop={1}>
