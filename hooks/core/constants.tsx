@@ -316,3 +316,10 @@ export const NOW_CAP = 600
 export const LINE_CAP = 300
 /** The open card's ASK: at most this many questions. */
 export const ASK_CAP = 5
+
+/**
+ * The writing rule every manager, executor and the secretary follow (0.1.30): a table's cells wrap into an unreadable
+ * block in a terminal once one holds a sentence, so a table is for short cells only.
+ */
+export const TABLE_RULE =
+  'Tables only for short cells (names, states, numbers, paths, yes/no). Anything a sentence long or more goes in a numbered or bulleted list instead: a bold heading line per item, the explanation under it. This holds in chat, reports, details files and every file you write for the person.'

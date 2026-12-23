@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 import type { Listed } from '../../core/types'
-import { TOOL_PREFIX, here } from '../../core/constants'
+import { TOOL_PREFIX, here, TABLE_RULE } from '../../core/constants'
 import { readText } from '../../core/config'
 import { rulePathOf } from '../../core/permissions'
 import { claude, conversationPathOf, homeOf, listSessions, liveOf, recentSessions, sessionNameOf } from '../../core/sessions'
@@ -204,6 +204,7 @@ export function secretaryRulesOf(folder: string): string {
     `- A command refused for want of a permission: stop, and report STATUS: BLOCKED naming the permission. Where a permission is missing from the catalog, you may propose one with ${TOOL_PREFIX}propose_capability (the person approves it in the secretary tab).`,
     '- Never commit or push (the mod does that), never change your settings or the files in your folder the mod writes.',
     '- Your report is your final message: "STATUS: DONE request <id>" (or FAILED / BLOCKED), then what you ran and what came of it, short.',
+    `- ${TABLE_RULE}`,
   ].join('\n')
 }
 

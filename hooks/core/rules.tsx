@@ -2,7 +2,7 @@ import { moduleSessionsOf, moduleTaskFolderHolds, moduleExecutorOwns, moduleExec
 import type { EngineInterface } from 'claude-code'
 import type { ExecutorMode, ExecutorModel } from './types'
 import { envFolder, readText } from './config'
-import { COMMIT_PLAN_FILE, EXECUTOR_RULES_FILE, EXECUTOR_SETTINGS_FILE, HELD_CAP, MAIL_GLYPH, NOTES_DELETED_FILE, NOTES_FILE, PIN_GLYPH, PUSH_PLAN_FILE, REPO_MD_CHOICE, REPO_MD_ENV, SESSION_LINE, TOOL_PREFIX, here } from './constants'
+import { COMMIT_PLAN_FILE, EXECUTOR_RULES_FILE, EXECUTOR_SETTINGS_FILE, HELD_CAP, MAIL_GLYPH, NOTES_DELETED_FILE, NOTES_FILE, PIN_GLYPH, PUSH_PLAN_FILE, REPO_MD_CHOICE, REPO_MD_ENV, SESSION_LINE, TOOL_PREFIX, here, TABLE_RULE } from './constants'
 import { sessionNameOf } from './sessions'
 import { join, listOf } from './util'
 
@@ -202,6 +202,9 @@ export function managerRules(folder: string, model: ExecutorModel, mode: Executo
     '## A message for a task',
     `A message that starts with "[<id>]" or "[<id>][<n>]" (pressing a task's name on its card, or a tag line in the conversation, puts that in front of the prompt) is for that task. Admin work (see Admin work and task work) you answer yourself, and note it in the task's progress.md where it changes something. Task work: send the rest to its executor with ${isSession ? `${send} (it wakes a stopped one; where the task has none, start one with the message)` : 'SendMessage (if it is gone: resume it by its recorded id; if that fails, start a new one on the folder with the message, and record its id as in step 5)'}. ${isSession ? 'Update its Waiting on; the mod sets running once the message is delivered.' : 'Update the row (status, waiting on, updated).'} An id that names no task: ask the person which task they mean.`,
     '',
+    '## Writing',
+    `- ${TABLE_RULE} Relay an executor's table the same way where its cells are sentences.`,
+    '',
     "The person's own rules are in this folder's CLAUDE.md: put them into every brief's constraints.",
     '',
     'If you are an executor (dispatch:executor) and see this, it is not for you: follow your own instructions.',
@@ -242,6 +245,7 @@ export function executorPrompt(folder: string): string {
     ...moduleExecutorSections(folder),
     '## Your report (your final message): a short head; the detail in a file',
     'First write the full detail to a file in your task folder: reports\\<yyyy-MM-dd>-<HHmm>-r<n>.md (r<n>: the reference number of the message you answer; none: r0). Put in it everything the person may ask about: what you did, the files, the tests and their output, the mutation checks, tables, risks, what was not done and why, commands for the person. It is the truth: the head below may only shorten it, never say what the file does not.',
+    `Writing: ${TABLE_RULE}`,
     'Then your final message, the head, at most about 10 lines, in this order:',
     `STATUS: DONE | NEEDS_INPUT | BLOCKED${moduleReportStatuses().map(one => ` (or ${one.word}, ${one.when})`).join('')}`,
     'A message from the manager may start with "[#<n>]": its reference number (the manager writes it, as the dispatch mod numbers it). End your report\'s first line with the number of the message you answer: "STATUS: DONE #<n>".',

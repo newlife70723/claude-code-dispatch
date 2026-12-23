@@ -4,6 +4,7 @@ import { expect } from 'claude-code/testing'
 import { test, RUN, PANE, git, settled, shapeOf, CA_SESSION, sessionEngine, sessionFiles } from './helpers'
 import { figurePartsOf, figuresOf } from './helpers'
 import { ADDED_GROUP, CATALOG, groupOf, groupsOf } from '../hooks/modules/secretary/logic'
+import { TABLE_RULE } from '../hooks/core/constants'
 
 test('secretary: request_secretary checks the capability and the commands; off, it waits for the tab; on, the mod asks the person with the exact commands, and on Approve starts the secretary in dontAsk with the capability allowed and sends the request; its report ends the request', async ($, on) => {
   const files = sessionFiles()
@@ -58,6 +59,8 @@ test('secretary: request_secretary checks the capability and the commands; off, 
   // Its settings by --settings, from a file outside .claude (Claude Code refuses a plugin's write to its settings files); none written there.
   expect(bg?.argv).toEqual(expect.arrayContaining(['--name', 'dispatch-secretary', '--permission-mode', 'dontAsk', '--settings', `${dir}\\settings.json`, '--append-system-prompt-file', `${dir}\\rules.md`]))
   expect(files.has(`${dir}\\.claude\\settings.local.json`)).toBe(false)
+  // 0.1.30: its rules hold the writing rule (tables only for short cells; sentences in lists).
+  expect(files.get(`${dir}\\rules.md`)).toContain(`- ${TABLE_RULE}`)
   const settings = JSON.parse(files.get(`${dir}\\settings.json`) ?? '{}') as { permissions: { allow: string[]; deny: string[] } }
   expect(settings.permissions.allow).toEqual(expect.arrayContaining(['Bash(az storage blob upload:*)', 'Write(//c/Mgr/secretary/**)']))
   expect(settings.permissions.deny).toEqual(expect.arrayContaining(['Bash(git push:*)', 'mcp__claude_ai_Gmail__send_message', 'Write(//c/Mgr/secretary/toggles.json)', 'Write(//c/Mgr/secretary/settings.json)', 'Edit(//c/Mgr/secretary/settings.json)']))

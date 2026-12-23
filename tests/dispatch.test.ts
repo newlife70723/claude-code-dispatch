@@ -5,7 +5,7 @@ import { RED } from '../hooks/core/board'
 import { EXECUTOR_SANDBOX, looseningOf, writePreset, mergedOf, presetNoteOf, presetRulesOf, presetSettingsOf, rulePathOf } from '../hooks/core/permissions'
 import { startDifferenceOf } from '../hooks/core/sessions'
 import type { TaskMarks } from '../types'
-import { here } from '../hooks/core/constants'
+import { here, TABLE_RULE } from '../hooks/core/constants'
 import { pixelLinesOf } from '../hooks/core/draw'
 import { MANAGER_ICON } from '../hooks/manager/view'
 import type { CheckStandIn, Files, Repo, TwoRepo, WorktreeWorld } from './helpers'
@@ -1813,6 +1813,11 @@ test('session mode (the default): the manager starts and messages executors thro
   const executor = files.get('C:\\Mgr\\.dispatch\\executor.md') ?? ''
   expect(executor).toContain('You are an executor.')
   expect(executor).toContain('## You run as a Claude session of your own')
+  // 0.1.30: the writing rule (tables only for short cells; sentences in lists) in the manager's rules and the executor's, on the files written.
+  expect(rules).toContain(`## Writing\n- ${TABLE_RULE}`)
+  expect(executor).toContain(`Writing: ${TABLE_RULE}`)
+  expect(TABLE_RULE).toContain('Tables only for short cells (names, states, numbers, paths')
+  expect(TABLE_RULE).toContain('goes in a numbered or bulleted list instead: a bold heading line per item, the explanation under it')
   // Several repos: plans as lists, one unit; the manager lists the repos numbered under the Repo line.
   expect(executor).toContain('writes commit-plan.json as a list, one such object per repo')
   expect(executor).toContain('all or none')
