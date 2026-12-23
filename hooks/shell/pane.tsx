@@ -12,7 +12,7 @@ import { LIT, badgeTextOf, litOf, pixelCellsOf, pixelLinesOf, snakeAtOf, trimRun
 import type { IconRun, PixelIcon } from '../core/draw'
 import { designKitOf } from './kit'
 import { managerViewOf } from '../manager/view'
-import { backToDock, drawMap, leftFullSeat } from '../manager/map'
+import { backToDock, dockColumnsNow, drawMap, leftFullSeat, noteDockWidth } from '../manager/map'
 import { drawMouseTest } from '../manager/mousetest'
 
 /**
@@ -132,8 +132,10 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
     // Left the whole window (Escape, ctrl+x tab, a dialog): NETWORK goes with it.
     if (leftFullSeat(e.props.placement) && here.view === 'network') {
       here.view = 'dispatch'
-      void $.ui.open({ id: PANE, title: TITLE, columns: WIDTH, backgroundColor: 'transparent' }).catch(() => undefined)
+      void $.ui.open({ id: PANE, title: TITLE, columns: dockColumnsNow(), backgroundColor: 'transparent' }).catch(() => undefined)
     }
+    // The dock's width as drawn (0.1.27): what every open of the pane asks for, so NETWORK gives it back unchanged.
+    noteDockWidth(e.props.placement, (e.props as { bodyColumns?: number }).bodyColumns, Date.now())
     const isFull = e.props.placement === 'full'
     const network = here.view === 'network' ? drawMap($, e) : here.view === 'mousetest' ? drawMouseTest($, e) : undefined
     const isNetwork = network !== undefined

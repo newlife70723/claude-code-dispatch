@@ -6,7 +6,8 @@
 // drawn. Every event goes to <manager folder>/.dispatch/mousetest.log, one line each, so it can be
 // read afterwards. It changes nothing else; Esc, ✕ or a figure goes back to DISPATCH.
 import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
-import { MUTED, PANE, TITLE, WIDTH, here } from '../core/constants'
+import { MUTED, PANE, TITLE, here } from '../core/constants'
+import { dockColumnsNow } from './map'
 import { join } from '../core/util'
 
 export const PROBE_KEY = 'mouse-probe'
@@ -29,7 +30,7 @@ export async function openMouseTest($: EngineInterface): Promise<void> {
   test.started = Date.now()
   await keep($, `mouse test started ${new Date(test.started).toISOString()}`)
   here.view = 'mousetest'
-  await $.ui.open({ id: PANE, title: TITLE, columns: WIDTH, backgroundColor: 'transparent' }).catch(() => undefined)
+  await $.ui.open({ id: PANE, title: TITLE, columns: dockColumnsNow(), backgroundColor: 'transparent' }).catch(() => undefined)
   $.ui.invalidate('ui.render')
 }
 

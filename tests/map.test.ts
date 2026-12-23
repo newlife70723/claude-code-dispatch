@@ -1046,3 +1046,41 @@ test('0.1.26: the figures are one Client (no Button for the terminal to invert):
   expect(await pane.find({ type: 'Box', key: 'settings-heading' })).toBeDefined()
   await pane.unmount()
 })
+
+test('0.1.27: coming back from NETWORK gives the dock the width it had: every open of the DISPATCH pane (Expand, a figure, Escape, the mouse test) asks for the dock width last drawn, never the default share', async ($, on) => {
+  const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro' })
+  w.setRoles(SETUP)
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  const wait = async (): Promise<void> => {
+    for (let turn = 0; turn < 20; turn++) await settled()
+  }
+  await wait()
+  // The dock as the person left it: 61 columns.
+  const DOCK = { ...TALL, props: { ...TALL.props, bodyColumns: 61 } }
+  let pane = await $.ui.mount(DOCK)
+  await pane.press({ key: 'map-block-big' })
+  await wait()
+  await pane.unmount()
+  // Expand: full, and the dock width asked for all the same (an open without it would reset the dock to the share).
+  expect(lastOpen).toMatchObject({ id: 'dispatch', placement: 'full', columns: 61 })
+  // A figure: back to the dock at 61.
+  pane = await $.ui.mount(MAP)
+  await pressFigure(pane, 'manager')
+  await wait()
+  await pane.unmount()
+  expect(lastOpen).toMatchObject({ id: 'dispatch', title: 'DISPATCH', columns: 61 })
+  expect(lastOpen?.placement).toBeUndefined()
+  // Escape (the seat turns dock), first drawn wider while the seat settles: the open still asks for 61, and that drawing is not taken as the width.
+  await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
+  await wait()
+  expect(lastOpen).toMatchObject({ placement: 'full', columns: 61 })
+  pane = await $.ui.mount(MAP)
+  await pane.redraw({ ...MAP.props, placement: 'dock', bodyColumns: 104 } as never)
+  await wait()
+  await pane.unmount()
+  expect(lastOpen).toMatchObject({ id: 'dispatch', title: 'DISPATCH', columns: 61 })
+  await $.command.run({ command: 'dispatch', args: 'mousetest', ...RUN })
+  await wait()
+  expect(lastOpen).toMatchObject({ id: 'dispatch', columns: 61 })
+})

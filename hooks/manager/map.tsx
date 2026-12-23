@@ -15,7 +15,30 @@ import { isOldCompanyMachine } from '../core/proxy'
 import { AMBER, CALM, INK, MUTED, PANE, TITLE, WIDTH, here } from '../core/constants'
 import { join } from '../core/util'
 
-const view = { shown: undefined as string | undefined, wasFull: false }
+const view = { shown: undefined as string | undefined, wasFull: false, dockColumns: WIDTH, backAt: 0 }
+
+/** How long after coming back from the whole window the dock's drawings are not taken as its width (the seat may still be settling). */
+const SETTLE_MS = 2000
+
+/**
+ * The dock's width as last drawn there (0.1.27): every open of the DISPATCH pane asks for it. An open that leaves
+ * `columns` out asks for the default share (up to 45% of the window), so the full-window open of 0.1.25 and 0.1.26
+ * brought the pane back from NETWORK much wider than before. Read from each drawing outside the whole window.
+ */
+export function noteDockWidth(placement: string, bodyColumns: number | undefined, now: number): void {
+  if (placement === 'full' || here.view === 'network' || now - view.backAt < SETTLE_MS) return
+  if (bodyColumns !== undefined && bodyColumns > 0) view.dockColumns = bodyColumns
+}
+
+/** A new session: the dock's width is not known yet (the pane's own WIDTH until it is drawn). */
+export function resetDockWidth(): void {
+  view.dockColumns = WIDTH
+  view.backAt = 0
+  view.wasFull = false
+}
+
+/** The width every open of the DISPATCH pane asks the dock for: the one it had. */
+export const dockColumnsNow = (): number => view.dockColumns
 
 /**
  * Leaving the full window any way (Escape, ctrl+x tab, a dialog) returns the DISPATCH pane to its dock seat,
@@ -30,6 +53,7 @@ export function leftFullSeat(placement: string): boolean {
   }
   if (!view.wasFull) return false
   view.wasFull = false
+  view.backAt = Date.now()
 
   return true
 }
@@ -42,7 +66,7 @@ export function leftFullSeat(placement: string): boolean {
 export async function openMap($: EngineInterface): Promise<void> {
   view.wasFull = false
   here.view = 'network'
-  const opened = $.ui.open({ id: PANE, title: 'NETWORK', placement: 'full', backgroundColor: 'transparent' }).catch(() => undefined)
+  const opened = $.ui.open({ id: PANE, title: 'NETWORK', placement: 'full', columns: view.dockColumns, backgroundColor: 'transparent' }).catch(() => undefined)
   await readRoles($, isOldCompanyMachine()).catch(() => undefined)
   await opened
   $.ui.invalidate('ui.render')
@@ -57,8 +81,9 @@ export const isCloseBack = (id: string, kind: string, view: string): boolean => 
  */
 export async function backToDock($: EngineInterface, to: 'dispatch' | 'settings'): Promise<void> {
   view.wasFull = false
+  view.backAt = Date.now()
   here.view = to
-  await $.ui.open({ id: PANE, title: TITLE, columns: WIDTH, backgroundColor: 'transparent' }).catch(() => undefined)
+  await $.ui.open({ id: PANE, title: TITLE, columns: view.dockColumns, backgroundColor: 'transparent' }).catch(() => undefined)
   $.ui.invalidate('ui.render')
 }
 
