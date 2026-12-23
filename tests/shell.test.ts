@@ -15,7 +15,7 @@ import { SECRETARY_ICON, SECRETARY_OUTLINE } from '../hooks/modules/secretary'
 import { secretaryHere } from '../hooks/modules/secretary/logic'
 import { configOf } from '../hooks/core/config'
 import { test, RUN, PANE, viewTo, engine, settled, shapeOf, handoffFiles, sessionEngine, sessionFiles } from './helpers'
-import { figureKeysOf, figurePartsOf, figuresOf, pressFigure } from './helpers'
+import { allFigureKeysOf, figureKeysOf, figurePagesOf, figurePartsOf, figuresOf, pressFigure, pressFigureOn, showFigure } from './helpers'
 
 test('state and settings per module (B2): the shell and the Secretary keep their own state, not in the Manager\'s here; every store key the mod reads or writes is declared once (a manifest\'s state, or the shell\'s); dispatch.json "settings" per module, read with type-checked defaults and kept when the mod writes the file', async ($, on) => {
   // Not in here: the shell's tab and switches, the Secretary's request and last try.
@@ -161,7 +161,8 @@ test('modules: one manifest shape for every tab (order, default, requires, featu
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' }))
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
   await settled()
-  expect((await keysOf()).filter(key => key.startsWith('tab-'))).toEqual(['tab-manager', 'tab-secretary', 'tab-filedrop', 'tab-settings'])
+  // Four figures (0.1.38): three on the first page, the gear on the second.
+  expect(await allFigureKeysOf($)).toEqual(['tab-manager', 'tab-secretary', 'tab-filedrop', 'tab-settings'])
   expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('# Dispatch: this session is the manager')
   // A setting written by the mod (the task root) keeps the modules the person set.
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', modules: { jira: true } }))
@@ -253,7 +254,7 @@ test('rules per module: the Secretary carries its own section of the session rul
 test('tabs: an icon per module at the top, 10 pixels high in half blocks, no name under it (the rule names the chosen tab), nothing drawn outside the shape (a person with a tie for manager, a blue tile with empty chevrons for jira, a woman with a scarf for secretary; no frame) the chosen one bright, the rest dimmed, kept in the store; jira shows tickets.json one row each, cut by cells, or how it gets filled, or why it cannot be read; /dispatch tab', async ($, on) => {
   const files = sessionFiles()
   // Jira is off by default: switched on in the settings, as in the person's own.
-  // FILES off here: this test reads every figure, and with five at this dock of 53 columns the last ones are on the row's next page (files.test.ts).
+  // FILES off here: the Manager, the Secretary and Jira on the row's first page (0.1.38: three at a time), the gear on the second.
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', modules: { jira: true, filedrop: false } }))
   const store = new Map<string, unknown>()
   sessionEngine(on, 'C:\\Mgr', files, { store })
@@ -321,14 +322,14 @@ test('tabs: an icon per module at the top, 10 pixels high in half blocks, no nam
   expect(jira.marks).toEqual(['#26498f on #5a6f98'])
   expect([manager, jira, secretary].map(one => one.rows.map(row => row.length))).toEqual([[12, 12, 12, 12, 12], [8, 8, 8, 8, 8], [9, 9, 9, 9, 9]])
   expect([manager.texts, jira.texts, secretary.texts]).toEqual([0, 0, 0])
-  // Tab order: Manager, Secretary, Jira, three cells apart.
+  // Tab order: Manager, Secretary, Jira, three cells apart; four figures (0.1.38): the gear on the row's second page.
   {
     const pane = await $.ui.mount(PANE)
-    const keys = await figureKeysOf(pane)
-    const figures = await figuresOf(pane)
+    const figures = (await figuresOf(pane)).filter(one => one.id !== '‹' && one.id !== '›')
     await pane.unmount()
-    expect(keys).toEqual(['tab-manager', 'tab-secretary', 'tab-jira', 'tab-settings'])
-    expect(figures.slice(1).map((one, at) => one.from - (figures[at]?.to ?? 0))).toEqual([3, 3, 3])
+    expect(figures.map(one => one.id)).toEqual(['manager', 'secretary', 'jira'])
+    expect(figures.slice(1).map((one, at) => one.from - (figures[at]?.to ?? 0))).toEqual([3, 3])
+    expect(await figurePagesOf($)).toEqual([['tab-manager', 'tab-secretary', 'tab-jira'], ['tab-settings']])
   }
   // The chosen tab: its shape in its own colour, its label bold; the others' shapes dimmed, not bold.
   // Eyes, suit, hair, the amber tie, face and shirt.

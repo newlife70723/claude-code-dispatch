@@ -2,7 +2,7 @@
 
 import { expect } from 'claude-code/testing'
 import type { Files, Repo } from './helpers'
-import { figureKeysOf } from './helpers'
+import { allFigureKeysOf, figureKeysOf } from './helpers'
 import { test, AGENT_DEFAULTS, RUN, PANE, viewTo, TASKS, PROGRESS, edgeColourOf, engine, settled, handoffFiles, CA_SESSION, sessionEngine, sessionFiles, rowTextOf, mergedTextsOf } from './helpers'
 import { allModules } from '../hooks/shell/registry'
 import { here } from '../hooks/core/constants'
@@ -40,7 +40,7 @@ test('hand-off module: no tab of its own; its state is its own, not in the Manag
   }
   let seen = await look()
   expect(seen.keys.filter(key => /handoff/.test(key))).toEqual([])
-  expect(seen.keys.filter(key => key.startsWith('tab-'))).toEqual(['tab-manager', 'tab-secretary', 'tab-filedrop', 'tab-settings'])
+  expect(await allFigureKeysOf($)).toEqual(['tab-manager', 'tab-secretary', 'tab-filedrop', 'tab-settings'])
   expect(seen.texts.filter(text => text === ' » ')).toEqual([])
   expect(seen.row).toMatch(/ ✓ +↑ +▴ $/)
   expect(seen.row).not.toContain('»')
@@ -66,7 +66,7 @@ test('hand-off module: no tab of its own; its state is its own, not in the Manag
   expect(seen.keys).toContain('panel-tab-handoff-CA-graphmail')
   expect(seen.texts).not.toContain(' Hand-off found ')
   expect(seen.row).toMatch(/ » +✓ +↑ +▴ $/)
-  expect(seen.keys.filter(key => key.startsWith('tab-'))).toEqual(['tab-manager', 'tab-secretary', 'tab-filedrop', 'tab-settings'])
+  expect(await allFigureKeysOf($)).toEqual(['tab-manager', 'tab-secretary', 'tab-filedrop', 'tab-settings'])
   const headings = rules().split('\n').filter(line => line.startsWith('## '))
   expect(headings.indexOf('## Commit, push')).toBeGreaterThan(0)
   expect(headings.indexOf('## Hand off')).toBeGreaterThan(headings.indexOf('## Commit, push'))

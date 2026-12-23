@@ -86,40 +86,34 @@ export const FIGURE_PREV = '‹'
 export const FIGURE_NEXT = '›'
 export const FIGURE_ARROW_GAP = 2
 
-/** Where the figure row pages from (an index among the figures other than the chosen one), how many of them the last drawing showed, and for which chosen tab (another chosen: the first page again). */
-const figurePage = { start: 0, shown: 1, chosen: '' }
+/** The most figures the row shows at once (0.1.38): more than this, and ‹ › page through them in fixed pages. */
+export const FIGURE_PAGE = 3
+
+/** Which page of the figure row shows (0.1.38): kept while tabs are chosen, so the pages never reshuffle. */
+const figurePage = { page: 0 }
 
 /**
- * Which figures the row shows (0.1.36): every one where all fit with their gaps; else, with ‹ and › at the row's ends,
- * the chosen figure (always in view) and, in tab order, as many of the others as fit from `start` on (wrapping).
- * Narrower than the chosen one and any other, one figure at a time (the chosen first). `isPaged` says whether the arrows show; undefined where not even the chosen figure fits beside them (glyphs then).
+ * Which figures the row shows (0.1.38): all of them where there are at most FIGURE_PAGE and they fit with their gaps;
+ * else fixed pages in tab order (1–3, 4–6, …) with ‹ and › at the row's ends, `page` counted from 0 and wrapping both
+ * ways. No figure is kept in view by rule: the chosen one is on its own page like any other. A page holds fewer
+ * (2, then 1) only where FIGURE_PAGE would not fit beside the arrows. `isPaged` says whether the arrows show; undefined
+ * where not even one figure fits beside them (glyphs then).
  */
-export function figureWindowOf(cells: readonly number[], chosen: number, start: number, room: number, gap: number): { shown: number[]; isPaged: boolean; others: number } | undefined {
+export function figureWindowOf(cells: readonly number[], page: number, room: number, gap: number): { shown: number[]; isPaged: boolean; page: number; pages: number } | undefined {
   const widthOf = (list: readonly number[]): number => list.reduce((sum, at) => sum + (cells[at] ?? 0), 0) + gap * Math.max(0, list.length - 1)
   const all = cells.map((_, at) => at)
-  if (widthOf(all) <= room) return { shown: all, isPaged: false, others: 0 }
+  if (all.length <= FIGURE_PAGE && widthOf(all) <= room) return { shown: all, isPaged: false, page: 0, pages: 1 }
   const inner = room - 2 * (1 + FIGURE_ARROW_GAP)
-  const others = all.filter(at => at !== chosen)
-  const pinned = chosen >= 0 && chosen < cells.length ? [chosen] : []
-  if (widthOf(pinned) > inner || (pinned.length === 0 && widthOf(others.slice(0, 1)) > inner)) return undefined
-  const from = others.length === 0 ? 0 : ((start % others.length) + others.length) % others.length
-  const picked = [...pinned]
-  let count = 0
-  for (let k = 0; k < others.length; k++) {
-    const next = [...picked, others[(from + k) % others.length] as number].sort((a, b) => a - b)
-    if (widthOf(next) > inner) break
-    picked.splice(0, picked.length, ...next)
-    count++
+  const pagesOf = (size: number): number[][] => Array.from({ length: Math.ceil(all.length / size) }, (_, k) => all.slice(k * size, k * size + size))
+  for (let size = Math.min(FIGURE_PAGE, all.length); size >= 1; size--) {
+    const pages = pagesOf(size)
+    if (!pages.every(one => widthOf(one) <= inner)) continue
+    const at = ((page % pages.length) + pages.length) % pages.length
+
+    return { shown: pages[at] ?? [], isPaged: pages.length > 1, page: at, pages: pages.length }
   }
 
-  // Too narrow for any other beside the chosen one: one figure at a time, the chosen first, the arrows stepping through all.
-  if (count === 0 && others.length > 0) {
-    const first = Math.max(0, chosen)
-    const one = (((first + start) % cells.length) + cells.length) % cells.length
-    if (widthOf([one]) <= inner) return { shown: [one], isPaged: true, others: 1 }
-  }
-
-  return { shown: picked, isPaged: true, others: count }
+  return undefined
 }
 
 /** The figure row's Client (0.1.26): its key, and the message it posts for a press. */
@@ -151,9 +145,9 @@ export function pressFigure($: EngineInterface, id: string): void {
 export function figureRowMessage($: EngineInterface, element: string, data: unknown): boolean {
   if (element !== FIGURE_ROW_KEY || data === null || typeof data !== 'object') return false
   const id = (data as { figure?: unknown }).figure
-  // An arrow pages the row (the chosen figure stays): › past the others shown, ‹ back as many.
+  // An arrow turns the row to the next or the previous fixed page (wrapping).
   if (id === FIGURE_PREV || id === FIGURE_NEXT) {
-    figurePage.start += (id === FIGURE_NEXT ? 1 : -1) * Math.max(1, figurePage.shown)
+    figurePage.page += id === FIGURE_NEXT ? 1 : -1
     $.ui.invalidate('ui.render')
 
     return true
@@ -232,10 +226,9 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
 
       return width === undefined ? 2 : Math.max(one.label.length, width)
     })
-    // Too narrow for all (0.1.36): as many as fit, the chosen one always among them, ‹ › at the ends to page; narrower still, glyphs.
-    if (figurePage.chosen !== (chosen?.id ?? '')) Object.assign(figurePage, { start: 0, chosen: chosen?.id ?? '' })
-    const paged = figureWindowOf(tabCells, tabs.findIndex(one => one.id === chosen?.id), figurePage.start, room - FRAME_CELLS, TAB_GAP)
-    if (paged !== undefined) figurePage.shown = paged.others
+    // More than three (0.1.38): fixed pages of three, ‹ › at the ends to turn them; too narrow for even one beside the arrows, glyphs.
+    const paged = figureWindowOf(tabCells, figurePage.page, room - FRAME_CELLS, TAB_GAP)
+    if (paged !== undefined) figurePage.page = paged.page
     /** A figure's rows, its column's whole width: the icon (dimmed toward `dimTo`), centred, the badge on its top-right corner. */
     const figureLinesOf = (one: TabLike, icon: PixelIcon, dimTo: string | undefined, cells: number, badge: string): IconRun[][] => {
       const width = pixelCellsOf(icon)

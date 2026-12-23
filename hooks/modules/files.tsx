@@ -224,10 +224,45 @@ export async function refreshFiles($: EngineInterface, isTick = false): Promise<
   $.ui.invalidate('ui.render')
 }
 
-/** Opens a file or folder with the system's opener. */
-async function openPath($: EngineInterface, path: string): Promise<void> {
-  const argv = isWindowsPath(path) ? ['powershell', '-NoProfile', '-NonInteractive', '-Command', `Start-Process -FilePath '${path.replace(/'/g, "''")}'`] : ['open', path]
-  await $.process.run(argv, { timeoutMs: 15_000 }).catch(() => undefined)
+/** Opens a file or folder with the system's opener; where that fails, a line in the tab says so (0.1.38). */
+async function openPath($: EngineInterface, path: string): Promise<boolean> {
+  const argv = isWindowsPath(path) ? ['powershell', '-NoProfile', '-NonInteractive', '-Command', `Start-Process -FilePath '${psQuoteOf(path)}'`] : ['open', path]
+  const ran = await $.process.run(argv, { timeoutMs: 15_000 }).catch(() => ({ exitCode: -1, stdout: '', stderr: '' }))
+  if (ran.exitCode === 0) return true
+  filesState.said = [`Could not open ${path} (${whyOf(ran)})`]
+  $.ui.invalidate('ui.render')
+
+  return false
+}
+
+const psQuoteOf = (text: string): string => text.replace(/'/g, "''")
+
+/** The exchange folder and a folder in it for each other machine of network.json (0.1.38: made before they are opened, as nothing may have arrived yet). */
+export function exchangeDirsOf(folder: string): string[] {
+  const { self } = placesNow()
+  const others = networkNow().machines.filter(one => one.id !== self?.id).map(one => join(exchangeDirOf(folder), one.id))
+
+  return [exchangeDirOf(folder), ...others]
+}
+
+/** The command that makes folders where missing: mkdir -p on a Mac; on Windows New-Item -Force, stopping at the first error. */
+export function makeDirsArgvOf(dirs: readonly string[]): string[] {
+  return dirs.some(isWindowsPath)
+    ? ['powershell', '-NoProfile', '-NonInteractive', '-Command', `$ErrorActionPreference = 'Stop'; ${dirs.map(dir => `New-Item -ItemType Directory -Force -Path '${psQuoteOf(dir)}' | Out-Null`).join('; ')}`]
+    : ['mkdir', '-p', ...dirs]
+}
+
+/** [Open folder]: the exchange folder (and each machine's in it) made where missing, then opened; a line where either fails. */
+export async function openExchange($: EngineInterface, folder: string): Promise<boolean> {
+  const made = await $.process.run(makeDirsArgvOf(exchangeDirsOf(folder)), { timeoutMs: 15_000 }).catch(() => ({ exitCode: -1, stdout: '', stderr: '' }))
+  if (made.exitCode !== 0) {
+    filesState.said = [`Could not make ${exchangeDirOf(folder)} (${whyOf(made)})`]
+    $.ui.invalidate('ui.render')
+
+    return false
+  }
+
+  return openPath($, exchangeDirOf(folder))
 }
 
 /** The system's file picker: the chosen path, or undefined (cancelled). */
@@ -297,7 +332,7 @@ export function drawFiles($: EngineInterface, e: RenderInput<'Pane'>, room: numb
       <Box flexDirection="row" columnGap={1}>
         <Text color={MUTED} weight="bold">Inbox</Text>
         <Text color={TRACK}>{fitCells('exchange/', Math.max(4, room - 22))}</Text>
-        {here.folder !== undefined && key('files-open-folder', 'Open folder', MUTED, () => void openPath($, exchangeDirOf(here.folder ?? '')))}
+        {here.folder !== undefined && key('files-open-folder', 'Open folder', MUTED, () => void openExchange($, here.folder ?? ''))}
       </Box>
       {inbox.length === 0 && <Text color={MUTED}>No files yet.</Text>}
       {inbox.length > 0 && <Text color={TRACK}>{fitCells(`${'From'.padEnd(fromCells)}  Time   Size     Name`, room)}</Text>}

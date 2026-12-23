@@ -88,26 +88,70 @@ export async function pressFigure(pane: FigurePane, id: string): Promise<void> {
   await pointer({ type: 'up', x: one.from + 1, y: 2, button: 'left', in: 'figure-row' })
 }
 
-export async function viewTo($: Parameters<TestBody>[0], to: 's' | 'd', mount: Parameters<Parameters<TestBody>[0]['ui']['mount']>[0] = PANE): Promise<void> {
-  const id = to === 's' ? 'settings' : 'manager'
-  // On another page of the figure row (0.1.36, a pane too narrow for all): › until it shows, as a person would.
-  for (let page = 0; page < 8; page++) {
-    const pane = await $.ui.mount(mount)
-    const figures = await figuresOf(pane)
-    const next = figures.find(one => one.id === '›')
-    if (figures.some(one => one.id === id) || next === undefined) {
-      await pressFigure(pane, id)
-      for (let turn = 0; turn < 10; turn++) await settled()
-      await pane.unmount()
+type Mount = Parameters<Parameters<TestBody>[0]['ui']['mount']>[0]
+/** A mount as the tests spell it (their own PANE, TALL, MAP…): passed on as the engine's. */
+type MountLike = object
 
-      return
-    }
+/** Turns the figure row one page on (0.1.38): a click on › in a fresh mount; false where the row has no ›. */
+async function nextFigurePage($: Parameters<TestBody>[0], mount: MountLike): Promise<boolean> {
+  const pane = await $.ui.mount(mount as Mount)
+  const next = (await figuresOf(pane)).find(one => one.id === '›')
+  if (next !== undefined) {
     const pointer = (pane as unknown as { pointer: (args: unknown) => Promise<unknown> }).pointer.bind(pane)
     await pointer({ type: 'down', x: next.from, y: 2, button: 'left', in: 'figure-row' })
     await pointer({ type: 'up', x: next.from, y: 2, button: 'left', in: 'figure-row' })
     for (let turn = 0; turn < 10; turn++) await settled()
-    await pane.unmount()
   }
+  await pane.unmount()
+
+  return next !== undefined
+}
+
+/** The figure row's pages (0.1.38): per page the figures' keys (`tab-<id>`, no arrows), from the page showing round to it again. */
+export async function figurePagesOf($: Parameters<TestBody>[0], mount: MountLike = PANE): Promise<string[][]> {
+  const pages: string[][] = []
+  for (let page = 0; page < 8; page++) {
+    const pane = await $.ui.mount(mount as Mount)
+    const keys = (await figureKeysOf(pane)).filter(key => key !== 'tab-‹' && key !== 'tab-›')
+    await pane.unmount()
+    if (pages.length > 0 && keys.join() === pages[0]?.join()) break
+    pages.push(keys)
+    if (!(await nextFigurePage($, mount))) break
+  }
+
+  return pages
+}
+
+/** Every figure's key in the row, page after page (0.1.38: at most three show at once). */
+export async function allFigureKeysOf($: Parameters<TestBody>[0], mount: MountLike = PANE): Promise<string[]> {
+  return (await figurePagesOf($, mount)).flat()
+}
+
+/** Pages the figure row (› as a person would) until the figure `id` shows; false where it never does. */
+export async function showFigure($: Parameters<TestBody>[0], id: string, mount: MountLike = PANE): Promise<boolean> {
+  for (let page = 0; page < 8; page++) {
+    const pane = await $.ui.mount(mount as Mount)
+    const figures = await figuresOf(pane)
+    await pane.unmount()
+    if (figures.length === 0 || figures.some(one => one.id === id)) return true
+    if (!(await nextFigurePage($, mount))) return false
+  }
+
+  return false
+}
+
+/** Pages to the figure `id` and presses it, in a fresh mount each step. */
+export async function pressFigureOn($: Parameters<TestBody>[0], id: string, mount: MountLike = PANE): Promise<void> {
+  await showFigure($, id, mount)
+  const pane = await $.ui.mount(mount as Mount)
+  await pressFigure(pane, id)
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+}
+
+export async function viewTo($: Parameters<TestBody>[0], to: 's' | 'd', mount: MountLike = PANE): Promise<void> {
+  // On another page of the figure row (0.1.36; 0.1.38 fixed pages of three): › until it shows, as a person would.
+  await pressFigureOn($, to === 's' ? 'settings' : 'manager', mount)
 }
 
 export const TASKS = [

@@ -3,8 +3,8 @@
 import { expect } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 import type { Files } from './helpers'
-import { test, RUN, PANE, engine, settled, figureKeysOf, figuresOf, pressFigure, viewTo } from './helpers'
-import { FILES_ICON, FILES_RAISED } from '../hooks/modules/files'
+import { test, RUN, PANE, engine, settled, figureKeysOf, figuresOf, pressFigure, pressFigureOn, viewTo } from './helpers'
+import { FILES_ICON, FILES_RAISED, filesState, makeDirsArgvOf } from '../hooks/modules/files'
 import { finishPushScript, listOutboxScript, noticeOf, preparePushScript, safeNameOf, scpArgvOf, sizeTextOf, stagedOf } from '../hooks/modules/files/logic'
 import { scriptArgvsOf } from '../hooks/core/switch'
 import { pixelLinesOf } from '../hooks/core/draw'
@@ -58,7 +58,7 @@ async function showFiles($: Parameters<TestBody>[0]): Promise<{ text: string; ke
 }
 
 /** The Mac head (/Mgr), network.json given; ssh answered by `ssh(script)`, scp and shasum by the test. */
-function macHead(on: Parameters<TestBody>[1], options: { ssh: (script: string, to: string) => string; hash?: () => string; scp?: (argv: string[]) => number; settings?: Record<string, unknown> }) {
+function macHead(on: Parameters<TestBody>[1], options: { ssh: (script: string, to: string) => string; hash?: () => string; scp?: (argv: string[]) => number; settings?: Record<string, unknown>; mkdir?: number; open?: number }) {
   const files: Files = new Map([
     ['/Users/me/.claude/dispatch.json', JSON.stringify({ folder: '/Mgr', ...(options.settings === undefined ? {} : { settings: options.settings }) })],
     ['/Mgr/tasks.md', '# Tasks\n\n| Id | Status | Where | Waiting on | Updated |\n|---|---|---|---|---|\n'],
@@ -111,6 +111,8 @@ function macHead(on: Parameters<TestBody>[1], options: { ssh: (script: string, t
       return answer(0, options.ssh(scripts.at(-1) ?? '', e.argv.find(part => part.includes('@')) ?? ''))
     }
     if (e.argv[0] === 'scp') return answer(options.scp?.([...e.argv]) ?? 0, '', options.scp?.([...e.argv]) ? 'scp: Connection closed' : '')
+    if (e.argv[0] === 'mkdir') return answer(options.mkdir ?? 0, '', options.mkdir ? 'mkdir: /Mgr/exchange: Permission denied' : '')
+    if (e.argv[0] === 'open') return answer(options.open ?? 0, '', options.open ? 'The file /Mgr/exchange does not exist.' : '')
     if (e.argv[0] === 'shasum') return answer(0, `${options.hash?.() ?? HASH}  ${e.argv.at(-1) ?? ''}\n`)
 
     return answer(1, '', 'not a repo')
@@ -250,7 +252,7 @@ test('macOS head: the drawer figure stands in the figure row; pressed, FILES sho
   expect(/[\u3000-\u9fff]/.test(text)).toBe(false)
 })
 
-test('the figure row with Jira on too (0.1.36): too narrow for all five, it keeps its gaps and full-size figures, shows as many as fit with ‹ and › at its ends, and the chosen figure always stays in view; the arrows page through the others (wrapping); all fit: no arrows; narrower than the chosen one and any other, one figure at a time, the chosen first', async ($, on) => {
+test('the figure row with Jira and FILES on (0.1.38): at most three figures at any width, in fixed pages in tab order (1–3, 4–6), ‹ and › at the ends turning them (wrapping); no figure is kept in view: choosing one never reshuffles the pages; full-size figures, gaps of 3; three or fewer that fit: no arrows; narrower than three beside the arrows, pages of two, then one', async ($, on) => {
   const w = macHead(on, { ssh: () => 'OUT-END\r\n' })
   w.files.set('/Users/me/.claude/dispatch.json', JSON.stringify({ folder: '/Mgr', modules: { jira: true } }))
   await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
@@ -276,39 +278,80 @@ test('the figure row with Jira on too (0.1.36): too narrow for all five, it keep
     await pane.unmount()
   }
   const ids = async (columns: number): Promise<string[]> => (await rowAt(columns)).map(one => one.id)
-  // 63 columns: all five, no arrows, the gaps of 3 as before.
-  const wide = await rowAt(63)
-  expect(wide.map(one => one.id)).toEqual(['manager', 'secretary', 'jira', 'filedrop', 'settings'])
-  expect(wide.map(one => one.from)).toEqual([0, 15, 27, 38, 49])
-  // 53 columns: ‹ at the left end, the Manager (chosen) and as many as fit, › at the right end; same gaps.
-  const narrow = await rowAt(53)
-  expect(narrow.map(one => one.id)).toEqual(['‹', 'manager', 'secretary', 'jira', '›'])
-  expect(narrow.map(one => one.from)).toEqual([0, 3, 18, 30, 48])
-  // › pages to the hidden ones, the Manager still in view; again: back round to the first page.
-  await click(53, '›')
-  expect(await ids(53)).toEqual(['‹', 'manager', 'filedrop', 'settings', '›'])
-  await click(53, '›')
-  expect(await ids(53)).toEqual(['‹', 'manager', 'secretary', 'jira', '›'])
-  await click(53, '‹')
-  expect(await ids(53)).toEqual(['‹', 'manager', 'filedrop', 'settings', '›'])
-  await click(53, '‹')
-  expect(await ids(53)).toEqual(['‹', 'manager', 'secretary', 'jira', '›'])
-  // ‹ on the first page wraps round to the last.
-  await click(53, '‹')
-  expect(await ids(53)).toEqual(['‹', 'manager', 'filedrop', 'settings', '›'])
-  // FILES chosen: its figure stays in view whatever the page.
-  await click(53, 'filedrop')
-  for (let page = 0; page < 3; page++) {
-    expect(await ids(53)).toContain('filedrop')
-    await click(53, '›')
+  // 53, 63 and 80 columns: the same fixed pages: the Manager, the Secretary and Jira; then FILES and the gear. Gaps of 3 after ‹ at 0.
+  for (const columns of [53, 63, 80]) {
+    const first = await rowAt(columns)
+    expect(first.map(one => one.id)).toEqual(['‹', 'manager', 'secretary', 'jira', '›'])
+    expect(first.map(one => one.from)).toEqual([0, 3, 18, 30, columns - 5])
   }
-  // Too narrow for any other beside the chosen one (29 columns): one figure at a time, the chosen first; › steps through all.
-  // The Manager again (paged to with ›, as a person would): the first page again.
-  await viewTo($, 'd', at(53))
+  await click(53, '›')
+  const second = await rowAt(53)
+  expect(second.map(one => one.id)).toEqual(['‹', 'filedrop', 'settings', '›'])
+  expect(second.map(one => one.from)).toEqual([0, 3, 14, 48])
+  // › past the last page: the first again; ‹ on the first: the last.
+  await click(53, '›')
   expect(await ids(53)).toEqual(['‹', 'manager', 'secretary', 'jira', '›'])
+  await click(53, '‹')
+  expect(await ids(53)).toEqual(['‹', 'filedrop', 'settings', '›'])
+  // FILES chosen on page 2: the page stays as it is (FILES and the gear); › turns to page 1 without FILES (nothing pinned).
+  await click(53, 'filedrop')
+  expect(await ids(53)).toEqual(['‹', 'filedrop', 'settings', '›'])
+  await click(53, '›')
+  expect(await ids(53)).toEqual(['‹', 'manager', 'secretary', 'jira', '›'])
+  // The Secretary chosen on page 1: still page 1, in the same order.
+  await click(53, 'secretary')
+  expect(await ids(53)).toEqual(['‹', 'manager', 'secretary', 'jira', '›'])
+  // 40 columns: three do not fit beside the arrows: pages of two (M S, Jira FILES, the gear).
+  expect(await ids(40)).toEqual(['‹', 'manager', 'secretary', '›'])
+  await click(40, '›')
+  expect(await ids(40)).toEqual(['‹', 'jira', 'filedrop', '›'])
+  await click(40, '›')
+  expect(await ids(40)).toEqual(['‹', 'settings', '›'])
+  await click(40, '›')
+  expect(await ids(40)).toEqual(['‹', 'manager', 'secretary', '›'])
+  // 29 columns: one at a time, in tab order.
   expect(await ids(29)).toEqual(['‹', 'manager', '›'])
   await click(29, '›')
   expect(await ids(29)).toEqual(['‹', 'secretary', '›'])
   await click(29, '‹')
   expect(await ids(29)).toEqual(['‹', 'manager', '›'])
+  // Jira and FILES off: the Manager, the Secretary and the gear: three that fit: no arrows.
+  w.files.set('/Users/me/.claude/dispatch.json', JSON.stringify({ folder: '/Mgr', modules: { jira: false, filedrop: false } }))
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  for (let turn = 0; turn < 20; turn++) await settled()
+  expect(await ids(53)).toEqual(['manager', 'secretary', 'settings'])
 })
+
+test('FILES [Open folder] (0.1.38, pure): on Windows one PowerShell call makes the folders with New-Item -Force, each quoted, stopping at the first error; on a Mac mkdir -p', () => {
+  // Windows: one PowerShell call, each folder quoted, stopping at the first error.
+  const win = makeDirsArgvOf(["C:\\Users\\Eric\\manager\\exchange", "C:\\Users\\Eric\\manager\\exchange\\mac", "C:\\Users\\O'Brien\\exchange\\home"])
+  expect(win.slice(0, 4)).toEqual(['powershell', '-NoProfile', '-NonInteractive', '-Command'])
+  expect(win[4]).toBe("$ErrorActionPreference = 'Stop'; New-Item -ItemType Directory -Force -Path 'C:\\Users\\Eric\\manager\\exchange' | Out-Null; New-Item -ItemType Directory -Force -Path 'C:\\Users\\Eric\\manager\\exchange\\mac' | Out-Null; New-Item -ItemType Directory -Force -Path 'C:\\Users\\O''Brien\\exchange\\home' | Out-Null")
+  expect(makeDirsArgvOf(['/Mgr/exchange', '/Mgr/exchange/home'])).toEqual(['mkdir', '-p', '/Mgr/exchange', '/Mgr/exchange/home'])
+})
+
+for (const fail of [undefined, 'mkdir', 'open'] as const) {
+  test(`FILES [Open folder] (0.1.38): the exchange folder and one per other machine are made first (nothing may have arrived yet), then opened; where making or opening fails, a line in the tab says why (${fail ?? 'all well'})`, async ($, on) => {
+    const w = macHead(on, { ssh: () => 'OUT-END\r\n', ...(fail === 'mkdir' ? { mkdir: 1 } : fail === 'open' ? { open: 1 } : {}) })
+    await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+    await $.command.run({ command: 'dispatch', args: '', ...RUN })
+    for (let turn = 0; turn < 20; turn++) await settled()
+    await pressFigureOn($, 'filedrop')
+    w.ran.length = 0
+    let pane = await $.ui.mount(PANE)
+    await pane.press({ key: 'files-open-folder' })
+    for (let turn = 0; turn < 20; turn++) await settled()
+    await pane.unmount()
+    const calls = w.ran.map(one => one.argv).filter(argv => argv[0] === 'mkdir' || argv[0] === 'open')
+    // The Mac head: exchange/, exchange/home and exchange/company, then open.
+    expect(calls[0]).toEqual(['mkdir', '-p', '/Mgr/exchange', '/Mgr/exchange/home', '/Mgr/exchange/company'])
+    expect(calls.slice(1)).toEqual(fail === 'mkdir' ? [] : [['open', '/Mgr/exchange']])
+    pane = await $.ui.mount(PANE)
+    const texts = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
+    await pane.unmount()
+    if (fail === undefined) expect(texts.some(text => text.startsWith('Could not'))).toBe(false)
+    if (fail === 'mkdir') expect(texts).toContain('Could not make /Mgr/exchange (mkdir: /Mgr/exchange: Permission denied)')
+    if (fail === 'open') expect(texts).toContain('Could not open /Mgr/exchange (The file /Mgr/exchange does not exist.)')
+    filesState.said = []
+  })
+}

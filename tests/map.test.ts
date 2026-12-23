@@ -16,7 +16,7 @@ import { pixelLinesOf } from '../hooks/core/draw'
 import { pageOf, blockLayoutOf, blockMachinesOf, blockTextOf, centredOf } from '../hooks/manager/mapblock'
 import { clickedOf, counterOf, cutRunsOf, pageStepOf, targetAtOf } from '../hooks/manager/mapblockclient'
 import type { Files } from './helpers'
-import { figureKeysOf, figuresOf, pressFigure } from './helpers'
+import { allFigureKeysOf, figureKeysOf, figuresOf, pressFigure, pressFigureOn, showFigure } from './helpers'
 import { figureAtOf, figureClickedOf } from '../hooks/shell/figureclient'
 import { MANAGER_ICON, MANAGER_RAISED } from '../hooks/manager/view'
 import { SECRETARY_ICON, SECRETARY_RAISED } from '../hooks/modules/secretary'
@@ -724,14 +724,14 @@ test('0.1.24: no switch bar; NETWORK opens from the MAP block\'s [⤢ Expand] (a
   expect(lastOpen).toMatchObject({ id: 'dispatch', title: 'NETWORK', placement: 'full' })
   await pane.unmount()
   // NETWORK: the figure row (the modules' and the gear), none lit, the rule naming network, then the map.
+  expect(await allFigureKeysOf($, MAP)).toEqual(['tab-manager', 'tab-secretary', 'tab-filedrop', 'tab-settings'])
   pane = await $.ui.mount(MAP)
-  expect(await figureKeysOf(pane)).toEqual(['tab-manager', 'tab-secretary', 'tab-filedrop', 'tab-settings'])
   expect(await texts(pane)).toMatch(/── network ─/)
   expect(await clientsOf(pane)).not.toContain('view-switch')
-  // The gear: the pane goes back to its dock seat (opened again, no placement) and SETTINGS shows; nothing closes.
-  await pressFigure(pane, 'settings')
-  await wait()
   await pane.unmount()
+  // The gear (on the row's second page, 0.1.38): the pane goes back to its dock seat (opened again, no placement) and SETTINGS shows; nothing closes.
+  await pressFigureOn($, 'settings', MAP)
+  await wait()
   expect(closed).toEqual([])
   expect(lastOpen).toMatchObject({ id: 'dispatch', title: 'DISPATCH' })
   expect(lastOpen?.placement).toBeUndefined()
@@ -1067,10 +1067,10 @@ test('0.1.22: SETTINGS: a gear in pixel art (10 × 10 pixels, so four figures fi
   }
   // The first view is DISPATCH: no PROXY, no FOLDER; the gear in the tab row, after the modules' figures; the bar has two halves.
   expect((await boxesOf()).filter(key => ['manager-row', 'folder-box', 'settings-heading', 'proxy-indicator'].includes(key))).toEqual([])
-  let pane = await $.ui.mount(TALL)
-  const tabKeys = await figureKeysOf(pane)
+  const tabKeys = await allFigureKeysOf($, TALL)
   expect(tabKeys.at(-1)).toBe('tab-settings')
   expect(tabKeys[0]).toBe('tab-manager')
+  let pane = await $.ui.mount(TALL)
   expect((await pane.findAll({ type: 'Client' })).map(one => one.key)).not.toContain('view-switch')
   await pane.unmount()
   expect((await textsOf()).some(one => one.startsWith('── manager ─'))).toBe(true)
@@ -1155,7 +1155,12 @@ test('0.1.26: the figures are one Client (no Button for the terminal to invert):
   for (let turn = 0; turn < 20; turn++) await settled()
   let pane = await $.ui.mount(TALL)
   expect(await pane.findAll({ type: 'Button', key: 'tab-manager' })).toHaveLength(0)
-  const figures = await figuresOf(pane)
+  // 0.1.38: three on the first page, the gear on the second (› to it).
+  const firstPage = (await figuresOf(pane)).filter(one => one.id !== '‹' && one.id !== '›')
+  await pane.unmount()
+  await showFigure($, 'settings', TALL)
+  pane = await $.ui.mount(TALL)
+  const figures = [...firstPage, ...(await figuresOf(pane)).filter(one => one.id === 'settings')]
   expect(figures.map(one => one.id)).toEqual(['manager', 'secretary', 'filedrop', 'settings'])
   const shapeOfRows = (rows: { text: string }[][]): string => rows.map(runs => runs.map(run => run.text).join('')).join('\n')
   // Under the pointer: the Manager's and the Secretary's other frame, the hand up; the gear the same shape, undimmed.
@@ -1174,7 +1179,7 @@ test('0.1.26: the figures are one Client (no Button for the terminal to invert):
   await pane.unmount()
   pane = await $.ui.mount(TALL)
   expect(await pane.find({ type: 'Box', key: 'settings-heading' })).toBeDefined()
-  // A drag from the gear to the Manager: nothing.
+  // A drag from the gear to the row's left end: nothing.
   await pane.pointer({ type: 'down', x: gear.from + 2, y: 1, button: 'left', in: 'figure-row' })
   await pane.pointer({ type: 'up', x: 2, y: 1, button: 'left', in: 'figure-row' })
   for (let turn = 0; turn < 10; turn++) await settled()
