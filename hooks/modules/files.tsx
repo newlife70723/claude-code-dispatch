@@ -5,12 +5,12 @@ import type { ModuleContract } from '../shell/registry'
 import type { Received, Staged } from './files/logic'
 import { AMBER, GREEN, MUTED, TRACK, here } from '../core/constants'
 import { readText } from '../core/config'
-import { markReach } from '../core/reach'
 import { networkNow } from '../core/roles'
+import { connectionLineOf, healthOf, lookAround, whoOf } from '../core/connection'
 import { isThisMachine } from '../core/switch'
 import { fitCells, isWindowsPath, join } from '../core/util'
 import { moduleSettingOf } from '../shell/registry'
-import { COPY_MS, RECEIVED_FILE, clearOutboxScript, exchangeDirOf, fileIdOf, hashOf, listOutboxScript, machineWordOf, noticeOf, outboxRemoteOf, pushFile, receivedOf, runOnPc, safeNameOf, scpArgvOf, sizeTextOf, stagedOf, whyOf } from './files/logic'
+import { COPY_MS, RECEIVED_FILE, clearOutboxScript, exchangeDirOf, fileIdOf, hashOf, listOutboxScript, machineWordOf, noticeOf, outboxRemoteOf, pushFile, sshStep, receivedOf, runOnPc, safeNameOf, scpArgvOf, sizeTextOf, stagedOf, whyOf } from './files/logic'
 
 // ---- the FILES tab (0.1.36) --------------------------------------------------------
 //
@@ -121,7 +121,6 @@ export async function sendFile($: EngineInterface, machineId: string, path: stri
   const from = self?.id ?? 'unknown'
   if (isHead) {
     const pushed = await pushFile($, target, path, name, sha256, stat.size, from)
-    if (target.ssh !== undefined) markReach(target.id, pushed.ok ? 0 : 255)
 
     return pushed.line
   }
@@ -147,14 +146,13 @@ export async function collectStaged($: EngineInterface, folder: string): Promise
       const way = machine.ssh
       if (way === undefined) continue
       const listed = await runOnPc($, way, 'files-list', listOutboxScript, 30_000)
-      markReach(machine.id, listed.exitCode)
       if (!listed.stdout.includes('OUT-END')) continue
       const staged: Staged[] = stagedOf(listed.stdout)
       filesState.waiting[machine.id] = staged.length
       for (const one of staged) {
         const tmp = join(exchangeDirOf(folder), '.incoming', `${one.id}.part`)
         await $.fs.write(tmp, '')
-        const pulled = await $.process.run(scpArgvOf(way, outboxRemoteOf(way, one.to, one.id), tmp), { timeoutMs: COPY_MS }).catch(() => ({ exitCode: -1, stdout: '', stderr: '' }))
+        const pulled = await sshStep($, way, scpArgvOf(way, outboxRemoteOf(way, one.to, one.id), tmp), COPY_MS)
         const hash = pulled.exitCode === 0 ? await hashOf($, tmp) : undefined
         if (hash !== one.sha256) {
           await $.fs.remove(tmp).catch(() => undefined)
@@ -285,6 +283,7 @@ export function drawFiles($: EngineInterface, e: RenderInput<'Pane'>, room: numb
   if (Date.now() - state.shownAt >= 15_000) state.lastLook = Math.min(state.lastLook, Date.now() - OUTBOX_EVERY_MS)
   state.shownAt = Date.now()
   const { targets, isHead } = placesNow()
+  lookAround($, targets.filter(one => one.ssh !== undefined).map(whoOf), () => $.ui.invalidate('ui.render'))
   const machines = networkNow().machines
   const nameOf = (id: string): string => machines.find(one => one.id === id)?.name ?? id
   const key = (name: string, label: string, colour: string, press: () => void) => (
@@ -373,6 +372,23 @@ export function drawFiles($: EngineInterface, e: RenderInput<'Pane'>, room: numb
           {line}
         </Text>
       ))}
+      {/* Connection (0.1.40): per machine a file can go to, what Tailscale says and when ssh last got there. */}
+      {targets.some(one => one.ssh !== undefined) && (
+        <Box marginTop={1} flexDirection="column">
+          <Text color={MUTED} weight="bold">Connection</Text>
+          {targets
+            .filter(one => one.ssh !== undefined)
+            .map(one => {
+              const line = connectionLineOf(one.name, healthOf(one.id), Date.now())
+
+              return (
+                <Text key={`files-conn-${one.id}`} color={line.isBad ? AMBER : TRACK} wrap="truncate">
+                  {line.text}
+                </Text>
+              )
+            })}
+        </Box>
+      )}
       {isHead && (
         <Box marginTop={1} flexDirection="column">
           <Text color={MUTED} weight="bold">From the PCs</Text>

@@ -156,7 +156,7 @@ function sentScripts(ran: { argv: string[] }[]): string[] {
     if (piece === undefined) continue
     if (command.includes("'Create'")) bytes = []
     bytes.push(...[...atob(piece)].map(char => char.charCodeAt(0)))
-    if (command.includes('Invoke-Expression ([IO.File]::ReadAllText(')) out.push(new TextDecoder().decode(new Uint8Array(bytes)))
+    if (command.includes(';Invoke-Expression $c')) out.push(new TextDecoder().decode(new Uint8Array(bytes)))
   }
 
   return out
@@ -301,14 +301,15 @@ test('macOS head: SYNC, pressed in the map, copies network.json to each other ma
   for (let turn = 0; turn < 40; turn++) await settled()
   await pane.unmount()
   const ssh = w.ran.filter(one => one.argv[0] === 'ssh')
-  expect(ssh.map(one => one.argv.find(part => part.includes('@')))).toEqual(['wei@100.109.9.36', 'Eric@100.121.7.107'])
+  // 0.1.40: a connection that timed out is tried three times in all (hooks/core/connection.tsx).
+  expect(ssh.map(one => one.argv.find(part => part.includes('@')))).toEqual(['wei@100.109.9.36', 'Eric@100.121.7.107', 'Eric@100.121.7.107', 'Eric@100.121.7.107'])
   expect(ssh.every(one => one.stdin === base64Of(new TextEncoder().encode(JSON.stringify(roles))))).toBe(true)
   expect(ssh.every(one => one.argv.includes('BatchMode=yes') && one.argv.includes('StrictHostKeyChecking=yes'))).toBe(true)
   pane = await mountMap($)
   const text = await texts(pane)
   await pane.unmount()
   expect(text).toContain('Home PC: copied')
-  expect(text).toContain('Company PC: not copied (ssh: connect to host 100.121.7.107 port 22: Operation timed out)')
+  expect(text).toContain('Company PC: not copied (Company PC did not answer on port 22 (3 tries): it may be off, asleep or off the network)')
   expect(text).toContain('Odd PC: not copied (its ssh entry has a space, a quote or a leading -)')
 })
 
@@ -389,7 +390,8 @@ test('the switch (pure): network.json gives each machine its manager session nam
     expect(command).not.toMatch(/["%^&|<>]/)
     expect(command.startsWith("powershell -NoProfile -NonInteractive -Command $b=[Convert]::FromBase64String('")).toBe(true)
     expect(command).toContain(`$s=[IO.File]::Open((Join-Path $env:TEMP 'dispatch-switch-company-manager.ps1'),'${index === 0 ? 'Create' : 'Append'}');$s.Write($b,0,$b.Length);$s.Close()`)
-    expect(command.includes("Invoke-Expression ([IO.File]::ReadAllText((Join-Path $env:TEMP 'dispatch-switch-company-manager.ps1')))")).toBe(index === argvs.length - 1)
+    // The last runs the file's text after removing the file (0.1.40: nothing left in %TEMP%).
+    expect(command.includes("$c=[IO.File]::ReadAllText((Join-Path $env:TEMP 'dispatch-switch-company-manager.ps1'));Remove-Item -LiteralPath (Join-Path $env:TEMP 'dispatch-switch-company-manager.ps1') -ErrorAction SilentlyContinue;Invoke-Expression $c")).toBe(index === argvs.length - 1)
     expect(command).not.toContain('ReadToEnd')
   }
   expect(sentScripts(argvs.map(argv => ({ argv })))).toEqual([prepare])
@@ -473,7 +475,7 @@ test('0.1.34: the switch check writes its steps to a log on the PC (begun anew e
   for (let turn = 0; turn < 10; turn++) await settled()
   await pane.unmount()
   pane = await mountMap($)
-  expect(await texts(pane)).toContain('Company PC: no window opened (dispatch: $.process.run(ssh) aborted: still running after 75000ms; its steps: %TEMP%\\dispatch-switch-company-manager.log on the PC)')
+  expect(await texts(pane)).toContain('Company PC: no window opened (Company PC did not finish in time (dispatch: $.process.run(ssh) aborted: still running after 75000ms); its steps: %TEMP%\\dispatch-switch-company-manager.log on the PC)')
   await pane.unmount()
 })
 
@@ -594,14 +596,19 @@ test('the desktop session (pure): nothing reached over SSH starts a session; the
   expect(prepare).not.toMatch(/function [A-Z]\b|[^@]\(DispatchRunning/)
   // The wake: in the desktop session, the newest entry resumed where it ran; nothing where the service runs in session 0 or one runs.
   const wake = wakeScriptOf('company-manager')
-  expect(wake).toContain('if ($d -and $d.s -eq 0) { exit }')
-  expect(wake).toContain('if ($m.Count -eq 0 -or @(DispatchRunning $d $m).Count -gt 0) { exit }')
+  // 0.1.40: each way out writes its step to the wake's own log, read by the check where the manager did not wake.
+  expect(wake).toContain("if ($d -and $d.s -eq 0) { WakeLog 'left: the background service runs in session 0'; exit }")
+  expect(wake).toContain("if ($m.Count -eq 0) { WakeLog 'left: no background session named company-manager'; exit }")
+  expect(wake).toContain("if (@(DispatchRunning $d $m).Count -gt 0) { WakeLog 'left: the service already runs it'; exit }")
+  expect(wake).toContain("if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { WakeLog 'left: claude was not found in the desktop session'; exit }")
+  expect(wake).toContain("Join-Path $env:TEMP 'dispatch-wake-company-manager.log'")
+  expect(wake).toContain("WakeLog ('resume ended, exit ' + $LASTEXITCODE)")
   // 0.1.33: never a resume of a session that runs (that starts a copy, as four did on 2026-12-23): the service's list
   // and claude agents (asked in the desktop session) both say none of that name runs; then the manager's own
   // conversation (the largest transcript, else the oldest), never simply the newest entry.
   expect(wake).toContain("$live = @(try { claude agents --json 2>$null | Out-String | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_.name -eq 'company-manager' } } catch { })")
-  expect(wake).toContain('if ($live.Count -gt 0) { exit }')
-  expect(wake.indexOf('if ($live.Count -gt 0) { exit }')).toBeLessThan(wake.indexOf('claude --bg --resume'))
+  expect(wake).toContain("if ($live.Count -gt 0) { WakeLog ('left: claude agents names it running (' + (@($live | ForEach-Object { [string]$_.id }) -join ',') + ') but the service roster does not'); exit }")
+  expect(wake.indexOf('if ($live.Count -gt 0) {')).toBeLessThan(wake.indexOf('claude --bg --resume'))
   expect(wake).toContain('$e = DispatchPick $m')
   expect(wake).toContain('Set-Location -LiteralPath $e.cwd')
   expect(wake).toContain('claude --bg --resume $e.sessionId')
@@ -639,7 +646,14 @@ test('the desktop session (pure): nothing reached over SSH starts a session; the
     expect(script).not.toMatch(/function [A-Z]\b|[^@]\(DispatchRunning|[^@]\(DispatchNames|DispatchNames/)
   }
   // What it saw goes with a "did not wake", so a next one says why.
-  expect(prepare).toContain('(seen: $($m.Count) of that name, newest $($m[0].id); $(@($d.w).Count) names in the service)')
+  // 0.1.40: no guess about the logon: the facts go to the Mac (SWITCH-WHY), read before the task is taken away.
+  expect(prepare).not.toContain('is the person logged on')
+  expect(prepare).toContain("'SWITCH-WHY ' + [Convert]::ToBase64String(")
+  expect(prepare.indexOf('$ti = Get-ScheduledTaskInfo -TaskName $n')).toBeLessThan(prepare.indexOf('Unregister-ScheduledTask -TaskName $n'))
+  expect(prepare).toContain('(Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).UserName')
+  expect(prepare).toContain("if (Get-Command quser -ErrorAction SilentlyContinue)")
+  // Only a wake log written in this check is read (one left from an earlier wake would mislead).
+  expect(prepare).toContain("if ((Get-Item -LiteralPath $wf -ErrorAction Stop).LastWriteTime -ge $t0) { Get-Content -LiteralPath $wf -Tail 1 } else { '' }")
   expect(prepare).toContain('@(DispatchRunning $d @($_)).Count -eq 0')
   // REMOVE: only a background entry of that name that does not run.
   const remove = removeScriptOf('company-manager', ['9f8e7d6c', '0a0b0c0d'])
@@ -687,7 +701,8 @@ test('⇄ SWITCH (pure): only its own key\'s press opens a window, for that mach
   expect(runs.filter(argv => argv[0] !== 'hostname')).toHaveLength(0)
   expect(await switchTo(fake, { element: switchKeyOf('company') } as never, 'company')).toBe(true)
   // The Company PC is Windows: its check over SSH, then the window (Ghostty here) on the session it gave.
-  expect(runs.filter(argv => argv[0] !== 'hostname').map(argv => [argv[0], argv.at(-1) === `powershell -NoProfile -EncodedCommand ${encodedOf(attachScriptOf('1a2b3c4d'))}`]).filter((one, index, all) => one[0] !== 'ssh' || all[index - 1]?.[0] !== 'ssh')).toEqual([['ssh', false], ['open', true]])
+  // Tailscale's status is asked first (0.1.40); the rest as before.
+  expect(runs.filter(argv => argv[0] !== 'hostname' && !/tailscale/i.test(argv[0] ?? '')).map(argv => [argv[0], argv.at(-1) === `powershell -NoProfile -EncodedCommand ${encodedOf(attachScriptOf('1a2b3c4d'))}`]).filter((one, index, all) => one[0] !== 'ssh' || all[index - 1]?.[0] !== 'ssh')).toEqual([['ssh', false], ['open', true]])
   // The host name unknown: no machine counts as another, so none is offered.
   host = ''
   forgetHost()

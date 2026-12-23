@@ -13,6 +13,7 @@
 // Tried on the company PC (r611): all of it, both ways.
 import type { EngineInterface } from 'claude-code'
 import { base64Of, encodedCommandOf } from './roles'
+import { textOfBase64 } from './util'
 
 /**
  * Where the background service runs, as PowerShell: DispatchService gives its Windows session (s) and the names its
@@ -58,21 +59,30 @@ export const wakeTaskOf = (manager: string): string => `dispatch-wake-${manager}
 export function wakeScriptOf(manager: string): string {
   return [
     "$ProgressPreference='SilentlyContinue'",
+    // Its own steps (0.1.40), the last one read by the check where the manager did not wake: what the task did.
+    `$wl = Join-Path $env:TEMP '${wakeLogName(manager)}'; function WakeLog($text) { try { ((Get-Date).ToString('HH:mm:ss') + ' ' + $text) | Add-Content -LiteralPath $wl -Encoding UTF8 } catch { } }; try { ('began in session ' + (Get-Process -Id $PID).SessionId) | Set-Content -LiteralPath $wl -Encoding UTF8 } catch { }`,
     SERVICE_PS,
     entriesPs(manager),
     RUNNING_PS,
     PICK_PS,
     '$d = DispatchService',
-    'if ($d -and $d.s -eq 0) { exit }',
+    "if ($d -and $d.s -eq 0) { WakeLog 'left: the background service runs in session 0'; exit }",
     '$m = @(DispatchEntries)',
-    'if ($m.Count -eq 0 -or @(DispatchRunning $d $m).Count -gt 0) { exit }',
+    `if ($m.Count -eq 0) { WakeLog 'left: no background session named ${manager}'; exit }`,
+    "if (@(DispatchRunning $d $m).Count -gt 0) { WakeLog 'left: the service already runs it'; exit }",
+    "if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { WakeLog 'left: claude was not found in the desktop session'; exit }",
     `$live = @(try { claude agents --json 2>$null | Out-String | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_.name -eq '${manager}' } } catch { })`,
-    'if ($live.Count -gt 0) { exit }',
+    "if ($live.Count -gt 0) { WakeLog ('left: claude agents names it running (' + (@($live | ForEach-Object { [string]$_.id }) -join ',') + ') but the service roster does not'); exit }",
     '$e = DispatchPick $m',
     'Set-Location -LiteralPath $e.cwd',
+    "WakeLog ('resume ' + $e.id + ' in ' + $e.cwd)",
     'claude --bg --resume $e.sessionId *> $null',
+    "WakeLog ('resume ended, exit ' + $LASTEXITCODE)",
   ].join('\n')
 }
+
+/** The wake task's own log in %TEMP% on the PC (0.1.40). */
+export const wakeLogName = (manager: string): string => `dispatch-wake-${manager}.log`
 
 /** A PowerShell script as -EncodedCommand takes it (UTF-16LE, base64), as SYNC sends its own. */
 export const encodedOf = encodedCommandOf
@@ -167,9 +177,11 @@ export function prepareScriptOf(manager: string): string {
     `  $until = $t0.AddSeconds(${CHECK_BUDGET_S})`,
     '  do { Start-Sleep 1; $d = DispatchService } until ((@(DispatchRunning $d $m).Count -gt 0) -or ($d -and $d.s -eq 0) -or (Get-Date) -gt $until)',
     "  DispatchLog ('waited: running ' + @(DispatchRunning $d $m).Count)",
+    // What the task did and who is at the PC (0.1.40), read before the task is taken away; the Mac says the cause from them (wakeCauseOf).
+    '  $ti = Get-ScheduledTaskInfo -TaskName $n -ErrorAction SilentlyContinue',
     '  if ($n) { Unregister-ScheduledTask -TaskName $n -Confirm:$false }',
     '  if ($d -and $d.s -eq 0) { $zero; exit }',
-    `  if (@(DispatchRunning $d $m).Count -eq 0) { "SWITCH-NO ${manager} did not wake in the desktop session ($how): is the person logged on at the PC? (seen: $($m.Count) of that name, newest $($m[0].id); $(@($d.w).Count) names in the service)"; exit }`,
+    `  if (@(DispatchRunning $d $m).Count -eq 0) { ${WHY_PS(manager)}; exit }`,
     '}',
     // Of several running (copies), the manager's own conversation.
     '$c = DispatchPick @(DispatchRunning $d $m)',
@@ -178,6 +190,22 @@ export function prepareScriptOf(manager: string): string {
     "'SWITCH-OK ' + $c.id + ' ' + ($old -join ',')",
   ].join('\n')
 }
+
+/**
+ * The facts of a wake that did not bring the manager up (0.1.40), as one line `SWITCH-WHY <base64 of JSON>`: the task's
+ * last result, the wake script's last step, the console user, the desktop sessions with an explorer, quser's text where
+ * there is quser (Windows Home has none), the entries of that name, the newest, the names in the service and its session.
+ */
+const WHY_PS = (manager: string): string =>
+  [
+    // Only a log the task wrote in this check (not one left from an earlier wake).
+    `$wf = Join-Path $env:TEMP '${wakeLogName(manager)}'; $wk = try { if ((Get-Item -LiteralPath $wf -ErrorAction Stop).LastWriteTime -ge $t0) { Get-Content -LiteralPath $wf -Tail 1 } else { '' } } catch { '' }`,
+    '$cu = try { [string](Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).UserName } catch { \'\' }',
+    '$ex = @(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -gt 0 } | ForEach-Object { $_.SessionId } | Select-Object -Unique)',
+    "$qu = try { if (Get-Command quser -ErrorAction SilentlyContinue) { (quser 2>&1 | Out-String) } else { '' } } catch { '' }",
+    "$f = [pscustomobject]@{ task = $(if ($ti) { [int64]$ti.LastTaskResult } else { $null }); wake = [string]$wk; user = $cu; desktops = @($ex); quser = [string]$qu; entries = $m.Count; newest = [string]$m[0].id; names = @($d.w).Count; service = $(if ($d) { $d.s } else { $null }) }",
+    "'SWITCH-WHY ' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($f | ConvertTo-Json -Compress)))",
+  ].join('; ')
 
 /** A text's UTF-8 bytes. */
 function utf8Of(text: string): Uint8Array {
@@ -201,7 +229,7 @@ export const PIECE_CHARS = 6000
  * on standard input ([Console]::In.ReadToEnd() under the PC's sshd) stalled there for good from some size on (2026-12-23:
  * 3.7 KB answered, 6.6 KB and 10 KB never got their end of input), and each such check stayed in session 0. Each call
  * writes its piece (base64 of the UTF-8 text) to %TEMP%\dispatch-<name>.ps1, the first anew; the last also runs the
- * file's text. Its words hold no character cmd.exe reads (no " % ^ & | < >): base64, single quotes, $ ( ) ; , . : [ ].
+ * file's text and removes the file (0.1.40). Its words hold no character cmd.exe reads (no " % ^ & | < >): base64, single quotes, $ ( ) ; , . : [ ].
  */
 export function scriptCommandsOf(name: string, script: string): string[] {
   const text = base64Of(utf8Of(script))
@@ -211,7 +239,8 @@ export function scriptCommandsOf(name: string, script: string): string[] {
 
   return pieces.map((piece, index) => {
     const write = `$b=[Convert]::FromBase64String('${piece}');$s=[IO.File]::Open(${file},'${index === 0 ? 'Create' : 'Append'}');$s.Write($b,0,$b.Length);$s.Close()`
-    const run = index === pieces.length - 1 ? `;$ProgressPreference='SilentlyContinue';Invoke-Expression ([IO.File]::ReadAllText(${file}))` : ''
+    // The last also removes the file before it runs its text (0.1.40: the pieces were left in %TEMP%).
+    const run = index === pieces.length - 1 ? `;$ProgressPreference='SilentlyContinue';$c=[IO.File]::ReadAllText(${file});Remove-Item -LiteralPath ${file} -ErrorAction SilentlyContinue;Invoke-Expression $c` : ''
 
     return `powershell -NoProfile -NonInteractive -Command ${write}${run}`
   })
@@ -267,4 +296,78 @@ export async function sessionZeroOf($: EngineInterface): Promise<string | undefi
   if (service === 'none' && self === '0') return 'this manager runs in Windows session 0 (over SSH) and no background service runs: a start now would put it, and every background session, in session 0. Start it from the desktop session instead (the manager attached at the PC, or its logon task).'
 
   return undefined
+}
+
+/** What a wake that did not bring the manager up left (0.1.40, WHY_PS). */
+export type WakeFacts = { task: number | null; wake: string; user: string; desktops: number[]; quser: string; entries: number; newest: string; names: number; service: number | null }
+
+/** The facts from a `SWITCH-WHY <base64>` line; undefined where the line is not one, or does not read. */
+export function wakeFactsOf(line: string): WakeFacts | undefined {
+  if (!line.startsWith('SWITCH-WHY ')) return undefined
+  try {
+    const raw = JSON.parse(textOfBase64(line.slice('SWITCH-WHY '.length))) as Record<string, unknown>
+    const num = (value: unknown): number | null => (typeof value === 'number' ? value : null)
+    const desktops = Array.isArray(raw.desktops) ? raw.desktops : typeof raw.desktops === 'number' ? [raw.desktops] : []
+
+    return {
+      task: num(raw.task),
+      wake: typeof raw.wake === 'string' ? raw.wake.trim() : '',
+      user: typeof raw.user === 'string' ? raw.user.trim() : '',
+      desktops: desktops.filter((one): one is number => typeof one === 'number'),
+      quser: typeof raw.quser === 'string' ? raw.quser : '',
+      entries: num(raw.entries) ?? 0,
+      newest: typeof raw.newest === 'string' ? raw.newest : '',
+      names: num(raw.names) ?? 0,
+      service: num(raw.service),
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/** Who quser shows at the PC: per line its user and state (Active, Disc), from its own table (the > of the asking session dropped). */
+export function quserUsersOf(text: string): { user: string; session: string; state: string }[] {
+  return text
+    .split(/\r?\n/)
+    .slice(1)
+    .map(line => line.replace(/^>/, ' ').trim().split(/\s+/))
+    .filter(words => words.length >= 3)
+    .map(words => {
+      // USERNAME SESSIONNAME ID STATE …; a disconnected session has no SESSIONNAME.
+      const isNamed = !/^\d+$/.test(words[1] ?? '')
+
+      return { user: words[0] ?? '', session: isNamed ? words[1] ?? '' : '', state: (isNamed ? words[3] : words[2]) ?? '' }
+    })
+}
+
+/** A scheduled task's last result in words (Task Scheduler's own codes). */
+export function taskResultOf(code: number | null): string {
+  if (code === null) return 'the wake task could not be read'
+  const hex = `0x${(code >>> 0).toString(16).toUpperCase()}`
+  const known: Record<string, string> = {
+    '0x0': 'the wake task ran and ended',
+    '0x41301': 'the wake task was still running',
+    '0x41303': 'the wake task never ran',
+    '0x41306': 'the wake task was stopped',
+    '0x800710E0': 'Windows refused to run the wake task (0x800710E0: its user has no interactive desktop session)',
+    '0x80070002': 'the wake task could not find powershell.exe (0x80070002)',
+    '0x1': 'the wake task ended with an error (0x1)',
+  }
+
+  return known[hex] ?? `the wake task ended with ${hex}`
+}
+
+/**
+ * Why the manager did not wake, from the facts the PC sent: "nobody is logged on" only where quser, the console user
+ * and the desktop sessions all show nobody; else what the task did and its last step, with the entries and the service.
+ */
+export function wakeCauseOf(manager: string, facts: WakeFacts): string {
+  const active = quserUsersOf(facts.quser).filter(one => /^active$/i.test(one.state))
+  const isAnyone = facts.user !== '' || facts.desktops.length > 0 || active.length > 0
+  if (!isAnyone) return `${manager} did not wake: nobody is logged on at the PC (no console user, no desktop session${facts.quser === '' ? '' : ', quser shows nobody active'}); it wakes only in a desktop session`
+  const who = facts.user !== '' ? facts.user : active[0]?.user ?? 'someone'
+  const where = facts.desktops.length > 0 ? `desktop session ${facts.desktops.join(', ')}` : active[0] !== undefined ? `session ${active[0].session || '?'}` : 'a desktop session'
+  const step = facts.wake === '' ? 'it wrote no step' : `its last step: ${facts.wake.replace(/^\d\d:\d\d:\d\d /, '')}`
+
+  return `${manager} did not wake although ${who} is logged on (${where}): ${taskResultOf(facts.task)}; ${step}; ${facts.entries} ${facts.entries === 1 ? 'entry' : 'entries'} named ${manager}${facts.newest === '' ? '' : ` (newest ${facts.newest})`}, ${facts.names} ${facts.names === 1 ? 'name' : 'names'} in the background service${facts.service === null ? ' (none runs)' : ` (session ${facts.service})`}`
 }

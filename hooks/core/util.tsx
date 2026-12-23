@@ -65,3 +65,30 @@ export const folderNameOf = (path: string): string => path.replace(/[\\/]+$/, ''
 
 /** Words as a sentence lists them: `a`, `a and b`, `a, b and c`. */
 export const listOf = (words: readonly string[]): string => (words.length < 2 ? (words[0] ?? '') : `${words.slice(0, -1).join(', ')} and ${words.at(-1) ?? ''}`)
+
+/** UTF-8 bytes from base64 as text. */
+export function textOfBase64(base64: string): string {
+  const table = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+  const bytes: number[] = []
+  let bits = 0
+  let value = 0
+  for (const char of base64.replace(/[^A-Za-z0-9+/]/g, '')) {
+    value = (value << 6) | table.indexOf(char)
+    bits += 6
+    if (bits >= 8) {
+      bits -= 8
+      bytes.push((value >> bits) & 255)
+    }
+  }
+  let out = ''
+  for (let at = 0; at < bytes.length; ) {
+    const a = bytes[at] ?? 0
+    const n = a < 0x80 ? 1 : a < 0xe0 ? 2 : a < 0xf0 ? 3 : 4
+    let code = n === 1 ? a : a & (0xff >> (n + 1))
+    for (let k = 1; k < n; k++) code = (code << 6) | ((bytes[at + k] ?? 0) & 63)
+    out += String.fromCodePoint(code)
+    at += n
+  }
+
+  return out.replace(/^\uFEFF/, '')
+}

@@ -3,7 +3,7 @@
 import { expect } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 import type { Files } from './helpers'
-import { test, RUN, PANE, engine, settled, figureKeysOf, figuresOf, pressFigure, pressFigureOn, viewTo } from './helpers'
+import { test, RUN, PANE, engine, settled, figureKeysOf, figuresOf, pressFigure, pressFigureOn, viewTo, TONIGHT } from './helpers'
 import { FIGURE_ARROW_GAP, spreadOf } from '../hooks/shell/pane'
 import { FILES_ICON, FILES_RAISED, filesState, makeDirsArgvOf } from '../hooks/modules/files'
 import { finishPushScript, listOutboxScript, noticeOf, preparePushScript, safeNameOf, scpArgvOf, sizeTextOf, stagedOf } from '../hooks/modules/files/logic'
@@ -31,7 +31,7 @@ function sentScripts(ran: { argv: string[] }[]): string[] {
     if (piece === undefined) continue
     if (command.includes("'Create'")) bytes = []
     bytes.push(...[...atob(piece)].map(char => char.charCodeAt(0)))
-    if (command.includes('Invoke-Expression ([IO.File]::ReadAllText(')) out.push(new TextDecoder().decode(new Uint8Array(bytes)))
+    if (command.includes(';Invoke-Expression $c')) out.push(new TextDecoder().decode(new Uint8Array(bytes)))
   }
 
   return out
@@ -59,7 +59,7 @@ async function showFiles($: Parameters<TestBody>[0]): Promise<{ text: string; ke
 }
 
 /** The Mac head (/Mgr), network.json given; ssh answered by `ssh(script)`, scp and shasum by the test. */
-function macHead(on: Parameters<TestBody>[1], options: { ssh: (script: string, to: string) => string; hash?: () => string; scp?: (argv: string[]) => number; settings?: Record<string, unknown>; mkdir?: number; open?: number }) {
+function macHead(on: Parameters<TestBody>[1], options: { ssh: (script: string, to: string) => string; hash?: () => string; scp?: (argv: string[]) => number; settings?: Record<string, unknown>; mkdir?: number; open?: number; tailscale?: () => string; flaky?: { left: number } }) {
   const files: Files = new Map([
     ['/Users/me/.claude/dispatch.json', JSON.stringify({ folder: '/Mgr', ...(options.settings === undefined ? {} : { settings: options.settings }) })],
     ['/Mgr/tasks.md', '# Tasks\n\n| Id | Status | Where | Waiting on | Updated |\n|---|---|---|---|---|\n'],
@@ -103,6 +103,14 @@ function macHead(on: Parameters<TestBody>[1], options: { ssh: (script: string, t
     ran.push({ argv: [...e.argv], ...(e.init?.stdin === undefined ? {} : { stdin: e.init.stdin }) })
     const answer = (code: number, out: string, err = '') => ({ value: { exitCode: code, stdout: out, stderr: err, isStdoutTruncated: false, isStderrTruncated: false } })
     if (e.argv[0] === 'hostname') return answer(0, 'Weis-MacBook-Pro.local\n')
+    // Tailscale's status (0.1.40): not installed unless the test gives it.
+    if (/tailscale/i.test(e.argv[0] ?? '')) return options.tailscale === undefined ? answer(127, '', 'command not found') : answer(0, options.tailscale())
+    // A connection that times out on the way, as many times as the test says.
+    if ((e.argv[0] === 'ssh' || e.argv[0] === 'scp') && options.flaky !== undefined && options.flaky.left > 0) {
+      options.flaky.left--
+
+      return answer(255, '', 'ssh: connect to host 100.121.7.107 port 22: Operation timed out\r\n')
+    }
     if (e.argv[0] === 'ssh') {
       // A script in pieces: answered once its last piece runs.
       const scripts = sentScripts(ran)
@@ -399,4 +407,36 @@ test('the figure row spread (0.1.39, pure): the space between the arrows shared 
   // Tight: 35 cells for 29 of figures leave 1.5 a share: gaps of 3, no spare cell; 26 for 21 leave 2 spare: one each side.
   expect(spreadOf([12, 9, 8], 3, 35, 3)).toEqual([3, 18, 30])
   expect(spreadOf([12, 9], 0, 26, 3)).toEqual([1, 16])
+})
+
+test('the connection (0.1.40): with Tailscale showing the Company PC offline (tonight\'s status), send_file fails at once with that cause and dials nothing; online again, a connection that timed out on the way twice is tried a third time and the file goes; FILES shows a Connection line per machine, the offline one standing out', async ($, on) => {
+  let status = TONIGHT
+  const flaky = { left: 0 }
+  const w = macHead(on, { ssh: script => (script.includes('FILE-READY') ? 'FILE-READY\r\n' : script.includes('OUT-END') || script.includes('dispatch-outbox') ? 'OUT-END\r\n' : 'FILE-OK C:\\Users\\Eric\\manager\\exchange\\mac\\report.pdf\r\n'), tailscale: () => status, flaky })
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  const send = async (): Promise<string> => String((await $.tool.call({ tool: 'mcp__dispatch__send_file', machine: 'company', path: '/Users/me/report.pdf' } as never)).result ?? '')
+  let start = w.ran.length
+  const said = await send()
+  expect(said).toMatch(/^Company PC: not reached \(Company PC is offline on Tailscale \(last seen \d\d:\d\d\): its network may be down, or it is off or asleep\)$/)
+  expect(said).not.toMatch(/logged on/)
+  expect(w.ran.slice(start).filter(one => one.argv[0] === 'ssh' || one.argv[0] === 'scp')).toEqual([])
+  // The FILES tab: a Connection line per machine; the Company PC offline, in amber.
+  await pressFigureOn($, 'filedrop')
+  let pane = await $.ui.mount(PANE)
+  const lines = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string; props?: { color?: string } }[]).filter(one => /^(Company|Home) PC: /.test(one.text ?? ''))
+  await pane.unmount()
+  expect(lines.map(one => one.text)).toEqual([expect.stringMatching(/^Home PC: online · direct · /), expect.stringMatching(/^Company PC: offline · seen \d\d:\d\d · no ok yet$/)])
+  expect(lines[1]?.props?.color).toBe('#e0af4f')
+  // Online again (a peer last seen offline is asked of anew at each step): two time-outs on the way, the third try gets there.
+  status = TONIGHT.replace('"Online":false', '"Online":true').replace('"CurAddr":"","Relay":"hkg"', '"CurAddr":"203.0.113.7:41641","Relay":"hkg"')
+  flaky.left = 2
+  start = w.ran.length
+  expect(await send()).toBe('Company PC: sent report.pdf (9 B), hash checked, C:\\Users\\Eric\\manager\\exchange\\mac\\report.pdf')
+  const first = w.ran.slice(start).filter(one => one.argv[0] === 'ssh').slice(0, 3)
+  expect(first.map(one => one.argv.at(-1))).toEqual([first[0]?.argv.at(-1), first[0]?.argv.at(-1), first[0]?.argv.at(-1)])
+  pane = await $.ui.mount(PANE)
+  const after = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text ?? '').filter(text => text.startsWith('Company PC: '))
+  await pane.unmount()
+  expect(after.some(text => /^Company PC: .* · ok \d\d:\d\d$/.test(text))).toBe(true)
 })

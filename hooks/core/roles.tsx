@@ -20,7 +20,7 @@ import { freedOf, hostKeyOf, networkOf, rolesOf } from './network'
 import { readText } from './config'
 import { here } from './constants'
 import { isWindowsPath, join, keyOf } from './util'
-import { markReach } from './reach'
+import { sshRun, whoOf } from './connection'
 
 /** The roles file in a manager folder, and the copy SYNC writes on the other machines (in ~/.claude). */
 export const NETWORK_FILE = 'network.json'
@@ -208,8 +208,7 @@ export async function syncRoles($: EngineInterface, press: UiPressArgument | und
         roles.synced.push(`${machine.name}: not copied (its ssh entry has a space, a quote or a leading -)`)
         continue
       }
-      const ran = await $.process.run(argv, { stdin, timeoutMs: 30_000 }).catch((error: unknown) => ({ exitCode: -1, stdout: '', stderr: error instanceof Error ? error.message : String(error) }))
-      markReach(machine.id, ran.exitCode)
+      const ran = await sshRun($, whoOf(machine), () => $.process.run(argv, { stdin, timeoutMs: 30_000 }))
       roles.synced.push(ran.exitCode === 0 && ran.stdout.includes('written') ? `${machine.name}: copied` : `${machine.name}: not copied (${(ran.stderr.trim().split(/\r?\n/)[0] ?? '') || `exit ${ran.exitCode}`})`)
     }
     if (roles.synced.length === 0) roles.synced.push('no other machine has an ssh entry in network.json')

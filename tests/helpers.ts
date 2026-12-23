@@ -294,6 +294,8 @@ export function engine(
     on('clock.every', () => ({ value: undefined }))
     on('clock.after', () => ({ value: undefined }))
   }
+  // The waits between ssh tries (0.1.40): none in the tests.
+  on('clock.sleep', () => ({ value: undefined }))
   on('store.get', (_, e) => ({ value: store.get(e.key) }))
   on('store.set', (_, e) => {
     store.set(e.key, e.value)
@@ -818,3 +820,15 @@ export function worktreeGit(on: Parameters<TestBody>[1], world: WorktreeWorld, c
     return answer(1, '', `fatal: the test git does not know: ${line}`)
   })
 }
+
+/** `tailscale status --json` as the Mac gave it on 2026-12-24 at 00:37 (trimmed, keys masked): the Company PC offline, last seen 7 minutes before, through the hkg relay; the home PC direct. */
+export const TONIGHT_AT = Date.parse('2026-12-24T00:37:00+08:00')
+export const TONIGHT = JSON.stringify({
+  BackendState: 'Running',
+  Self: { HostName: 'Weis-MacBook-Pro', TailscaleIPs: ['100.70.1.2'], Online: true },
+  Peer: {
+    'nodekey:aaa': { HostName: 'ericchunag', DNSName: 'ericchunag.tail1234.ts.net.', TailscaleIPs: ['100.121.7.107', 'fd7a:115c:a1e0::1'], Online: false, LastSeen: '2026-12-24T00:30:00+08:00', CurAddr: '', Relay: 'hkg', Active: false },
+    'nodekey:bbb': { HostName: 'desktop-dfkjb6o', DNSName: 'desktop-dfkjb6o.tail1234.ts.net.', TailscaleIPs: ['100.109.9.36'], Online: true, LastSeen: '0001-01-01T00:00:00Z', CurAddr: '192.168.1.20:41641', Relay: 'tok', Active: true },
+    'nodekey:ccc': { HostName: 'old-laptop', TailscaleIPs: ['100.99.1.1'], Online: true, LastSeen: '0001-01-01T00:00:00Z', CurAddr: '', Relay: 'tok', Active: true },
+  },
+})

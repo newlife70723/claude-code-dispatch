@@ -1,7 +1,10 @@
 import type { EngineInterface } from 'claude-code'
 import type { Machine, SshWay } from '../../core/network'
+import type { Who } from '../../core/connection'
+import { sshRun, whoOf } from '../../core/connection'
+import { networkNow } from '../../core/roles'
 import { scriptArgvsOf, sshOptionsOf } from '../../core/switch'
-import { isWindowsPath, join } from '../../core/util'
+import { isWindowsPath, join, textOfBase64 } from '../../core/util'
 
 // ---- FILES: moving files between the machines of network.json (0.1.36) ----------------
 //
@@ -102,32 +105,6 @@ export const listOutboxScript = [
 export const clearOutboxScript = (to: string, id: string): string =>
   `Remove-Item -LiteralPath (Join-Path $env:USERPROFILE ${psQuote(`dispatch-outbox\\${to}\\${id}.bin`)}), (Join-Path $env:USERPROFILE ${psQuote(`dispatch-outbox\\${to}\\${id}.json`)}) -Force -ErrorAction SilentlyContinue; 'FILE-CLEARED'`
 
-/** UTF-8 bytes from base64 as text. */
-function textOfBase64(base64: string): string {
-  const table = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-  const bytes: number[] = []
-  let bits = 0
-  let value = 0
-  for (const char of base64.replace(/[^A-Za-z0-9+/]/g, '')) {
-    value = (value << 6) | table.indexOf(char)
-    bits += 6
-    if (bits >= 8) {
-      bits -= 8
-      bytes.push((value >> bits) & 255)
-    }
-  }
-  let out = ''
-  for (let at = 0; at < bytes.length; ) {
-    const a = bytes[at] ?? 0
-    const n = a < 0x80 ? 1 : a < 0xe0 ? 2 : a < 0xf0 ? 3 : 4
-    let code = n === 1 ? a : a & (0xff >> (n + 1))
-    for (let k = 1; k < n; k++) code = (code << 6) | ((bytes[at + k] ?? 0) & 63)
-    out += String.fromCodePoint(code)
-    at += n
-  }
-
-  return out.replace(/^\uFEFF/, '')
-}
 
 /** The outbox listing read: each staged file with a complete meta; others left out. */
 export function stagedOf(stdout: string): Staged[] {
@@ -177,13 +154,25 @@ export async function runCommand($: EngineInterface, argv: string[], timeoutMs: 
 /** The first line that says why, from a run that failed. */
 export const whyOf = (ran: Ran): string => (ran.stderr.trim().split(/\r?\n/).filter(Boolean).at(-1) ?? '') || ran.stdout.trim().split(/\r?\n/).at(-1) || `exit ${ran.exitCode}`
 
+/** The machine of network.json with that ssh entry, as a step names it (its address where none has it). */
+const whoOfWay = (way: SshWay): Who => {
+  const machine = networkNow().machines.find(one => one.ssh?.address === way.address)
+
+  return machine === undefined ? { id: way.address, name: way.address, address: way.address } : whoOf(machine)
+}
+
+/** One ssh or scp call to a PC, through Tailscale's word and tries again where it failed on the way (0.1.40, hooks/core/connection.tsx). */
+export async function sshStep($: EngineInterface, way: SshWay, argv: string[], timeoutMs: number): Promise<Ran> {
+  return sshRun($, whoOfWay(way), () => runCommand($, argv, timeoutMs))
+}
+
 /** Runs a short script on a PC (the command line in pieces: never standard input); its last calls' answer. */
 export async function runOnPc($: EngineInterface, way: SshWay, name: string, script: string, timeoutMs = 60_000): Promise<Ran> {
   const argvs = scriptArgvsOf(way, name, script)
   if (argvs === undefined) return { exitCode: -1, stdout: '', stderr: 'not a plain ssh entry' }
   let ran: Ran = { exitCode: -1, stdout: '', stderr: 'nothing to run' }
   for (const argv of argvs) {
-    ran = await runCommand($, argv, timeoutMs)
+    ran = await sshStep($, way, argv, timeoutMs)
     if (ran.exitCode !== 0) return ran
   }
 
@@ -211,7 +200,7 @@ export async function pushFile($: EngineInterface, target: Machine, path: string
   const id = fileIdOf()
   const ready = await runOnPc($, way, `files-${id}`, preparePushScript)
   if (!ready.stdout.includes('FILE-READY')) return { ok: false, line: `${target.name}: not reached (${whyOf(ready)})` }
-  const copied = await runCommand($, scpArgvOf(way, path, incomingRemoteOf(way, id)), COPY_MS)
+  const copied = await sshStep($, way, scpArgvOf(way, path, incomingRemoteOf(way, id)), COPY_MS)
   if (copied.exitCode !== 0) return { ok: false, line: `${target.name}: the copy failed (${whyOf(copied)})` }
   const done = await runOnPc($, way, `files-${id}`, finishPushScript(id, name, sha256, from, size))
   const ok = /FILE-OK (.+)/.exec(done.stdout)?.[1]?.trim()

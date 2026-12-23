@@ -17,6 +17,7 @@ import { HEAD_LABEL, NODE_LABEL, screenOf } from '../core/network'
 import { isThisMachine, openSwitch, switchableNow, switchedNow } from '../core/switch'
 import { networkNow } from '../core/roles'
 import { reachOf } from '../core/reach'
+import { connectionLineOf, healthOf, lookAround, whoOf } from '../core/connection'
 import { AMBER, INK, MUTED } from '../core/constants'
 import { cellOf, cellsOf, fitCells } from '../core/util'
 import type { BlockColumn, BlockPage, BlockProps, BlockRun } from './mapblockclient'
@@ -183,6 +184,8 @@ export function drawMapBlock($: EngineInterface, e: RenderInput<'Pane'>, room: n
   const layout = blockLayoutOf(machines, width)
   const said = switchedNow().at(-1)
   const big = EXPAND_LABEL
+  const others = networkNow().machines.filter(one => one.ssh !== undefined && !isThisMachine(one))
+  lookAround($, others.map(whoOf), () => $.ui.invalidate('ui.render'))
 
   return (
     <Box key="map-block-box" flexDirection="column" backgroundColor={BLOCK_GROUND} paddingX={1} marginTop={1} marginBottom={1}>
@@ -194,6 +197,16 @@ export function drawMapBlock($: EngineInterface, e: RenderInput<'Pane'>, room: n
         </Button>
       </Box>
       <Client key={MAP_BLOCK_KEY} module="./mapblockclient.tsx" width={width} height={7} props={{ ...layout, width, hover: '#3d5a8c', flash: AMBER }} />
+      {/* Connection (0.1.40): per other machine with an ssh entry, what Tailscale says and when ssh last got there. */}
+      {others.map(one => {
+        const line = connectionLineOf(one.name, healthOf(one.id), Date.now())
+
+        return (
+          <Text key={`map-conn-${one.id}`} color={line.isBad ? AMBER : MUTED} wrap="truncate">
+            {line.text}
+          </Text>
+        )
+      })}
       {said !== undefined && <Text color={MUTED} wrap="wrap">{said}</Text>}
     </Box>
   )

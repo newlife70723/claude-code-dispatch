@@ -16,9 +16,9 @@ import type { Machine, SshWay } from './network'
 import { hostKeyOf } from './network'
 import { hostNow, networkNow } from './roles'
 import { here } from './constants'
-import { markReach } from './reach'
+import { sshRun, whoOf } from './connection'
 import { isWindowsPath } from './util'
-import { attachScriptOf, encodedOf, isEntryId, prepareScriptOf, removeScriptOf, scriptCommandsOf, switchLogOf } from './desktop'
+import { attachScriptOf, encodedOf, isEntryId, prepareScriptOf, removeScriptOf, scriptCommandsOf, switchLogOf, wakeCauseOf, wakeFactsOf } from './desktop'
 
 /** The press key of a machine's ⇄ SWITCH in the map. */
 export const switchKeyOf = (id: string): string => `map-switch-${id}`
@@ -74,11 +74,12 @@ export function scriptArgvsOf(way: SshWay, name: string, script: string): string
 export const PIECE_MS = 20_000
 
 /** Runs the calls in turn; the first that fails, or the last (which runs the script), is the answer. */
-async function runPieces($: EngineInterface, argvs: string[][], timeoutMs: number): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+async function runPieces($: EngineInterface, machine: Machine, argvs: string[][], timeoutMs: number): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   let ran = { exitCode: -1, stdout: '', stderr: 'nothing to run' }
   for (const [index, argv] of argvs.entries()) {
     const isLast = index === argvs.length - 1
-    ran = await $.process.run(argv, { timeoutMs: isLast ? timeoutMs : PIECE_MS }).catch((error: unknown) => ({ exitCode: -1, stdout: '', stderr: error instanceof Error ? error.message : String(error) }))
+    // Through Tailscale's word and tries again on the way (0.1.40, hooks/core/connection.tsx).
+    ran = await sshRun($, whoOf(machine), () => $.process.run(argv, { timeoutMs: isLast ? timeoutMs : PIECE_MS }))
     if (ran.exitCode !== 0) return ran
   }
 
@@ -136,9 +137,15 @@ export const removeKeyOf = (id: string): string => `map-remove-${id}`
 const reasonOf = (ran: { exitCode: number; stdout: string; stderr: string }): string => (ran.stderr.trim().split(/\r?\n/)[0] ?? '') || `exit ${ran.exitCode}`
 
 /** What the Windows check said: the session to attach to and the old entries, or why not. */
-export function preparedOf(stdout: string): { id: string; old: string[] } | { why: string } | undefined {
+export function preparedOf(stdout: string, manager = 'the manager'): { id: string; old: string[] } | { why: string } | undefined {
   const line = stdout.split(/\r?\n/).map(one => one.trim()).filter(one => one.startsWith('SWITCH-')).at(-1)
   if (line === undefined) return undefined
+  // A wake that did not bring the manager up (0.1.40): its cause from the PC's facts.
+  if (line.startsWith('SWITCH-WHY ')) {
+    const facts = wakeFactsOf(line)
+
+    return { why: facts === undefined ? `${manager} did not wake in the desktop session (its facts did not read)` : wakeCauseOf(manager, facts) }
+  }
   if (line.startsWith('SWITCH-NO ')) return { why: line.slice('SWITCH-NO '.length) }
   const [, id = '', old = ''] = line.split(' ')
   if (!line.startsWith('SWITCH-OK ') || !isEntryId(id)) return undefined
@@ -186,9 +193,8 @@ async function checkAndAttach($: EngineInterface, id: string, machine: Machine):
     const argvs = scriptArgvsOf(machine.ssh, `switch-${machine.manager}`, prepareScriptOf(machine.manager))
     if (argvs === undefined) return false
     switches.said = [`${machine.name}: checking its manager…`]
-    const ran = await runPieces($, argvs, SWITCH_CHECK_MS)
-    const prepared = preparedOf(ran.stdout)
-    markReach(id, ran.exitCode)
+    const ran = await runPieces($, machine, argvs, SWITCH_CHECK_MS)
+    const prepared = preparedOf(ran.stdout, machine.manager)
     if (prepared === undefined || 'why' in prepared) {
       // Its steps are in a log on the PC (0.1.34): where the check gave no answer, the Mac says where.
       const where = prepared === undefined ? `; its steps: ${switchLogOf(machine.manager)} on the PC` : ''
@@ -225,7 +231,7 @@ export async function removeOld($: EngineInterface, press: UiPressArgument | und
   const machine = networkNow().machines.find(one => one.id === id)
   const argvs = machine?.ssh === undefined || machine.manager === undefined ? undefined : scriptArgvsOf(machine.ssh, `remove-${machine.manager}`, removeScriptOf(machine.manager, old.ids))
   if (machine?.manager === undefined || argvs === undefined) return false
-  const ran = await runPieces($, argvs, 60_000)
+  const ran = await runPieces($, machine, argvs, 60_000)
   const lines = ran.stdout.split(/\r?\n/).map(one => one.trim()).filter(one => old.ids.some(entry => one.startsWith(`${entry}:`)))
   switches.old = undefined
   switches.said = lines.length > 0 ? lines.map(line => `${machine.name}: ${line}`) : [`${machine.name}: old entries not removed (${reasonOf(ran)})`]
