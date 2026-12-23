@@ -116,6 +116,26 @@ export function figureWindowOf(cells: readonly number[], page: number, room: num
   return undefined
 }
 
+/**
+ * Where each figure of the row starts (0.1.39): the space between ‹ and ›, or the whole row without them (`inner` cells, from `start`), shared
+ * equally: the same gap before the first figure, between each two and after the last, so a short page sits centred.
+ * Where that gap would be narrower than `gap`, the figures keep `gap` between them and the group is centred.
+ */
+export function spreadOf(cells: readonly number[], start: number, inner: number, gap: number): number[] {
+  const free = inner - cells.reduce((sum, one) => sum + one, 0)
+  const even = free / (cells.length + 1)
+  const between = even >= gap ? even : gap
+  const edge = even >= gap ? even : Math.max(0, (free - gap * (cells.length - 1)) / 2)
+  let at = start + edge
+
+  return cells.map(one => {
+    const from = Math.round(at)
+    at += one + between
+
+    return from
+  })
+}
+
 /** The figure row's Client (0.1.26): its key, and the message it posts for a press. */
 export const FIGURE_ROW_KEY = 'figure-row'
 
@@ -256,6 +276,8 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
     const figureRow = (() => {
       if (paged === undefined) return undefined
       let x = paged.isPaged ? 1 + FIGURE_ARROW_GAP : 0
+      // 0.1.39: the figures spread evenly between the arrows, or across the whole row where there are none.
+      const spread = spreadOf(paged.shown.map(at => tabCells[at] ?? 8), x, room - FRAME_CELLS - 2 * x, TAB_GAP)
       const figures = paged.shown.map(at => {
         const one = tabs[at] as TabLike
         const cells = tabCells[at] ?? 8
@@ -263,8 +285,8 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
         const isBusy = one.outline !== undefined && one.busy?.() === true
         const snakeOf = (icon: PixelIcon): PixelIcon => (isBusy && one.outline !== undefined ? litOf(icon, one.outline, snakeAtOf(one.outline.length, SNAKE_STEP_MS, Date.now()), SNAKE_COLOUR) : icon)
         const pixels = one.pixels ?? { rows: [], palette: {} }
-        const from = x
-        x += cells + TAB_GAP
+        const from = spread[paged.shown.indexOf(at)] ?? x
+        x = from + cells + TAB_GAP
 
         return {
           id: one.id,
@@ -282,7 +304,7 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
 
         return { id, label, from, to: from + 1, rest: lines(MUTED), up: lines(CALM) }
       }
-      const width = paged.isPaged ? room - FRAME_CELLS : Math.max(1, x - TAB_GAP)
+      const width = Math.max(1, room - FRAME_CELLS, x - TAB_GAP)
       if (paged.isPaged) figures.unshift(arrowOf(FIGURE_PREV, 0, 'Show the earlier figures'))
       if (paged.isPaged) figures.push(arrowOf(FIGURE_NEXT, width - 1, 'Show the later figures'))
 

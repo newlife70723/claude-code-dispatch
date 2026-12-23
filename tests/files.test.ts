@@ -4,6 +4,7 @@ import { expect } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 import type { Files } from './helpers'
 import { test, RUN, PANE, engine, settled, figureKeysOf, figuresOf, pressFigure, pressFigureOn, viewTo } from './helpers'
+import { FIGURE_ARROW_GAP, spreadOf } from '../hooks/shell/pane'
 import { FILES_ICON, FILES_RAISED, filesState, makeDirsArgvOf } from '../hooks/modules/files'
 import { finishPushScript, listOutboxScript, noticeOf, preparePushScript, safeNameOf, scpArgvOf, sizeTextOf, stagedOf } from '../hooks/modules/files/logic'
 import { scriptArgvsOf } from '../hooks/core/switch'
@@ -252,7 +253,7 @@ test('macOS head: the drawer figure stands in the figure row; pressed, FILES sho
   expect(/[\u3000-\u9fff]/.test(text)).toBe(false)
 })
 
-test('the figure row with Jira and FILES on (0.1.38): at most three figures at any width, in fixed pages in tab order (1–3, 4–6), ‹ and › at the ends turning them (wrapping); no figure is kept in view: choosing one never reshuffles the pages; full-size figures, gaps of 3; three or fewer that fit: no arrows; narrower than three beside the arrows, pages of two, then one', async ($, on) => {
+test('the figure row with Jira and FILES on (0.1.38): at most three figures at any width, in fixed pages in tab order (1–3, 4–6), ‹ and › at the ends turning them (wrapping); no figure is kept in view: choosing one never reshuffles the pages; full-size figures, gaps of 3; three or fewer that fit: no arrows, spread across the whole row (0.1.39); narrower than three beside the arrows, pages of two, then one', async ($, on) => {
   const w = macHead(on, { ssh: () => 'OUT-END\r\n' })
   w.files.set('/Users/me/.claude/dispatch.json', JSON.stringify({ folder: '/Mgr', modules: { jira: true } }))
   await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
@@ -278,16 +279,24 @@ test('the figure row with Jira and FILES on (0.1.38): at most three figures at a
     await pane.unmount()
   }
   const ids = async (columns: number): Promise<string[]> => (await rowAt(columns)).map(one => one.id)
-  // 53, 63 and 80 columns: the same fixed pages: the Manager, the Secretary and Jira; then FILES and the gear. Gaps of 3 after ‹ at 0.
-  for (const columns of [53, 63, 80]) {
+  // 53, 63 and 80 columns: the same fixed pages: the Manager, the Secretary and Jira; then FILES and the gear.
+  // 0.1.39: spread evenly between ‹ (at 0) and › (at the row's end): the space 3 cells in from each arrow shared equally before, between and after the figures.
+  const gapsOf = (row: { id: string; from: number; to: number }[]): number[] => row.slice(1).map((one, at) => one.from - (at === 0 ? FIGURE_ARROW_GAP + 1 : (row[at]?.to ?? 0)) - (one.id === '›' ? FIGURE_ARROW_GAP : 0))
+  for (const [columns, froms] of [[53, [7, 22, 35]], [63, [9, 27, 42]], [80, [13, 36, 55]]] as const) {
     const first = await rowAt(columns)
     expect(first.map(one => one.id)).toEqual(['‹', 'manager', 'secretary', 'jira', '›'])
-    expect(first.map(one => one.from)).toEqual([0, 3, 18, 30, columns - 5])
+    expect(first.map(one => one.from)).toEqual([0, ...froms, columns - 5])
+    // Every gap the same, give or take the one cell rounding leaves.
+    const gaps = gapsOf(first)
+    expect(Math.max(...gaps) - Math.min(...gaps)).toBeLessThanOrEqual(1)
   }
   await click(53, '›')
   const second = await rowAt(53)
   expect(second.map(one => one.id)).toEqual(['‹', 'filedrop', 'settings', '›'])
-  expect(second.map(one => one.from)).toEqual([0, 3, 14, 48])
+  // A short last page: centred the same way.
+  expect(second.map(one => one.from)).toEqual([0, 11, 28, 48])
+  const gaps = gapsOf(second)
+  expect(Math.max(...gaps) - Math.min(...gaps)).toBeLessThanOrEqual(1)
   // › past the last page: the first again; ‹ on the first: the last.
   await click(53, '›')
   expect(await ids(53)).toEqual(['‹', 'manager', 'secretary', 'jira', '›'])
@@ -320,6 +329,30 @@ test('the figure row with Jira and FILES on (0.1.38): at most three figures at a
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
   for (let turn = 0; turn < 20; turn++) await settled()
   expect(await ids(53)).toEqual(['manager', 'secretary', 'settings'])
+  // 0.1.39: no arrows, the figures spread evenly across the whole row (the same space before, between and after).
+  const fromsAt = async (columns: number): Promise<number[]> => (await rowAt(columns)).map(one => one.from)
+  expect([await fromsAt(53), await fromsAt(80)]).toEqual([[5, 21, 35], [11, 35, 55]])
+  // The row as wide as the pane's room (49 and 76 cells), so the last figure is not cut off.
+  const rowWidthAt = async (columns: number): Promise<number | undefined> => {
+    const pane = await $.ui.mount(at(columns))
+    const row = ((await pane.findAll({ type: 'Client', key: 'figure-row' } as never)) as { props?: { width?: number } }[])[0]
+    await pane.unmount()
+
+    return row?.props?.width
+  }
+  expect([await rowWidthAt(53), await rowWidthAt(80)]).toEqual([49, 76])
+  // Two (the Secretary off too): the Manager and the gear.
+  w.files.set('/Users/me/.claude/dispatch.json', JSON.stringify({ folder: '/Mgr', modules: { jira: false, filedrop: false, secretary: false } }))
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  for (let turn = 0; turn < 20; turn++) await settled()
+  expect(await ids(53)).toEqual(['manager', 'settings'])
+  expect([await fromsAt(53), await fromsAt(80)]).toEqual([[9, 30], [18, 48]])
+  // One (the Manager off, Jira on): Jira alone, centred.
+  w.files.set('/Users/me/.claude/dispatch.json', JSON.stringify({ folder: '/Mgr', modules: { manager: false, jira: true } }))
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  for (let turn = 0; turn < 20; turn++) await settled()
+  expect(await ids(53)).toEqual(['jira'])
+  expect([await fromsAt(53), await fromsAt(80)]).toEqual([[21], [34]])
 })
 
 test('FILES [Open folder] (0.1.38, pure): on Windows one PowerShell call makes the folders with New-Item -Force, each quoted, stopping at the first error; on a Mac mkdir -p', () => {
@@ -355,3 +388,15 @@ for (const fail of [undefined, 'mkdir', 'open'] as const) {
     filesState.said = []
   })
 }
+
+test('the figure row spread (0.1.39, pure): the space between the arrows shared equally before, between and after the figures (a short page centred); rounded to whole cells in order; where an equal share would be narrower than the gap of 3, the gaps stay 3 and the group is centred', () => {
+  // 53 columns (49 cells of row): between the arrows 43 cells from cell 3.
+  expect(spreadOf([12, 9, 8], 3, 43, 3)).toEqual([7, 22, 35])
+  expect(spreadOf([8, 10], 3, 43, 3)).toEqual([11, 28])
+  expect(spreadOf([10], 3, 43, 3)).toEqual([20])
+  // 80 columns.
+  expect(spreadOf([12, 9, 8], 3, 70, 3)).toEqual([13, 36, 55])
+  // Tight: 35 cells for 29 of figures leave 1.5 a share: gaps of 3, no spare cell; 26 for 21 leave 2 spare: one each side.
+  expect(spreadOf([12, 9, 8], 3, 35, 3)).toEqual([3, 18, 30])
+  expect(spreadOf([12, 9], 0, 26, 3)).toEqual([1, 16])
+})

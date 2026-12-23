@@ -322,13 +322,16 @@ test('tabs: an icon per module at the top, 10 pixels high in half blocks, no nam
   expect(jira.marks).toEqual(['#26498f on #5a6f98'])
   expect([manager, jira, secretary].map(one => one.rows.map(row => row.length))).toEqual([[12, 12, 12, 12, 12], [8, 8, 8, 8, 8], [9, 9, 9, 9, 9]])
   expect([manager.texts, jira.texts, secretary.texts]).toEqual([0, 0, 0])
-  // Tab order: Manager, Secretary, Jira, three cells apart; four figures (0.1.38): the gear on the row's second page.
+  // Tab order: Manager, Secretary, Jira, spread between the arrows; four figures (0.1.38): the gear on the row's second page.
   {
     const pane = await $.ui.mount(PANE)
     const figures = (await figuresOf(pane)).filter(one => one.id !== '‹' && one.id !== '›')
     await pane.unmount()
     expect(figures.map(one => one.id)).toEqual(['manager', 'secretary', 'jira'])
-    expect(figures.slice(1).map((one, at) => one.from - (figures[at]?.to ?? 0))).toEqual([3, 3])
+    // Spread evenly between the arrows (0.1.39): gaps of at least 3, within a cell of each other.
+    const gaps = figures.slice(1).map((one, at) => one.from - (figures[at]?.to ?? 0))
+    expect(Math.min(...gaps)).toBeGreaterThanOrEqual(3)
+    expect(Math.max(...gaps) - Math.min(...gaps)).toBeLessThanOrEqual(1)
     expect(await figurePagesOf($)).toEqual([['tab-manager', 'tab-secretary', 'tab-jira'], ['tab-settings']])
   }
   // The chosen tab: its shape in its own colour, its label bold; the others' shapes dimmed, not bold.
