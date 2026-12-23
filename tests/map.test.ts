@@ -505,10 +505,27 @@ test('the desktop session (pure): nothing reached over SSH starts a session; the
   expect(install).toContain("Register-ScheduledTask -TaskName 'dispatch-wake-company-manager'")
   expect(install).toContain(`-WindowStyle Hidden -EncodedCommand ${encodedOf(wake)}`)
   expect(uninstallScriptOf('company-manager')).toBe("Unregister-ScheduledTask -TaskName 'dispatch-wake-company-manager' -Confirm:$false")
+  // 0.1.32: a running manager is found by any name it goes by, not by its conversation id alone (a /clear or a hand-off
+  // moves that on; on 2026-12-23 a running company-manager was taken for a stopped one and "did not wake").
+  for (const script of [prepare, wake, removeScriptOf('company-manager', ['9f8e7d6c'])]) {
+    // The roster's names: each worker's key and every short text it holds, one level down too; never its sessionId alone.
+    expect(script).toContain('$w = @($j.workers.PSObject.Properties | ForEach-Object { $_.Name; foreach ($v in $_.Value.PSObject.Properties)')
+    expect(script).toContain('Where-Object { $_ -and $_.Length -le 64 }')
+    expect(script).not.toContain('$_.Value.sessionId')
+    // An entry's names: its job id, session id, the session it resumes and its short id.
+    expect(script).toContain('resume = [string]$x.resumeSessionId; short = [string]$x.daemonShort')
+    expect(script).toContain('function DispatchNames($e) { @($e.id, $e.sessionId, $e.resume, $e.short) | Where-Object { $_ } }')
+    expect(script).toContain('@(DispatchNames $e | Where-Object { $d.w -contains $_ }).Count -gt 0')
+    expect(script).not.toMatch(/\$d\.w -(not)?contains \$_\.sessionId|\$d\.w -contains \$e\[0\]\.sessionId/)
+    expect(script).not.toMatch(/function [A-Z]\b|[^@]\(DispatchRunning|[^@]\(DispatchNames/)
+  }
+  // What it saw goes with a "did not wake", so a next one says why.
+  expect(prepare).toContain('(seen: $($m.Count) of that name, newest $($m[0].id); $(@($d.w).Count) names in the service)')
+  expect(prepare).toContain('@(DispatchRunning $d @($_)).Count -eq 0')
   // REMOVE: only a background entry of that name that does not run.
   const remove = removeScriptOf('company-manager', ['9f8e7d6c', '0a0b0c0d'])
   expect(remove).toContain("foreach ($id in @('9f8e7d6c', '0a0b0c0d'))")
-  expect(remove).toContain('running, left')
+  expect(remove).toContain('if (@(DispatchRunning $d $e).Count -gt 0) { "$($id): running, left"; continue }')
   expect(remove).toContain('claude rm $id')
 })
 

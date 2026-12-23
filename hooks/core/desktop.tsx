@@ -14,19 +14,28 @@
 import type { EngineInterface } from 'claude-code'
 import { encodedCommandOf } from './roles'
 
-/** Where the background service runs, as PowerShell: DispatchService gives its Windows session (s) and the session ids of its running sessions (w), or nothing. */
+/**
+ * Where the background service runs, as PowerShell: DispatchService gives its Windows session (s) and every name its
+ * running sessions go by in the roster (w): each worker's key and every text it holds, one level down too (0.1.32).
+ * Before, w held each worker's sessionId alone; a manager whose conversation id had moved on (a /clear or a hand-off
+ * starts a new one) no longer matched its job's, so a running manager was taken for a stopped one, woken in vain and
+ * said not to wake ("is the person logged on?"), as on 2026-12-23. A text longer than an id is no name: left out.
+ */
 const SERVICE_PS =
-  "function DispatchService { try { $j = Get-Content -Raw (Join-Path $env:USERPROFILE '.claude\\daemon\\roster.json') | ConvertFrom-Json; $p = Get-Process -Id $j.supervisorPid -ErrorAction Stop; [pscustomobject]@{ s = $p.SessionId; w = @($j.workers.PSObject.Properties | ForEach-Object { $_.Value.sessionId }) } } catch { $null } }"
+  "function DispatchService { try { $j = Get-Content -Raw (Join-Path $env:USERPROFILE '.claude\\daemon\\roster.json') | ConvertFrom-Json; $p = Get-Process -Id $j.supervisorPid -ErrorAction Stop; $w = @($j.workers.PSObject.Properties | ForEach-Object { $_.Name; foreach ($v in $_.Value.PSObject.Properties) { if ($v.Value -is [string]) { $v.Value } elseif ($v.Value -is [System.Management.Automation.PSCustomObject]) { foreach ($u in $v.Value.PSObject.Properties) { if ($u.Value -is [string]) { $u.Value } } } } } | Where-Object { $_ -and $_.Length -le 64 }); [pscustomobject]@{ s = $p.SessionId; w = $w } } catch { $null } }"
 
 /**
  * The background sessions named so, newest first: each keeps ~/.claude/jobs/<id>/state.json
  * (its name, session id and folder) while stopped too; `claude agents` lists only those that run.
  */
 const entriesPs = (manager: string): string =>
-  `function DispatchEntries { @(Get-ChildItem (Join-Path $env:USERPROFILE '.claude\\jobs') -Directory -ErrorAction SilentlyContinue | ForEach-Object { $f = Join-Path $_.FullName 'state.json'; if (Test-Path -LiteralPath $f) { try { $x = Get-Content -Raw -LiteralPath $f | ConvertFrom-Json; if ($x.name -eq '${manager}' -and $x.backend -eq 'daemon' -and $x.sessionId) { [pscustomobject]@{ id = $_.Name; sessionId = $x.sessionId; cwd = $x.cwd; createdAt = [string]$x.createdAt } } } catch { } } } | Sort-Object createdAt -Descending) }`
+  `function DispatchEntries { @(Get-ChildItem (Join-Path $env:USERPROFILE '.claude\\jobs') -Directory -ErrorAction SilentlyContinue | ForEach-Object { $f = Join-Path $_.FullName 'state.json'; if (Test-Path -LiteralPath $f) { try { $x = Get-Content -Raw -LiteralPath $f | ConvertFrom-Json; if ($x.name -eq '${manager}' -and $x.backend -eq 'daemon' -and $x.sessionId) { [pscustomobject]@{ id = $_.Name; sessionId = $x.sessionId; resume = [string]$x.resumeSessionId; short = [string]$x.daemonShort; cwd = $x.cwd; createdAt = [string]$x.createdAt } } } catch { } } } | Sort-Object createdAt -Descending) }`
 
 // A function's list comes back unrolled (one entry: no .Count in PowerShell 5): each call is wrapped in @().
-const RUNNING_PS = 'function DispatchRunning($d, $m) { if (-not $d) { return @() }; @($m | Where-Object { $d.w -contains $_.sessionId }) }'
+// An entry runs where any name it goes by (its job id, session id, the session it resumes, its short id) is one of the
+// roster's (0.1.32): a conversation id that moved on leaves the job id, which the service keeps.
+const RUNNING_PS =
+  'function DispatchNames($e) { @($e.id, $e.sessionId, $e.resume, $e.short) | Where-Object { $_ } }; function DispatchRunning($d, $m) { if (-not $d) { return @() }; @($m | Where-Object { $e = $_; @(DispatchNames $e | Where-Object { $d.w -contains $_ }).Count -gt 0 }) }'
 
 /** The at-logon task's name for a manager. */
 export const wakeTaskOf = (manager: string): string => `dispatch-wake-${manager}`
@@ -104,10 +113,10 @@ export function prepareScriptOf(manager: string): string {
     '  do { Start-Sleep 1; $d = DispatchService } until ((@(DispatchRunning $d $m).Count -gt 0) -or ($d -and $d.s -eq 0) -or (Get-Date) -gt $until)',
     '  if ($n) { Unregister-ScheduledTask -TaskName $n -Confirm:$false }',
     '  if ($d -and $d.s -eq 0) { $zero; exit }',
-    `  if (@(DispatchRunning $d $m).Count -eq 0) { "SWITCH-NO ${manager} did not wake in the desktop session ($how): is the person logged on at the PC?"; exit }`,
+    `  if (@(DispatchRunning $d $m).Count -eq 0) { "SWITCH-NO ${manager} did not wake in the desktop session ($how): is the person logged on at the PC? (seen: $($m.Count) of that name, newest $($m[0].id); $(@($d.w).Count) names in the service)"; exit }`,
     '}',
     '$c = @(DispatchRunning $d $m)[0]',
-    '$old = @($m | Where-Object { $_.sessionId -ne $c.sessionId -and $d.w -notcontains $_.sessionId } | ForEach-Object { $_.id })',
+    '$old = @($m | Where-Object { $_.sessionId -ne $c.sessionId -and @(DispatchRunning $d @($_)).Count -eq 0 } | ForEach-Object { $_.id })',
     "'SWITCH-OK ' + $c.id + ' ' + ($old -join ',')",
   ].join('\n')
 }
@@ -134,12 +143,13 @@ export function removeScriptOf(manager: string, ids: readonly string[]): string 
     "$ProgressPreference='SilentlyContinue'",
     SERVICE_PS,
     entriesPs(manager),
+    RUNNING_PS,
     '$d = DispatchService',
     '$m = @(DispatchEntries)',
     `foreach ($id in @(${ids.map(one => `'${one}'`).join(', ')})) {`,
     '  $e = @($m | Where-Object { $_.id -eq $id })',
     "  if ($e.Count -eq 0) { \"$($id): not a background session of that name, left\"; continue }",
-    "  if ($d -and $d.w -contains $e[0].sessionId) { \"$($id): running, left\"; continue }",
+    "  if (@(DispatchRunning $d $e).Count -gt 0) { \"$($id): running, left\"; continue }",
     '  $out = (claude rm $id 2>&1 | Out-String).Trim()',
     '  "$($id): $out"',
     '}',
