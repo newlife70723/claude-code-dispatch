@@ -81,6 +81,47 @@ const SETTINGS_TAB: TabLike = { id: 'settings', title: 'settings', label: 'Setti
 /** How the pane was last drawn: whether over the whole window, and whether NETWORK or MOUSE TEST showed (a figure's press reads it). */
 const seat = { isFull: false, isNetwork: false }
 
+/** The figure row's arrows (0.1.36): their ids in the row's Client, the cells each takes, and the gap after ‹ and before ›. */
+export const FIGURE_PREV = '‹'
+export const FIGURE_NEXT = '›'
+export const FIGURE_ARROW_GAP = 2
+
+/** Where the figure row pages from (an index among the figures other than the chosen one), how many of them the last drawing showed, and for which chosen tab (another chosen: the first page again). */
+const figurePage = { start: 0, shown: 1, chosen: '' }
+
+/**
+ * Which figures the row shows (0.1.36): every one where all fit with their gaps; else, with ‹ and › at the row's ends,
+ * the chosen figure (always in view) and, in tab order, as many of the others as fit from `start` on (wrapping).
+ * Narrower than the chosen one and any other, one figure at a time (the chosen first). `isPaged` says whether the arrows show; undefined where not even the chosen figure fits beside them (glyphs then).
+ */
+export function figureWindowOf(cells: readonly number[], chosen: number, start: number, room: number, gap: number): { shown: number[]; isPaged: boolean; others: number } | undefined {
+  const widthOf = (list: readonly number[]): number => list.reduce((sum, at) => sum + (cells[at] ?? 0), 0) + gap * Math.max(0, list.length - 1)
+  const all = cells.map((_, at) => at)
+  if (widthOf(all) <= room) return { shown: all, isPaged: false, others: 0 }
+  const inner = room - 2 * (1 + FIGURE_ARROW_GAP)
+  const others = all.filter(at => at !== chosen)
+  const pinned = chosen >= 0 && chosen < cells.length ? [chosen] : []
+  if (widthOf(pinned) > inner || (pinned.length === 0 && widthOf(others.slice(0, 1)) > inner)) return undefined
+  const from = others.length === 0 ? 0 : ((start % others.length) + others.length) % others.length
+  const picked = [...pinned]
+  let count = 0
+  for (let k = 0; k < others.length; k++) {
+    const next = [...picked, others[(from + k) % others.length] as number].sort((a, b) => a - b)
+    if (widthOf(next) > inner) break
+    picked.splice(0, picked.length, ...next)
+    count++
+  }
+
+  // Too narrow for any other beside the chosen one: one figure at a time, the chosen first, the arrows stepping through all.
+  if (count === 0 && others.length > 0) {
+    const first = Math.max(0, chosen)
+    const one = (((first + start) % cells.length) + cells.length) % cells.length
+    if (widthOf([one]) <= inner) return { shown: [one], isPaged: true, others: 1 }
+  }
+
+  return { shown: picked, isPaged: true, others: count }
+}
+
 /** The figure row's Client (0.1.26): its key, and the message it posts for a press. */
 export const FIGURE_ROW_KEY = 'figure-row'
 
@@ -110,6 +151,13 @@ export function pressFigure($: EngineInterface, id: string): void {
 export function figureRowMessage($: EngineInterface, element: string, data: unknown): boolean {
   if (element !== FIGURE_ROW_KEY || data === null || typeof data !== 'object') return false
   const id = (data as { figure?: unknown }).figure
+  // An arrow pages the row (the chosen figure stays): › past the others shown, ‹ back as many.
+  if (id === FIGURE_PREV || id === FIGURE_NEXT) {
+    figurePage.start += (id === FIGURE_NEXT ? 1 : -1) * Math.max(1, figurePage.shown)
+    $.ui.invalidate('ui.render')
+
+    return true
+  }
   if (typeof id === 'string') pressFigure($, id)
 
   return true
@@ -184,7 +232,10 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
 
       return width === undefined ? 2 : Math.max(one.label.length, width)
     })
-    const isIconTabs = room - FRAME_CELLS + TAB_GAP >= tabCells.reduce((sum, cells) => sum + cells + TAB_GAP, 0)
+    // Too narrow for all (0.1.36): as many as fit, the chosen one always among them, ‹ › at the ends to page; narrower still, glyphs.
+    if (figurePage.chosen !== (chosen?.id ?? '')) Object.assign(figurePage, { start: 0, chosen: chosen?.id ?? '' })
+    const paged = figureWindowOf(tabCells, tabs.findIndex(one => one.id === chosen?.id), figurePage.start, room - FRAME_CELLS, TAB_GAP)
+    if (paged !== undefined) figurePage.shown = paged.others
     /** A figure's rows, its column's whole width: the icon (dimmed toward `dimTo`), centred, the badge on its top-right corner. */
     const figureLinesOf = (one: TabLike, icon: PixelIcon, dimTo: string | undefined, cells: number, badge: string): IconRun[][] => {
       const width = pixelCellsOf(icon)
@@ -210,9 +261,10 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
      * pointer, its raised frame (or the icon) at full strength. While its work runs, the snake goes round both.
      */
     const figureRow = (() => {
-      if (!isIconTabs) return undefined
-      let x = 0
-      const figures = tabs.map((one, at) => {
+      if (paged === undefined) return undefined
+      let x = paged.isPaged ? 1 + FIGURE_ARROW_GAP : 0
+      const figures = paged.shown.map(at => {
+        const one = tabs[at] as TabLike
         const cells = tabCells[at] ?? 8
         const badge = badgeTextOf(one.badge?.() ?? 0)
         const isBusy = one.outline !== undefined && one.busy?.() === true
@@ -230,8 +282,16 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
           up: figureLinesOf(one, snakeOf(one.raised ?? pixels), undefined, cells, badge),
         }
       })
-      const width = Math.max(1, x - TAB_GAP)
       const rows = Math.max(1, ...figures.map(one => one.rest.length))
+      // The arrows: one cell each at the row's ends, on its middle line; brighter under the pointer.
+      const arrowOf = (id: string, from: number, label: string) => {
+        const lines = (colour: string): IconRun[][] => Array.from({ length: rows }, (_, y) => (y === Math.floor(rows / 2) ? [{ text: id, colour, isBold: true }] : [{ text: ' ', isMargin: true }]))
+
+        return { id, label, from, to: from + 1, rest: lines(MUTED), up: lines(CALM) }
+      }
+      const width = paged.isPaged ? room - FRAME_CELLS : Math.max(1, x - TAB_GAP)
+      if (paged.isPaged) figures.unshift(arrowOf(FIGURE_PREV, 0, 'Show the earlier figures'))
+      if (paged.isPaged) figures.push(arrowOf(FIGURE_NEXT, width - 1, 'Show the later figures'))
 
       return <Client key={FIGURE_ROW_KEY} module="./figureclient.tsx" width={width} height={rows} props={{ figures, width, rows }} />
     })()

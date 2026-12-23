@@ -77,22 +77,37 @@ export async function figurePartsOf(pane: FigurePane, id: string, frame: 'rest' 
 
 /** Presses a figure: a click (down, up) on the figure row's Client at the figure's first cell; a narrow pane's glyph key otherwise. */
 export async function pressFigure(pane: FigurePane, id: string): Promise<void> {
+  const pointer = (pane as unknown as { pointer: (args: unknown) => Promise<unknown> }).pointer.bind(pane)
   const one = (await figuresOf(pane)).find(figure => figure.id === id)
   if (one === undefined) {
     await pane.press({ key: `tab-${id}` })
 
     return
   }
-  const pointer = (pane as unknown as { pointer: (args: unknown) => Promise<unknown> }).pointer.bind(pane)
   await pointer({ type: 'down', x: one.from + 1, y: 2, button: 'left', in: 'figure-row' })
   await pointer({ type: 'up', x: one.from + 1, y: 2, button: 'left', in: 'figure-row' })
 }
 
 export async function viewTo($: Parameters<TestBody>[0], to: 's' | 'd', mount: Parameters<Parameters<TestBody>[0]['ui']['mount']>[0] = PANE): Promise<void> {
-  const pane = await $.ui.mount(mount)
-  await pressFigure(pane, to === 's' ? 'settings' : 'manager')
-  for (let turn = 0; turn < 10; turn++) await settled()
-  await pane.unmount()
+  const id = to === 's' ? 'settings' : 'manager'
+  // On another page of the figure row (0.1.36, a pane too narrow for all): › until it shows, as a person would.
+  for (let page = 0; page < 8; page++) {
+    const pane = await $.ui.mount(mount)
+    const figures = await figuresOf(pane)
+    const next = figures.find(one => one.id === '›')
+    if (figures.some(one => one.id === id) || next === undefined) {
+      await pressFigure(pane, id)
+      for (let turn = 0; turn < 10; turn++) await settled()
+      await pane.unmount()
+
+      return
+    }
+    const pointer = (pane as unknown as { pointer: (args: unknown) => Promise<unknown> }).pointer.bind(pane)
+    await pointer({ type: 'down', x: next.from, y: 2, button: 'left', in: 'figure-row' })
+    await pointer({ type: 'up', x: next.from, y: 2, button: 'left', in: 'figure-row' })
+    for (let turn = 0; turn < 10; turn++) await settled()
+    await pane.unmount()
+  }
 }
 
 export const TASKS = [

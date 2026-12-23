@@ -82,12 +82,13 @@ test('state and settings per module (B2): the shell and the Secretary keep their
 })
 
 test('modules: one manifest shape for every tab (order, default, requires, features); the settings switch any module on or off, the Manager too; a module whose requirement is off is off with a reason', async ($, on) => {
-  // The shipped modules, in tab order: the Manager and the Secretary on by default, Jira off; the Secretary needs the Manager; a Jira feature needs it too.
+  // The shipped modules, in tab order: the Manager, the Secretary and FILES on by default, Jira off; the Secretary needs the Manager; a Jira feature needs it too.
   const shipped = allModules().map(one => ({ id: one.id, order: one.order, isDefaultOn: one.isDefaultOn, requires: one.requires ?? [] }))
   expect(shipped).toEqual([
     { id: 'manager', order: 0, isDefaultOn: true, requires: [] },
     { id: 'secretary', order: 1, isDefaultOn: true, requires: ['manager'] },
     { id: 'jira', order: 2, isDefaultOn: false, requires: [] },
+    { id: 'filedrop', order: 3, isDefaultOn: true, requires: ['manager'] },
     { id: 'handoff', order: 5, isDefaultOn: true, requires: ['manager'] },
   ])
   // Hand-off has no tab of its own: its key and tab are on the Manager's cards.
@@ -95,12 +96,13 @@ test('modules: one manifest shape for every tab (order, default, requires, featu
   expect(allModules().find(one => one.id === 'jira')?.features?.map(one => [one.id, one.requires])).toEqual([['tickets', []], ['task-from-ticket', ['manager']]])
   // The switch: defaults; a module named takes the setting; the Manager off blocks the Secretary, with why.
   const ids = (settings: Record<string, boolean>) => moduleStatesOf(settings).on.map(one => one.id)
-  expect(ids({})).toEqual(['manager', 'secretary', 'handoff'])
-  expect(ids({ jira: true })).toEqual(['manager', 'secretary', 'jira', 'handoff'])
-  expect(ids({ secretary: false })).toEqual(['manager', 'handoff'])
-  expect(ids({ handoff: false })).toEqual(['manager', 'secretary'])
+  expect(ids({})).toEqual(['manager', 'secretary', 'filedrop', 'handoff'])
+  expect(ids({ jira: true })).toEqual(['manager', 'secretary', 'jira', 'filedrop', 'handoff'])
+  expect(ids({ secretary: false })).toEqual(['manager', 'filedrop', 'handoff'])
+  expect(ids({ handoff: false })).toEqual(['manager', 'secretary', 'filedrop'])
+  expect(ids({ filedrop: false })).toEqual(['manager', 'secretary', 'handoff'])
   expect(ids({ manager: false, jira: true })).toEqual(['jira'])
-  expect(moduleStatesOf({ manager: false, jira: true }).blocked.map(one => one.reason)).toEqual(['Secretary needs Manager, which is off', 'Hand-off needs Manager, which is off'])
+  expect(moduleStatesOf({ manager: false, jira: true }).blocked.map(one => one.reason)).toEqual(['Secretary needs Manager, which is off', 'Files needs Manager, which is off', 'Hand-off needs Manager, which is off'])
   // Switched off by the settings: not blocked, nothing to say.
   expect(moduleStatesOf({ secretary: false }).blocked).toEqual([])
 
@@ -125,7 +127,7 @@ test('modules: one manifest shape for every tab (order, default, requires, featu
     return texts
   }
   let keys = await keysOf()
-  expect(keys.filter(key => key.startsWith('tab-'))).toEqual(['tab-manager', 'tab-settings'])
+  expect(keys.filter(key => key.startsWith('tab-'))).toEqual(['tab-manager', 'tab-filedrop', 'tab-settings'])
   expect(keys).toContain('new-task')
 
   // The Manager off, Jira on: only the jira tab; no Manager part (no FOLDER, NEW TASK, RESTORE, cards, notes); the Secretary blocked, said in one line where its tab would be.
@@ -159,7 +161,7 @@ test('modules: one manifest shape for every tab (order, default, requires, featu
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr' }))
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
   await settled()
-  expect((await keysOf()).filter(key => key.startsWith('tab-'))).toEqual(['tab-manager', 'tab-secretary', 'tab-settings'])
+  expect((await keysOf()).filter(key => key.startsWith('tab-'))).toEqual(['tab-manager', 'tab-secretary', 'tab-filedrop', 'tab-settings'])
   expect(files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('# Dispatch: this session is the manager')
   // A setting written by the mod (the task root) keeps the modules the person set.
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', modules: { jira: true } }))
@@ -169,12 +171,13 @@ test('modules: one manifest shape for every tab (order, default, requires, featu
 })
 
 test('tools per module: each module declares its tools in its manifest; only the modules on register theirs (in tab order); a module switched off later keeps its tools until a restart, and their calls are refused', async ($, on) => {
-  // The manifests: the Manager's four, the Secretary's two, Hand-off's snapshot_task, Jira none.
+  // The manifests: the Manager's four, the Secretary's two, FILES' send_file, Hand-off's snapshot_task, Jira none.
   const namesOf = (id: string): string[] => (allModules().find(one => one.id === id)?.tools ?? []).map(one => one.name)
   expect(namesOf('manager')).toEqual(['start_executor', 'send_executor', 'stop_executor', 'open_trust_window'])
   expect(namesOf('handoff')).toEqual(['snapshot_task'])
   expect(namesOf('secretary')).toEqual(['request_secretary', 'propose_capability'])
   expect(namesOf('jira')).toEqual([])
+  expect(namesOf('filedrop')).toEqual(['send_file'])
 
   // The Secretary off at start: only the Manager's tools are registered.
   const files = sessionFiles()
@@ -182,7 +185,7 @@ test('tools per module: each module declares its tools in its manifest; only the
   const { tools } = sessionEngine(on, 'C:\\Mgr', files, { store: new Map() })
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
-  expect(tools).toEqual(['start_executor', 'send_executor', 'stop_executor', 'open_trust_window', 'snapshot_task'])
+  expect(tools).toEqual(['start_executor', 'send_executor', 'stop_executor', 'open_trust_window', 'send_file', 'snapshot_task'])
   const call = async (tool: string, input: Record<string, unknown>): Promise<string> => String((await $.tool.call({ tool: `mcp__dispatch__${tool}`, ...input } as never)).result ?? '')
   // A call of an off module's tool (registered before it was switched off: the engine cannot unregister) is refused in one line.
   expect(await call('request_secretary', { task: 'CA-graphmail', ref: '#5', what: 'x', commands: ['ls'], capability: 'jira-read' })).toBe('request_secretary: the Secretary module is off.')
@@ -250,7 +253,8 @@ test('rules per module: the Secretary carries its own section of the session rul
 test('tabs: an icon per module at the top, 10 pixels high in half blocks, no name under it (the rule names the chosen tab), nothing drawn outside the shape (a person with a tie for manager, a blue tile with empty chevrons for jira, a woman with a scarf for secretary; no frame) the chosen one bright, the rest dimmed, kept in the store; jira shows tickets.json one row each, cut by cells, or how it gets filled, or why it cannot be read; /dispatch tab', async ($, on) => {
   const files = sessionFiles()
   // Jira is off by default: switched on in the settings, as in the person's own.
-  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', modules: { jira: true } }))
+  // FILES off here: this test reads every figure, and with five at this dock of 53 columns the last ones are on the row's next page (files.test.ts).
+  files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', modules: { jira: true, filedrop: false } }))
   const store = new Map<string, unknown>()
   sessionEngine(on, 'C:\\Mgr', files, { store })
   const ticketsPath = 'C:\\Mgr\\modules\\jira\\tickets.json'
@@ -561,7 +565,7 @@ test('module contract: two modules that claim the same thing (own session or its
   expect(unclashedModules([secretary, copy])).toEqual([])
   expect(unclashedModules([secretary]).map(one => one.id)).toEqual(['secretary'])
   const states = moduleStatesOf({}, [...allModules().filter(one => one.id !== 'secretary'), secretary, copy])
-  expect(states.on.map(one => one.id)).toEqual(['manager', 'handoff'])
+  expect(states.on.map(one => one.id)).toEqual(['manager', 'filedrop', 'handoff'])
   expect(states.blocked.map(one => one.reason)).toEqual(['secretary and copy declare the same own session secretary', 'secretary and copy declare the same own session secretary'])
   // The same tool, the same /dispatch word, the same id.
   const tool: ModuleContract = { ...base, id: 'tool', tools: [{ name: 'request_secretary', description: 'x', inputSchema: { type: 'object' } }] }

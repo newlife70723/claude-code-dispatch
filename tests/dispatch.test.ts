@@ -1801,7 +1801,7 @@ test('session mode (the default): the manager starts and messages executors thro
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
 
-  expect(tools).toEqual(['start_executor', 'send_executor', 'stop_executor', 'open_trust_window', 'request_secretary', 'propose_capability', 'snapshot_task'])
+  expect(tools).toEqual(['start_executor', 'send_executor', 'stop_executor', 'open_trust_window', 'request_secretary', 'propose_capability', 'send_file', 'snapshot_task'])
   const rules = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
   expect(rules).toContain('mcp__dispatch__start_executor with task "<id>"')
   expect(rules).toContain('mcp__dispatch__send_executor (task "<id>")')

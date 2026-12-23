@@ -20,6 +20,7 @@ import { figureKeysOf, figuresOf, pressFigure } from './helpers'
 import { figureAtOf, figureClickedOf } from '../hooks/shell/figureclient'
 import { MANAGER_ICON, MANAGER_RAISED } from '../hooks/manager/view'
 import { SECRETARY_ICON, SECRETARY_RAISED } from '../hooks/modules/secretary'
+import { FILES_RAISED } from '../hooks/modules/files'
 import { test, RUN, PANE as SMALL_PANE, viewTo, engine, briefFiles, settled, lastOpen } from './helpers'
 
 /** The person's setup (#331), as network.json says it. */
@@ -724,7 +725,7 @@ test('0.1.24: no switch bar; NETWORK opens from the MAP block\'s [⤢ Expand] (a
   await pane.unmount()
   // NETWORK: the figure row (the modules' and the gear), none lit, the rule naming network, then the map.
   pane = await $.ui.mount(MAP)
-  expect(await figureKeysOf(pane)).toEqual(['tab-manager', 'tab-secretary', 'tab-settings'])
+  expect(await figureKeysOf(pane)).toEqual(['tab-manager', 'tab-secretary', 'tab-filedrop', 'tab-settings'])
   expect(await texts(pane)).toMatch(/── network ─/)
   expect(await clientsOf(pane)).not.toContain('view-switch')
   // The gear: the pane goes back to its dock seat (opened again, no placement) and SETTINGS shows; nothing closes.
@@ -1155,17 +1156,19 @@ test('0.1.26: the figures are one Client (no Button for the terminal to invert):
   let pane = await $.ui.mount(TALL)
   expect(await pane.findAll({ type: 'Button', key: 'tab-manager' })).toHaveLength(0)
   const figures = await figuresOf(pane)
-  expect(figures.map(one => one.id)).toEqual(['manager', 'secretary', 'settings'])
+  expect(figures.map(one => one.id)).toEqual(['manager', 'secretary', 'filedrop', 'settings'])
   const shapeOfRows = (rows: { text: string }[][]): string => rows.map(runs => runs.map(run => run.text).join('')).join('\n')
   // Under the pointer: the Manager's and the Secretary's other frame, the hand up; the gear the same shape, undimmed.
   expect(shapeOfRows(figures[0]?.up ?? [])).toBe(shapeOfRows(pixelLinesOf(MANAGER_RAISED)))
   expect(shapeOfRows(figures[1]?.up ?? [])).toContain(shapeOfRows(pixelLinesOf(SECRETARY_RAISED)).split('\n')[0] ?? '?')
-  expect(shapeOfRows(figures[2]?.up ?? [])).toBe(shapeOfRows(figures[2]?.rest ?? []))
+  expect(shapeOfRows(figures[3]?.up ?? [])).toBe(shapeOfRows(figures[3]?.rest ?? []))
+  // FILES: a sheet rises out of the drawer.
+  expect(shapeOfRows(figures[2]?.up ?? [])).toBe(shapeOfRows(pixelLinesOf(FILES_RAISED)))
   expect(figures[1]?.rest.flat().some(run => run.colour === '#2f9e6f')).toBe(false)
   expect(figures[1]?.up.flat().some(run => run.colour === '#2f9e6f' || run.background === '#2f9e6f')).toBe(true)
   expect(await pane.findAll({ type: 'Box', key: 'strip' })).toHaveLength(0)
   // A release whose press was lost still presses the figure under it: the gear shows SETTINGS.
-  const gear = figures[2] as { from: number }
+  const gear = figures[3] as { from: number }
   await pane.pointer({ type: 'up', x: gear.from + 2, y: 1, button: 'left', in: 'figure-row' })
   for (let turn = 0; turn < 10; turn++) await settled()
   await pane.unmount()

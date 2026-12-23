@@ -32,7 +32,7 @@ const isPlain = (text: string): boolean => text !== '' && !text.startsWith('-') 
 const isPlainWay = (way: SshWay): boolean => isPlain(way.address) && isPlain(way.user) && (way.key === '' || isPlain(way.key)) && (way.knownHosts === '' || isPlain(way.knownHosts))
 
 /** ssh's fixed options: its key alone, known hosts only, a time limit. */
-const sshOptionsOf = (way: SshWay): string[] => [
+export const sshOptionsOf = (way: SshWay): string[] => [
   ...(way.key === '' ? [] : ['-i', way.key, '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none']),
   '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=yes',
   ...(way.knownHosts === '' ? [] : ['-o', `UserKnownHostsFile=${way.knownHosts}`]),
