@@ -3,6 +3,7 @@
 import { expect } from 'claude-code/testing'
 import { test, RUN, PANE, git, settled, shapeOf, CA_SESSION, sessionEngine, sessionFiles } from './helpers'
 import { figurePartsOf, figuresOf } from './helpers'
+import { ADDED_GROUP, CATALOG, groupOf, groupsOf } from '../hooks/modules/secretary/logic'
 
 test('secretary: request_secretary checks the capability and the commands; off, it waits for the tab; on, the mod asks the person with the exact commands, and on Approve starts the secretary in dontAsk with the capability allowed and sends the request; its report ends the request', async ($, on) => {
   const files = sessionFiles()
@@ -127,9 +128,25 @@ test('secretary tab: a waiting request shows Allow once / Keep on / Refuse (high
   expect(texts.some(one => one.startsWith('Needs: Mail send  ← IUW-2011 #9'))).toBe(true)
   expect(keys).toEqual(expect.arrayContaining(['once-rup1', 'on-rup1', 'refuse-rup1', 'once-rmail1', 'refuse-rmail1']))
   expect(keys).not.toContain('on-rmail1')
+  // 0.1.29: the capabilities in groups, one row each, in order, with how many are on; all closed but those a waiting request needs (Mail, Azure), which say so.
+  expect(keys.filter(key => key.startsWith('group-'))).toEqual(['group-Jira', 'group-Confluence', 'group-Mail', 'group-Azure', 'group-Files', 'group-Packages'])
+  expect(texts).toEqual(expect.arrayContaining(['▸ Jira', '0 of 5 on', '▾ Mail', '▾ Azure', '1 of 3 on', '1 needed  ']))
+  expect(keys.filter(key => key.startsWith('toggle-jira'))).toEqual([])
   // Toggles: low and mid ones have a key, high ones none; the mid one past 2 h is off, the low one on.
-  expect(keys).toEqual(expect.arrayContaining(['toggle-jira-read', 'toggle-jira-comment', 'toggle-az-read', 'toggle-az-upload']))
+  expect(keys).toEqual(expect.arrayContaining(['toggle-az-read', 'toggle-az-upload']))
   expect(keys.filter(key => ['toggle-mail-send', 'toggle-az-any', 'toggle-delete-e'].includes(key))).toEqual([])
+  // A click on Jira's row opens it: its five, the comment one (mid, past 2 h) off; a click again closes it.
+  await press('group-Jira')
+  ;({ texts, keys } = await view())
+  expect(texts).toContain('▾ Jira')
+  expect(keys).toEqual(expect.arrayContaining(['toggle-jira-read', 'toggle-jira-comment', 'toggle-jira-edit', 'toggle-jira-create', 'toggle-jira-worklog']))
+  await press('group-Jira')
+  expect((await view()).keys.filter(key => key.startsWith('toggle-jira'))).toEqual([])
+  // Closed by the person, Azure stays closed while its request still waits; opened again for the next.
+  await press('group-Azure')
+  expect((await view()).keys).not.toContain('toggle-az-upload')
+  await press('group-Azure')
+  await press('group-Jira')
   expect(keys).toEqual(expect.arrayContaining(['approve-p1', 'deny-p1']))
   expect(texts.some(one => one.startsWith('Proposal: Jenkins read (low, by manager)'))).toBe(true)
   expect(texts).toContain('2026-12-09 rdel1 #12 · 2 items')
@@ -173,6 +190,11 @@ test('secretary tab: a waiting request shows Allow once / Keep on / Refuse (high
   // Approve on the proposal: it joins the catalog (off), with a key of its own.
   await press('approve-p1')
   expect(JSON.parse(files.get(`${dir}\\capabilities.json`) ?? '{}').added).toEqual([expect.objectContaining({ id: 'x-p1', name: 'Jenkins read', risk: 'low' })])
+  ;({ texts, keys } = await view())
+  // An added one whose name names no group: in Added, last, closed; a click opens it.
+  expect(keys.filter(key => key.startsWith('group-')).at(-1)).toBe('group-Added')
+  expect(keys).not.toContain('toggle-x-p1')
+  await press('group-Added')
   ;({ texts, keys } = await view())
   expect(keys).toContain('toggle-x-p1')
   expect(keys).not.toContain('approve-p1')
@@ -611,4 +633,20 @@ test('secretary: an approved request whose start throws (the mod cannot write th
   expect(toasts.some(one => one.includes('did not come up (not started: the mod could not ready it'))).toBe(true)
   // No claude was started with settings it could not write.
   expect(runs.filter(one => one.argv.includes('--bg'))).toEqual([])
+})
+
+test('0.1.29: the capability groups (pure): by the first word of the id, else of the name (an added one\'s id is made up), else Added; in order, empty ones left out, Added last', () => {
+  expect(CATALOG.map(one => `${one.id}:${groupOf(one)}`)).toEqual([
+    'jira-read:Jira', 'jira-comment:Jira', 'jira-edit:Jira', 'jira-create:Jira', 'jira-worklog:Jira',
+    'confluence-edit:Confluence', 'mail-draft:Mail', 'mail-send:Mail',
+    'az-read:Azure', 'az-upload:Azure', 'az-any:Azure', 'delete-e:Files', 'pkg-install:Packages',
+  ])
+  expect(groupOf({ id: 'x-pabc', name: 'Jira transition' })).toBe('Jira')
+  expect(groupOf({ id: 'x-pabc', name: 'Azure queue read' })).toBe('Azure')
+  expect(groupOf({ id: 'jira-bulk', name: 'Bulk edit' })).toBe('Jira')
+  expect(groupOf({ id: 'x-pabc', name: 'Jenkins read' })).toBe(ADDED_GROUP)
+  expect(groupOf({ id: 'x-pabc', name: 'Mailbox rules' })).toBe(ADDED_GROUP)
+  const added = { id: 'x-p1', name: 'Jenkins read', risk: 'low' as const, rules: [] }
+  expect(groupsOf([...CATALOG, added]).map(one => `${one.name} ${one.capabilities.length}`)).toEqual(['Jira 5', 'Confluence 1', 'Mail 2', 'Azure 3', 'Files 1', 'Packages 1', 'Added 1'])
+  expect(groupsOf(CATALOG.filter(one => one.id.startsWith('mail'))).map(one => one.name)).toEqual(['Mail'])
 })

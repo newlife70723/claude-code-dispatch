@@ -37,6 +37,7 @@ import { moduleCommand, moduleCommandHelps, modulePaneClosed, moduleSessionOf, m
 import { cellsOf, fit, fitCells, join } from './core/util'
 import { addNote, changeNote, readNotes } from './manager/notes'
 import { backToDock, isCloseBack, openMap, resetDockWidth } from './manager/map'
+import { resetGroupsOpen } from './modules/secretary'
 import { escapeTargetOf } from './manager/settings'
 import { mouseTestMessage, openMouseTest } from './manager/mousetest'
 import { mapBlockMessage } from './manager/mapblock'
@@ -48,6 +49,7 @@ export const register: Register = on => {
     // A session starts on DISPATCH: NETWORK and MOUSE TEST are views a press or a command shows.
     if (here.view === 'network' || here.view === 'mousetest') here.view = 'dispatch'
     resetDockWidth()
+    resetGroupsOpen()
     await $.command
       .register({ name: 'dispatch', description: `The manager folder: its tasks; setup [folder] chooses it, show <id> opens a task, map the network map (full screen), ${moduleCommandHelps().map(help => `${help}, `).join('')}model [opus|sonnet|haiku|fable|inherit] the executors' model, executors [session|subagent] how they run, taskroot [folder] where new task folders go, repomd on|off whether executors read their repos' CLAUDE.md` })
       .catch(() => undefined)

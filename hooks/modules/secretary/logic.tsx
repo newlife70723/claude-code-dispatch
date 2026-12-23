@@ -57,6 +57,39 @@ export const CATALOG: Capability[] = [
   { id: 'pkg-install', name: 'Install packages', risk: 'mid', rules: ['Bash(npm install:*)', 'Bash(npm ci:*)', 'Bash(dotnet restore:*)'] },
 ]
 
+/**
+ * The capability groups of the secretary tab (0.1.29), in their order; each group's words, any of
+ * which starts a capability's id (as `jira-read`) or its name (as "Jira transition"), case ignored.
+ * What matches none is "Added" (the person's own, as "Jenkins read").
+ */
+export const CAPABILITY_GROUPS: readonly { name: string; words: readonly string[] }[] = [
+  { name: 'Jira', words: ['jira'] },
+  { name: 'Confluence', words: ['confluence'] },
+  { name: 'Mail', words: ['mail'] },
+  { name: 'Azure', words: ['az', 'azure'] },
+  { name: 'Files', words: ['delete', 'files', 'file'] },
+  { name: 'Packages', words: ['pkg', 'packages', 'package'] },
+]
+export const ADDED_GROUP = 'Added'
+
+/** A capability's group: by the first word of its id, else of its name (an added one's id is made up: x-p…), else Added. */
+export function groupOf(capability: Pick<Capability, 'id' | 'name'>): string {
+  const firstOf = (text: string): string => (text.toLowerCase().replace(/^x-/, '').split(/[-\s_:]+/)[0] ?? '')
+  for (const first of [firstOf(capability.id), firstOf(capability.name)]) {
+    const group = CAPABILITY_GROUPS.find(one => one.words.includes(first))
+    if (group !== undefined) return group.name
+  }
+
+  return ADDED_GROUP
+}
+
+/** The groups in their order with their capabilities, empty groups left out; Added last. */
+export function groupsOf(catalog: readonly Capability[]): { name: string; capabilities: Capability[] }[] {
+  return [...CAPABILITY_GROUPS.map(one => one.name), ADDED_GROUP]
+    .map(name => ({ name, capabilities: catalog.filter(one => groupOf(one) === name) }))
+    .filter(one => one.capabilities.length > 0)
+}
+
 /** How long a mid-risk capability stays on; low stays, high is never left on (once only). */
 export const MID_ON_MS = 2 * 60 * 60 * 1000
 /** A grant for one request ends with its report, or after this at the latest. */

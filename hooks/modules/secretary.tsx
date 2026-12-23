@@ -5,7 +5,7 @@ import type { ModuleContract, SessionToolCall } from '../shell/registry'
 import type { Capability, Proposal, SecretaryRequest, Toggles } from './secretary/logic'
 import { AMBER, CALM, GREEN, MUTED, TOOL_PREFIX, TRACK, here } from '../core/constants'
 import { fitCells } from '../core/util'
-import { MID_ON_MS, SECRETARY, logSecretary, proposeCapability, registerSecretaryTools, requestSecretary, secretaryDelete, secretaryHere, secretaryNoteOf, secretaryReported, activeOf, approveRequest, catalogOf, inFlightOf, decideProposal, keepSecretaryCurrent, readProposals, readRequests, readToggles, refuseRequest, secretaryDirOf, secretaryLive, setCapability } from './secretary/logic'
+import { MID_ON_MS, SECRETARY, logSecretary, proposeCapability, registerSecretaryTools, requestSecretary, secretaryDelete, secretaryHere, secretaryNoteOf, secretaryReported, activeOf, approveRequest, catalogOf, inFlightOf, decideProposal, keepSecretaryCurrent, readProposals, readRequests, readToggles, refuseRequest, secretaryDirOf, secretaryLive, setCapability, groupOf, groupsOf } from './secretary/logic'
 import { join } from '../core/util'
 import { readText } from '../core/config'
 
@@ -141,6 +141,28 @@ export async function refreshSecretary($: EngineInterface, isTick = false): Prom
 
 const RISK_COLOUR = { low: GREEN, mid: AMBER, high: RED } as const
 
+/**
+ * Which capability groups are open (0.1.29), kept for the session: all start closed; a click on a
+ * group's row opens or closes it; a request first seen waiting opens its capability's group.
+ */
+const groupsOpen = { open: new Set<string>(), seen: new Set<string>() }
+
+/** Opens the group of each request seen waiting for the first time; a group the person closed after stays closed until a new request. */
+export function openGroupsForWaiting(waiting: readonly { id: string; capability: string }[], catalog: readonly Capability[]): void {
+  for (const request of waiting) {
+    if (groupsOpen.seen.has(request.id)) continue
+    groupsOpen.seen.add(request.id)
+    const capability = catalog.find(one => one.id === request.capability)
+    groupsOpen.open.add(groupOf(capability ?? { id: request.capability, name: request.capability }))
+  }
+}
+
+/** Starts over: every group closed (a new session). */
+export function resetGroupsOpen(): void {
+  groupsOpen.open.clear()
+  groupsOpen.seen.clear()
+}
+
 /** The secretary tab's view. */
 export function drawSecretary($: EngineInterface, e: RenderInput<'Pane'>, room: number): RenderElement {
   const { Box, Text, Button } = $.ui.resolve(e)
@@ -162,6 +184,32 @@ export function drawSecretary($: EngineInterface, e: RenderInput<'Pane'>, room: 
   const waiting = state.requests.filter(one => one.status === 'waiting')
   const proposals = state.proposals.filter(one => one.status === 'waiting')
   const recent = state.requests.slice(-4).reverse()
+  openGroupsForWaiting(waiting, state.catalog)
+  /** One capability's row inside an open group: as before 0.1.29, two cells in. */
+  const capabilityRow = (capability: Capability) => {
+    const isOn = active.has(capability.id)
+    const since = state.toggles.on[capability.id]
+    const left = capability.risk === 'mid' && since !== undefined && isOn ? Math.max(0, Math.round((MID_ON_MS - (Date.now() - Date.parse(since))) / 60_000)) : undefined
+    const keyText = capability.risk === 'high' ? (isOn ? 'once' : '—') : isOn ? 'off' : 'on'
+
+    return (
+      <Box key={`cap-${capability.id}`} flexDirection="row" paddingLeft={2}>
+        <Text color={isOn ? GREEN : TRACK}>{isOn ? '● ' : '○ '}</Text>
+        <Box flexGrow={1} flexShrink={1}>
+          <Text color={isOn ? undefined : MUTED}>{fitCells(`${capability.name}${left === undefined ? '' : ` (${left} min left)`}`, Math.max(8, room - 15))}</Text>
+        </Box>
+        <Text color={RISK_COLOUR[capability.risk]}>{capability.risk.padEnd(5)}</Text>
+        {capability.risk === 'high' ? (
+          <Text color={TRACK}>{` ${keyText}`.padEnd(6)}</Text>
+        ) : (
+          <Button key={`toggle-${capability.id}`} plain label={`${isOn ? 'Switch off' : 'Switch on'} ${capability.name}`} onPress={() => act(setCapability($, folder, capability.id, !isOn))}>
+            <Text color={isOn ? AMBER : GREEN} weight="bold">{` [${keyText}]`.padEnd(6)}</Text>
+          </Button>
+        )}
+      </Box>
+    )
+  }
+  const neededOf = (name: string): number => waiting.filter(request => groupOf(state.catalog.find(one => one.id === request.capability) ?? { id: request.capability, name: request.capability }) === name).length
 
   return (
     <Box flexDirection="column">
@@ -199,30 +247,35 @@ export function drawSecretary($: EngineInterface, e: RenderInput<'Pane'>, room: 
           </Box>
         </Box>
       ))}
-      {/* The catalog: each capability's switch (high: once only, from a request). */}
+      {/* The catalog in groups (0.1.29), each a row a click opens or closes; inside, each capability's switch (high: once only, from a request). Clicks only: no keys taken. */}
       <Text color={MUTED} weight="bold">Capabilities</Text>
-      {state.catalog.map(capability => {
-        const isOn = active.has(capability.id)
-        const since = state.toggles.on[capability.id]
-        const left = capability.risk === 'mid' && since !== undefined && isOn ? Math.max(0, Math.round((MID_ON_MS - (Date.now() - Date.parse(since))) / 60_000)) : undefined
-        const keyText = capability.risk === 'high' ? (isOn ? 'once' : '—') : isOn ? 'off' : 'on'
-
-        return (
-          <Box key={`cap-${capability.id}`} flexDirection="row">
-            <Text color={isOn ? GREEN : TRACK}>{isOn ? '● ' : '○ '}</Text>
-            <Box flexGrow={1} flexShrink={1}>
-              <Text color={isOn ? undefined : MUTED}>{fitCells(`${capability.name}${left === undefined ? '' : ` (${left} min left)`}`, Math.max(8, room - 13))}</Text>
-            </Box>
-            <Text color={RISK_COLOUR[capability.risk]}>{capability.risk.padEnd(5)}</Text>
-            {capability.risk === 'high' ? (
-              <Text color={TRACK}>{` ${keyText}`.padEnd(6)}</Text>
-            ) : (
-              <Button key={`toggle-${capability.id}`} plain label={`${isOn ? 'Switch off' : 'Switch on'} ${capability.name}`} onPress={() => act(setCapability($, folder, capability.id, !isOn))}>
-                <Text color={isOn ? AMBER : GREEN} weight="bold">{` [${keyText}]`.padEnd(6)}</Text>
-              </Button>
-            )}
-          </Box>
+      {groupsOf(state.catalog).flatMap(group => {
+        const isOpen = groupsOpen.open.has(group.name)
+        const on = group.capabilities.filter(one => active.has(one.id)).length
+        const needed = neededOf(group.name)
+        const count = `${on} of ${group.capabilities.length} on`
+        const needText = needed > 0 ? `${needed} needed  ` : ''
+        const head = `${isOpen ? '▾' : '▸'} ${group.name}`
+        const gap = Math.max(1, room - [...head].length - needText.length - count.length)
+        const row = (
+          <Button
+            key={`group-${group.name}`}
+            plain
+            label={`${isOpen ? 'Close' : 'Open'} ${group.name}`}
+            onPress={() => {
+              if (isOpen) groupsOpen.open.delete(group.name)
+              else groupsOpen.open.add(group.name)
+              $.ui.invalidate('ui.render')
+            }}
+          >
+            <Text weight="bold">{head}</Text>
+            <Text>{' '.repeat(gap)}</Text>
+            {needText !== '' && <Text color={AMBER} weight="bold">{needText}</Text>}
+            <Text color={on > 0 ? GREEN : MUTED}>{count}</Text>
+          </Button>
         )
+
+        return [row, ...(isOpen ? group.capabilities.map(capability => capabilityRow(capability)) : [])]
       })}
       {/* The session and the last requests. */}
       <Box marginTop={1}>
