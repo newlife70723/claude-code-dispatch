@@ -9,6 +9,7 @@ import type { ModuleContract } from './contract'
 import { MANAGER_ID, allModules, drawModule, isModuleOn, moduleStatesOf, tabModules } from './registry'
 import { PANE_DIM, SNAKE_COLOUR, SNAKE_STEP_MS, TAB_GAP } from '../core/constants'
 import { LIT, badgeTextOf, litOf, pixelCellsOf, pixelLinesOf, snakeAtOf, trimRunsOf } from '../core/draw'
+import type { IconRun, PixelIcon } from '../core/draw'
 import { designKitOf } from './kit'
 import { managerViewOf } from '../manager/view'
 import { backToDock, drawMap, leftFullSeat } from '../manager/map'
@@ -72,10 +73,47 @@ export function moduleErrorLineOf(errors: readonly { module: string; hook: strin
 }
 
 /** A tab in the tab row: a module's, or the gear (SETTINGS, the Manager's own view). */
-type TabLike = Pick<ModuleContract, 'id' | 'title' | 'label' | 'icon' | 'pixels' | 'badge' | 'outline' | 'busy'>
+type TabLike = Pick<ModuleContract, 'id' | 'title' | 'label' | 'icon' | 'pixels' | 'raised' | 'badge' | 'outline' | 'busy'>
 
 /** The gear's tab: a peer of the modules' figures (hooks/manager/settings.tsx GEAR_ICON), not a module. */
 const SETTINGS_TAB: TabLike = { id: 'settings', title: 'settings', label: 'Settings', icon: '✻', pixels: GEAR_ICON }
+
+/** How the pane was last drawn: whether over the whole window, and whether NETWORK or MOUSE TEST showed (a figure's press reads it). */
+const seat = { isFull: false, isNetwork: false }
+
+/** The figure row's Client (0.1.26): its key, and the message it posts for a press. */
+export const FIGURE_ROW_KEY = 'figure-row'
+
+/**
+ * A figure pressed (the figure row's Client, or a narrow pane's glyph key): the gear shows SETTINGS; a module's figure
+ * leaves it (the Manager's shows DISPATCH again). From NETWORK or MOUSE TEST, or the whole window, the pane goes back to its dock seat.
+ */
+export function pressFigure($: EngineInterface, id: string): void {
+  if (seat.isNetwork || seat.isFull) {
+    if (id !== SETTINGS_TAB.id) void chooseTab($, id).catch(() => undefined)
+    void backToDock($, id === SETTINGS_TAB.id ? 'settings' : 'dispatch')
+
+    return
+  }
+  if (id === SETTINGS_TAB.id) {
+    here.view = 'settings'
+    $.ui.invalidate('ui.render')
+
+    return
+  }
+  here.view = 'dispatch'
+  void chooseTab($, id).catch(() => undefined)
+  $.ui.invalidate('ui.render')
+}
+
+/** The figure row's message: a figure's press. True where the message was the row's. */
+export function figureRowMessage($: EngineInterface, element: string, data: unknown): boolean {
+  if (element !== FIGURE_ROW_KEY || data === null || typeof data !== 'object') return false
+  const id = (data as { figure?: unknown }).figure
+  if (typeof id === 'string') pressFigure($, id)
+
+  return true
+}
 
 /** NETWORK's and MOUSE TEST's places in the figure row: no figure of their own; the rule names them. */
 const NETWORK_TAB: TabLike = { id: 'network', title: 'network', label: 'Network', icon: '≡' }
@@ -89,6 +127,7 @@ const MOUSE_TAB: TabLike = { id: 'mousetest', title: 'mouse test', label: 'Mouse
 export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElement {
     const ui = $.ui.resolve(e)
     const { Box, Text, Button } = ui
+    const { Client } = ui as unknown as { Client: (props: Record<string, unknown>) => RenderElement }
     const room = Math.max(24, (e.props as { bodyColumns?: number }).bodyColumns ?? WIDTH)
     // Left the whole window (Escape, ctrl+x tab, a dialog): NETWORK goes with it.
     if (leftFullSeat(e.props.placement) && here.view === 'network') {
@@ -98,6 +137,8 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
     const isFull = e.props.placement === 'full'
     const network = here.view === 'network' ? drawMap($, e) : here.view === 'mousetest' ? drawMouseTest($, e) : undefined
     const isNetwork = network !== undefined
+    seat.isFull = isFull
+    seat.isNetwork = isNetwork
     // The Manager, where it is on, may answer a gate view (no folder chosen yet, or not the manager session), drawn alone.
     const view = !isNetwork && isModuleOn(MANAGER_ID) ? managerViewOf($, e, designKitOf(ui), room) : undefined
     if (view !== undefined && 'gate' in view) return view.gate
@@ -142,72 +183,76 @@ export function drawPane($: EngineInterface, e: RenderInput<'Pane'>): RenderElem
       return width === undefined ? 2 : Math.max(one.label.length, width)
     })
     const isIconTabs = room - FRAME_CELLS + TAB_GAP >= tabCells.reduce((sum, cells) => sum + cells + TAB_GAP, 0)
+    /** A figure's rows, its column's whole width: the icon (dimmed toward `dimTo`), centred, the badge on its top-right corner. */
+    const figureLinesOf = (one: TabLike, icon: PixelIcon, dimTo: string | undefined, cells: number, badge: string): IconRun[][] => {
+      const width = pixelCellsOf(icon)
+      const pad = Math.floor((cells - width) / 2)
+      const right = Math.max(0, cells - pad - width)
+
+      return pixelLinesOf(icon, dimTo, [LIT]).map((runs, y) => {
+        // The badge takes the right margin first, then the icon's last cells on its top row.
+        const corner = y === 0 ? badge : ''
+        const shown = corner === '' ? runs : trimRunsOf(runs, Math.max(0, corner.length - right))
+
+        return [
+          ...(pad > 0 ? [{ text: ' '.repeat(pad), isMargin: true }] : []),
+          ...shown,
+          ...(right - corner.length > 0 ? [{ text: ' '.repeat(right - corner.length), isMargin: true }] : []),
+          ...(corner === '' ? [] : [{ text: corner, colour: AMBER, isBold: true }]),
+        ]
+      })
+    }
+    /**
+     * The figures (0.1.26): one Client, so the pointer over a figure shows its other frame (a raised hand) instead of the
+     * terminal's inverted Button, and a press never selects text. Each figure at rest is dimmed unless chosen; under the
+     * pointer, its raised frame (or the icon) at full strength. While its work runs, the snake goes round both.
+     */
+    const figureRow = (() => {
+      if (!isIconTabs) return undefined
+      let x = 0
+      const figures = tabs.map((one, at) => {
+        const cells = tabCells[at] ?? 8
+        const badge = badgeTextOf(one.badge?.() ?? 0)
+        const isBusy = one.outline !== undefined && one.busy?.() === true
+        const snakeOf = (icon: PixelIcon): PixelIcon => (isBusy && one.outline !== undefined ? litOf(icon, one.outline, snakeAtOf(one.outline.length, SNAKE_STEP_MS, Date.now()), SNAKE_COLOUR) : icon)
+        const pixels = one.pixels ?? { rows: [], palette: {} }
+        const from = x
+        x += cells + TAB_GAP
+
+        return {
+          id: one.id,
+          label: one.id === SETTINGS_TAB.id ? 'Show the settings' : `Show the ${one.title} tab${badge === '' ? '' : ` (${badge} waiting)`}`,
+          from,
+          to: from + cells,
+          rest: figureLinesOf(one, snakeOf(pixels), one.id === chosen?.id ? undefined : PANE_DIM, cells, badge),
+          up: figureLinesOf(one, snakeOf(one.raised ?? pixels), undefined, cells, badge),
+        }
+      })
+      const width = Math.max(1, x - TAB_GAP)
+      const rows = Math.max(1, ...figures.map(one => one.rest.length))
+
+      return <Client key={FIGURE_ROW_KEY} module="./figureclient.tsx" width={width} height={rows} props={{ figures, width, rows }} />
+    })()
     const tabRow = (
       <Box key="tab-row" flexDirection="column">
-        <Box flexDirection="row" columnGap={isIconTabs ? TAB_GAP : 1}>
-          {tabs.slice(0, isIconTabs ? tabs.length : Math.max(1, Math.floor((room - FRAME_CELLS + 1) / 3))).map((one, at) => {
-            const isChosen = one.id === chosen?.id
-            // The whole icon is the key: one Text of its rows (its colour, dimmed when not chosen); no label under it, the rule below names the chosen tab.
-            const cells = tabCells[at] ?? 8
-            const dimTo = isChosen ? undefined : PANE_DIM
-            const width = iconWidthOf(one) ?? 0
-            const pad = Math.floor((cells - width) / 2)
-            // What waits for the person: a badge on the top-right corner, amber; while the tab's work runs, a lit snake round the outline (bright even when not chosen).
-            const badge = badgeTextOf(one.badge?.() ?? 0)
-            const isBusy = one.outline !== undefined && one.busy?.() === true
-            const icon = one.pixels !== undefined && isBusy && one.outline !== undefined ? litOf(one.pixels, one.outline, snakeAtOf(one.outline.length, SNAKE_STEP_MS, Date.now()), SNAKE_COLOUR) : one.pixels
-            const lines = isIconTabs && icon !== undefined ? pixelLinesOf(icon, dimTo, [LIT]) : undefined
-            const right = Math.max(0, cells - pad - width)
+        {figureRow ?? (
+          <Box flexDirection="row" columnGap={1}>
+            {tabs.slice(0, Math.max(1, Math.floor((room - FRAME_CELLS + 1) / 3))).map(one => {
+              // A pane too narrow for the figures: one glyph a tab, as a key.
+              const isChosen = one.id === chosen?.id
+              const badge = badgeTextOf(one.badge?.() ?? 0)
 
-            return (
-              <Button key={`tab-${one.id}`} plain label={one.id === SETTINGS_TAB.id ? 'Show the settings' : `Show the ${one.title} tab${badge === '' ? '' : ` (${badge} waiting)`}`} onPress={() => {
-                // The gear shows SETTINGS; a module's figure leaves it (the Manager's shows DISPATCH again). From NETWORK or MOUSE TEST, or the whole window, the pane goes back to its dock seat.
-                if (isNetwork || isFull) {
-                  if (one.id !== SETTINGS_TAB.id) void chooseTab($, one.id).catch(() => undefined)
-                  void backToDock($, one.id === SETTINGS_TAB.id ? 'settings' : 'dispatch')
-
-                  return
-                }
-                if (one.id === SETTINGS_TAB.id) {
-                  here.view = 'settings'
-                  $.ui.invalidate('ui.render')
-
-                  return
-                }
-                here.view = 'dispatch'
-                void chooseTab($, one.id).catch(() => undefined)
-                $.ui.invalidate('ui.render')
-              }}>
-                {lines === undefined ? (
+              return (
+                <Button key={`tab-${one.id}`} plain label={one.id === SETTINGS_TAB.id ? 'Show the settings' : `Show the ${one.title} tab${badge === '' ? '' : ` (${badge} waiting)`}`} onPress={() => pressFigure($, one.id)}>
                   <Text color={isChosen ? CALM : TRACK} weight={isChosen ? 'bold' : undefined}>
                     {` ${one.icon}`}
                     {badge === '' ? '' : <Text color={AMBER} weight="bold">{badge}</Text>}
                   </Text>
-                ) : (
-                  <Text>
-                    {lines.flatMap((runs, y) => {
-                      // The badge takes the right margin first, then the icon's last cells on its top row.
-                      const corner = y === 0 ? badge : ''
-                      const shown = corner === '' ? runs : trimRunsOf(runs, Math.max(0, corner.length - right))
-
-                      return [
-                        ' '.repeat(pad),
-                        ...shown.map((run, x) => (
-                          <Text key={`icon-${one.id}-${y}-${x}`} {...(run.colour === undefined ? {} : { color: run.colour })} {...(run.background === undefined ? {} : { backgroundColor: run.background })} {...(run.isInverse === true ? { inverse: true } : {})}>
-                            {run.text}
-                          </Text>
-                        )),
-                        ' '.repeat(Math.max(0, right - corner.length)),
-                        ...(corner === '' ? [] : [<Text key={`badge-${one.id}`} color={AMBER} weight="bold">{corner}</Text>]),
-                        ...(y < lines.length - 1 ? ['\n'] : []),
-                      ]
-                    })}
-                  </Text>
-                )}
-              </Button>
-            )
-          })}
-        </Box>
+                </Button>
+              )
+            })}
+          </Box>
+        )}
         {blockedLines}
         {errorLine}
         <Text color={MUTED}>{`── ${chosen?.title ?? 'manager'} `.padEnd(room - FRAME_CELLS, '─')}</Text>

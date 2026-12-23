@@ -9,6 +9,7 @@ import { here } from '../hooks/core/constants'
 import { pixelLinesOf } from '../hooks/core/draw'
 import { MANAGER_ICON } from '../hooks/manager/view'
 import type { CheckStandIn, Files, Repo, TwoRepo, WorktreeWorld } from './helpers'
+import { figurePartsOf } from './helpers'
 import { executorPrompt } from '../hooks/core/rules'
 import { ENV_TEMPLATES, engineRefusalOf, envTemplateProblemOf, gitFailureOf, planFileProblemOf, readCommitPlan, readPushPlan, statusEntriesOf, worktreeBaseOf } from '../hooks/core/plans'
 import { isNotFound } from '../hooks/core/checks'
@@ -1973,7 +1974,8 @@ test('the panel top to bottom: SETTINGS holds the manager row (PROXY; no ≡ MAP
   // The pane asks for 53 dock columns and a transparent background, so the dock under its frame shows the terminal's.
   expect([lastOpen?.columns, lastOpen?.backgroundColor]).toEqual([53, 'transparent'])
   const narrow = await look(44)
-  expect(narrow.order).toEqual(['proxy', 'folder', 'root', 'counters', 'strip', 'new', 'restore', 'card'])
+  // No status strip under the counters since 0.1.26.
+  expect(narrow.order).toEqual(['proxy', 'folder', 'root', 'counters', 'new', 'restore', 'card'])
   // NEW TASK and RESTORE above the cards, ≡ MAP and PROXY above FOLDER: 12 cells each (the longest label, a cell each side) with no frame, two to a row with the gap.
   expect([narrow.rows, narrow.managerRows]).toEqual([1, 1])
   expect(narrow.labels.map(one => one.text)).toEqual([' + NEW TASK ', ' ≡ RESTORE  '])
@@ -1985,7 +1987,7 @@ test('the panel top to bottom: SETTINGS holds the manager row (PROXY; no ≡ MAP
   expect(least.labels.map(one => one.text)).toEqual([' + NEW TASK ', ' ≡ RESTORE  '])
 })
 
-for (const [from, to] of [[28, 45], [46, 62], [63, 80]] as const) test(`the status strip, panes of ${from} to ${to} columns: one empty row above it and one below; the three counters together as wide as it`, async ($, on) => {
+for (const [from, to] of [[28, 45], [46, 62], [63, 80]] as const) test(`the counters, panes of ${from} to ${to} columns (0.1.26: no status strip under them): the three together as wide as the pane's inside, even from both sides; one empty row under them`, async ($, on) => {
   const files = sessionFiles()
   files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', taskRoot: 'E:\\manager-task' }))
   sessionEngine(on, 'C:\\Mgr', files)
@@ -1993,12 +1995,13 @@ for (const [from, to] of [[28, 45], [46, 62], [63, 80]] as const) test(`the stat
   await settled()
   for (let columns = from; columns <= to; columns++) {
     const pane = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: columns } })
-    const strip = await pane.find({ type: 'Box', key: 'strip' })
-    const cells = [...(strip?.text ?? '')].length
-    // Inside the pane's gap (4 cells).
-    expect([columns, cells]).toEqual([columns, columns - 4])
-    expect([strip?.props.marginTop, (await pane.find({ type: 'Box', key: 'work-keys' }))?.props.marginTop]).toEqual([1, 1])
+    // No strip; inside the pane's gap (4 cells).
+    expect(await pane.findAll({ type: 'Box', key: 'strip' })).toHaveLength(0)
+    const cells = columns - 4
+    expect((await pane.find({ type: 'Box', key: 'work-keys' }))?.props.marginTop).toBe(1)
     const tiles = await Promise.all(['need you', 'working', 'done'].map(async word => Number((await pane.find({ type: 'Box', key: `tile-${word}` }))?.props.width)))
+    // The 0.1.25 rounded boxes (0.1.26 kept them).
+    expect(await Promise.all(['need you', 'working', 'done'].map(async word => (await pane.find({ type: 'Box', key: `tile-${word}` }))?.props.borderStyle))).toEqual(['round', 'round', 'round'])
     const gap = Number((await pane.find({ type: 'Box', key: 'tiles' }))?.props.columnGap)
     expect([columns, tiles.reduce((sum, one) => sum + one, 0) + 2 * gap]).toEqual([columns, cells])
     // Even from both sides: the outer two alike, the middle one a cell wider at most.
@@ -4360,12 +4363,11 @@ for (const [system, root, env] of [
     expect((await pane.findAll({ type: 'Box', key: 'open-gap-IUW-2011-secrets' })).map(one => one.text)).toEqual([' '])
     const texts = await pane.findAll({ type: 'Text' })
     const strip = texts.filter(one => /^ {9,}$/.test(one.text ?? '') && one.props.backgroundColor !== undefined && one.props.color === undefined)
-    expect(strip.map(one => (one.text ?? '').length)).toEqual([16, 16, 17])
-    expect(new Set(strip.map(one => one.props.backgroundColor)).size).toBe(3)
+    // No coloured strip under the counters (0.1.26).
+    expect(strip.filter(one => (one.text ?? '').length >= 16)).toEqual([])
     // The manager's icon, run by run, as its own drawing gives it.
-    const key = await pane.find({ type: 'Button', key: 'tab-manager' })
     type Part = { props?: Record<string, unknown>; children?: unknown[] }
-    const parts = ((key?.children?.[0] as Part | undefined)?.children ?? []) as (Part | string)[]
+    const parts = (await figurePartsOf(pane, 'manager')) as (Part | string)[]
     const runs = parts.flatMap(one => (typeof one === 'string' ? [] : [[one.children?.[0], one.props?.color, one.props?.backgroundColor, one.props?.inverse]]))
     expect(runs).toEqual(pixelLinesOf(MANAGER_ICON).flat().map(run => [run.text, run.colour, run.background, run.isInverse]))
     expect(texts.some(one => one.text?.includes('\u2588') === true)).toBe(false)

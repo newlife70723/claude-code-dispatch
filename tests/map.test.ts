@@ -15,6 +15,10 @@ import { pixelLinesOf } from '../hooks/core/draw'
 import { pageOf, blockLayoutOf, blockMachinesOf, blockTextOf, centredOf } from '../hooks/manager/mapblock'
 import { clickedOf, counterOf, cutRunsOf, pageStepOf, targetAtOf, walkOf } from '../hooks/manager/mapblockclient'
 import type { Files } from './helpers'
+import { figureKeysOf, figuresOf, pressFigure } from './helpers'
+import { figureAtOf, figureClickedOf, figureWalkOf } from '../hooks/shell/figureclient'
+import { MANAGER_ICON, MANAGER_RAISED } from '../hooks/manager/view'
+import { SECRETARY_ICON, SECRETARY_RAISED } from '../hooks/modules/secretary'
 import { test, RUN, PANE as SMALL_PANE, viewTo, engine, briefFiles, settled, lastOpen } from './helpers'
 
 /** The person's setup (#331), as network.json says it. */
@@ -585,12 +589,11 @@ test('0.1.24: no switch bar; NETWORK opens from the MAP block\'s [⤢ Expand] (a
   await pane.unmount()
   // NETWORK: the figure row (the modules' and the gear), none lit, the rule naming network, then the map.
   pane = await $.ui.mount(MAP)
-  const tabs = ((await pane.findAll({ type: 'Button' })) as { key?: string }[]).map(one => one.key ?? '').filter(key => key.startsWith('tab-'))
-  expect(tabs).toEqual(['tab-manager', 'tab-secretary', 'tab-settings'])
+  expect(await figureKeysOf(pane)).toEqual(['tab-manager', 'tab-secretary', 'tab-settings'])
   expect(await texts(pane)).toMatch(/── network ─/)
   expect(await clientsOf(pane)).not.toContain('view-switch')
   // The gear: the pane goes back to its dock seat (opened again, no placement) and SETTINGS shows; nothing closes.
-  await pane.press({ key: 'tab-settings' })
+  await pressFigure(pane, 'settings')
   await wait()
   await pane.unmount()
   expect(closed).toEqual([])
@@ -608,7 +611,7 @@ test('0.1.24: no switch bar; NETWORK opens from the MAP block\'s [⤢ Expand] (a
   await $.command.run({ command: 'dispatch', args: 'map', ...RUN })
   await wait()
   pane = await $.ui.mount(MAP)
-  await pane.press({ key: 'tab-manager' })
+  await pressFigure(pane, 'manager')
   await wait()
   await pane.unmount()
   expect(closed).toEqual([])
@@ -918,7 +921,7 @@ test('0.1.22: SETTINGS: a gear in pixel art (10 × 10 pixels, so four figures fi
     return boxes
   }
   // Drawn as the tab icons are (a full cell a ground with no glyph): the shape, as pixelLinesOf gives it.
-  expect(pixelLinesOf(GEAR_ICON).map(runs => runs.map(run => [...run.text].map(char => (run.background !== undefined && char === ' ' ? '█' : run.isInverse === true ? '▀' : char)).join('')).join(''))).toEqual([' ▄▄ ██ ▄▄ ', ' ▀██████▀ ', '████  ████', ' ▄██████▄ ', ' ▀▀ ██ ▀▀ '])
+  expect(pixelLinesOf(GEAR_ICON).map(runs => runs.map(run => [...run.text].map(char => (run.background !== undefined && char === ' ' ? '█' : run.isInverse === true ? '▀' : char)).join('')).join(''))).toEqual([' ▄█▄██▄█▄ ', '▀██    ██▀', '███    ███', '▄██    ██▄', ' ▀█▀██▀█▀ '])
   const textsOf = async (): Promise<string[]> => {
     const pane = await $.ui.mount(TALL)
     const found = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string }[]).map(one => one.text)
@@ -929,10 +932,9 @@ test('0.1.22: SETTINGS: a gear in pixel art (10 × 10 pixels, so four figures fi
   // The first view is DISPATCH: no PROXY, no FOLDER; the gear in the tab row, after the modules' figures; the bar has two halves.
   expect((await boxesOf()).filter(key => ['manager-row', 'folder-box', 'settings-heading', 'proxy-indicator'].includes(key))).toEqual([])
   let pane = await $.ui.mount(TALL)
-  const tabKeys = ((await pane.findAll({ type: 'Button' })) as { key?: string }[]).map(one => one.key ?? '').filter(key => key.startsWith('tab-'))
+  const tabKeys = await figureKeysOf(pane)
   expect(tabKeys.at(-1)).toBe('tab-settings')
   expect(tabKeys[0]).toBe('tab-manager')
-  expect((await pane.find({ type: 'Button', key: 'tab-settings' }))?.props.label).toBe('Show the settings')
   expect((await pane.findAll({ type: 'Client' })).map(one => one.key)).not.toContain('view-switch')
   await pane.unmount()
   expect((await textsOf()).some(one => one.startsWith('── manager ─'))).toBe(true)
@@ -986,7 +988,7 @@ test('0.1.24/0.1.25: /dispatch mousetest shows a probe view in the DISPATCH pane
   await pane.press({ key: 'mouse-key-b' })
   await wait()
   expect(await texts(pane)).not.toMatch(/[\u3000-\u9fff]/)
-  await pane.press({ key: 'tab-manager' })
+  await pressFigure(pane, 'manager')
   await wait()
   await pane.unmount()
   pane = await $.ui.mount(TALL)
@@ -996,4 +998,51 @@ test('0.1.24/0.1.25: /dispatch mousetest shows a probe view in the DISPATCH pane
   const log = (w.files.get('/Mgr/.dispatch/mousetest.log') ?? '').split('\n').filter(line => line !== '')
   expect(log[0]).toMatch(/^mouse test started /)
   expect(log.slice(1).map(line => line.replace(/^\+\d+ms /, ''))).toEqual(['probe down cell 10,2 no pixels left', 'probe move cell 10,2 no pixels left', 'probe up cell 11,2 no pixels left', 'key B pressed (1)'])
+})
+
+test('0.1.26: the figures are one Client (no Button for the terminal to invert): under the pointer the Manager and the Secretary raise a hand, the others show at full strength; a click (a small move allowed, or a release whose press was lost) presses the figure; ← → Enter; no status strip under the counters', async ($, on) => {
+  // The pure parts: what lies under a cell, what a release clicks, the walk.
+  const props = { figures: [{ id: 'manager', from: 0, to: 12 }, { id: 'secretary', from: 15, to: 24 }, { id: 'settings', from: 27, to: 37 }] as never[], width: 37, rows: 5 }
+  expect([figureAtOf(props, 3, 2), figureAtOf(props, 13, 2), figureAtOf(props, 20, 4), figureAtOf(props, 20, 5)]).toEqual([0, undefined, 1, undefined])
+  expect(figureClickedOf(props, { x: 3, y: 2 }, { x: 5, y: 3 })).toBe(0)
+  expect(figureClickedOf(props, { x: 3, y: 2 }, { x: 20, y: 2 })).toBeUndefined()
+  expect(figureClickedOf(props, undefined, { x: 30, y: 1 })).toBe(2)
+  expect([figureWalkOf(3, undefined, 'right'), figureWalkOf(3, 2, 'right'), figureWalkOf(3, 0, 'left'), figureWalkOf(3, 1, 'return')]).toEqual([0, 0, 2, 1])
+  // The raised frames: as tall and as wide as the figures; the hand where the figure has none.
+  expect([MANAGER_RAISED.rows.length, SECRETARY_RAISED.rows.length]).toEqual([MANAGER_ICON.rows.length, SECRETARY_ICON.rows.length])
+  expect(MANAGER_RAISED.rows.every(row => row.length === 12) && SECRETARY_RAISED.rows.every(row => row.length === 9)).toBe(true)
+  expect([MANAGER_RAISED.rows[0]?.slice(10), SECRETARY_RAISED.rows[0]?.slice(8)]).toEqual(['ss', 's'])
+  // In the pane.
+  const w = world($, on, { mac: true, host: 'Weis-MacBook-Pro' })
+  w.setRoles(SETUP)
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await $.command.run({ command: 'dispatch', args: '', ...RUN })
+  for (let turn = 0; turn < 20; turn++) await settled()
+  let pane = await $.ui.mount(TALL)
+  expect(await pane.findAll({ type: 'Button', key: 'tab-manager' })).toHaveLength(0)
+  const figures = await figuresOf(pane)
+  expect(figures.map(one => one.id)).toEqual(['manager', 'secretary', 'settings'])
+  const shapeOfRows = (rows: { text: string }[][]): string => rows.map(runs => runs.map(run => run.text).join('')).join('\n')
+  // Under the pointer: the Manager's and the Secretary's other frame, the hand up; the gear the same shape, undimmed.
+  expect(shapeOfRows(figures[0]?.up ?? [])).toBe(shapeOfRows(pixelLinesOf(MANAGER_RAISED)))
+  expect(shapeOfRows(figures[1]?.up ?? [])).toContain(shapeOfRows(pixelLinesOf(SECRETARY_RAISED)).split('\n')[0] ?? '?')
+  expect(shapeOfRows(figures[2]?.up ?? [])).toBe(shapeOfRows(figures[2]?.rest ?? []))
+  expect(figures[1]?.rest.flat().some(run => run.colour === '#2f9e6f')).toBe(false)
+  expect(figures[1]?.up.flat().some(run => run.colour === '#2f9e6f' || run.background === '#2f9e6f')).toBe(true)
+  expect(await pane.findAll({ type: 'Box', key: 'strip' })).toHaveLength(0)
+  // A release whose press was lost still presses the figure under it: the gear shows SETTINGS.
+  const gear = figures[2] as { from: number }
+  await pane.pointer({ type: 'up', x: gear.from + 2, y: 1, button: 'left', in: 'figure-row' })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+  pane = await $.ui.mount(TALL)
+  expect(await pane.find({ type: 'Box', key: 'settings-heading' })).toBeDefined()
+  // A drag from the gear to the Manager: nothing.
+  await pane.pointer({ type: 'down', x: gear.from + 2, y: 1, button: 'left', in: 'figure-row' })
+  await pane.pointer({ type: 'up', x: 2, y: 1, button: 'left', in: 'figure-row' })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+  pane = await $.ui.mount(TALL)
+  expect(await pane.find({ type: 'Box', key: 'settings-heading' })).toBeDefined()
+  await pane.unmount()
 })

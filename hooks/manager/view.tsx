@@ -69,12 +69,6 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
       const tileCells = Math.floor((width - 2) / 3)
       const cellsOver = Math.max(0, width - 2) % 3
       const tileGap = cellsOver === 2 ? 2 : 1
-      // One cell of the strip per share of the tasks, in their order.
-      const stripCells = width
-      const strip = tasks.length === 0 ? [] : tasks.map(one => ({ color: lookOf(one).color, cells: 0 }))
-      strip.forEach((piece, at) => {
-        piece.cells = Math.floor(((at + 1) * stripCells) / tasks.length) - Math.floor((at * stripCells) / tasks.length)
-      })
       /**
        * A card is one row (README, Design: a card row): the chip (the name on the task's colour, one width
        * for all), the gauge box (its ground is the context fill; status word and age at its left, the % at its
@@ -148,16 +142,6 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
               </Box>
             ))}
           </Box>
-          {strip.length > 0 && (
-            // One empty row above it, as under it (workKeys).
-            <Box key="strip" marginTop={1}>
-              <Text>
-                {strip.map(piece => (
-                  <Text backgroundColor={piece.color}>{' '.repeat(piece.cells)}</Text>
-                ))}
-              </Text>
-            </Box>
-          )}
           {between}
           {tasks.length === 0 && (
             <Box marginTop={1}>
@@ -1075,6 +1059,12 @@ export const MANAGER_ICON: PixelIcon = {
   palette: { h: '#8a6238', s: '#f3d3a6', e: '#4a2f20', a: '#5b7fd0', w: '#f4f6fb', t: '#e0af4f' },
 }
 
+/** The Manager under the pointer (0.1.26): the same figure, his right arm up beside his head, the hand (s) at the top. */
+export const MANAGER_RAISED: PixelIcon = {
+  rows: ['....hhhh..ss', '...hhhhhh.ss', '...hssssh.aa', '...sesses.aa', '....ssss..aa', '.aawwttwwaaa', 'aaaawttwaaa.', 'aaaawttwaaa.', 'aaaattttaaa.', 'aaaaattaaaa.'],
+  palette: MANAGER_ICON.palette,
+}
+
 /** The Manager's tab in the tab strip (its view: managerViewOf, drawn by the shell). */
 /** The $.store keys the Manager keeps (its manifest's `state`). */
 const MANAGER_STORE_KEYS: readonly string[] = [MODEL_CHOICE, MODE_CHOICE, DISMISSED, REF_SENT, REF_COUNTER, REF_AGENTS, DELIVERED, HELD, REPO_MD_CHOICE, ROLES_KEPT]
@@ -1092,5 +1082,5 @@ const MANAGER_SETTINGS: Record<string, unknown> = { personNames: [], companyRepo
 
 export function managerModule(): ModuleContract {
   // Shipped with the shell, on by default; can be switched off (dispatch.json "modules": { "manager": false }).
-  return { id: 'manager', icon: 'M', title: 'manager', label: 'Manager', pixels: MANAGER_ICON, order: 0, isDefaultOn: true, tools: MANAGER_TOOLS, state: MANAGER_STORE_KEYS, settings: MANAGER_SETTINGS, cardKeys: MANAGER_CARD_KEYS }
+  return { id: 'manager', icon: 'M', title: 'manager', label: 'Manager', pixels: MANAGER_ICON, raised: MANAGER_RAISED, order: 0, isDefaultOn: true, tools: MANAGER_TOOLS, state: MANAGER_STORE_KEYS, settings: MANAGER_SETTINGS, cardKeys: MANAGER_CARD_KEYS }
 }

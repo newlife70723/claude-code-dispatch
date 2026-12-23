@@ -2,6 +2,7 @@
 
 import { expect } from 'claude-code/testing'
 import { test, RUN, PANE, git, settled, shapeOf, CA_SESSION, sessionEngine, sessionFiles } from './helpers'
+import { figurePartsOf, figuresOf } from './helpers'
 
 test('secretary: request_secretary checks the capability and the commands; off, it waits for the tab; on, the mod asks the person with the exact commands, and on Approve starts the secretary in dontAsk with the capability allowed and sends the request; its report ends the request', async ($, on) => {
   const files = sessionFiles()
@@ -189,9 +190,9 @@ test('the secretary icon: a badge with the count of what waits for the person (r
   type Part = { props?: Record<string, unknown>; children?: unknown[] }
   const iconParts = async (): Promise<{ rows: string[]; badge: Part[]; colours: string[]; label: string }> => {
     const pane = await $.ui.mount(PANE)
-    const key = (await pane.findAll({ type: 'Button', key: 'tab-secretary' })) as unknown as { children: unknown[]; props?: Record<string, unknown> }[]
+    const parts = (await figurePartsOf(pane, 'secretary')) as (Part | string)[]
+    const label = (await figuresOf(pane)).find(one => one.id === 'secretary')?.label ?? ''
     await pane.unmount()
-    const parts = ((key[0]?.children[0] as Part | undefined)?.children ?? []) as (Part | string)[]
     const rows = ['']
     const colours = new Set<string>()
     const badge: Part[] = []
@@ -205,7 +206,7 @@ test('the secretary icon: a badge with the count of what waits for the person (r
       }
     }
 
-    return { rows, badge, colours: [...colours], label: String(key[0]?.props?.label ?? '') }
+    return { rows, badge, colours: [...colours], label }
   }
   const look = async (): Promise<void> => {
     await $.command.run({ command: 'dispatch', args: '', ...RUN })

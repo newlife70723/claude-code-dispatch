@@ -1,4 +1,4 @@
-import { drawPane, drawableOf } from './shell/pane'
+import { drawPane, drawableOf, figureRowMessage } from './shell/pane'
 
 // dispatch: one folder is the "manager" of a person's work. A Claude session
 // started there hands each task to an executor (an agent type this mod
@@ -311,7 +311,7 @@ export const register: Register = on => {
     if (isCloseBack(e.id, e.origin.kind, here.view)) {
       await backToDock($, 'dispatch')
 
-      return
+      return { value: undefined }
     }
     if (e.id === PANE && e.origin.kind === 'person' && here.folder === undefined) await $.store.set(DISMISSED, true).catch(() => undefined)
     // Closed while moving an assigned manager: the folder stays, and the pane shows the tasks again.
@@ -328,7 +328,7 @@ export const register: Register = on => {
   })
 
   // The MAP block's press (a Client: a click with a small move, a tap, or its keys).
-  on('ui.message', async ($, e, next) => ((await mapBlockMessage($, e.element, e.data, () => $.ui.invalidate('ui.render'))) || (await mouseTestMessage($, e.element, e.data)) ? {} : next(e)))
+  on('ui.message', async ($, e, next) => ((await mapBlockMessage($, e.element, e.data, () => $.ui.invalidate('ui.render'))) || (await mouseTestMessage($, e.element, e.data)) || figureRowMessage($, e.element, e.data) ? {} : next(e)))
 
   // Escape in the DISPATCH pane while SETTINGS or MOUSE TEST shows: back to DISPATCH, the key taken. In the whole window (NETWORK)
   // the engine raises no key: Escape returns the pane to its dock seat, and drawPane sees it leave (leftFullSeat).

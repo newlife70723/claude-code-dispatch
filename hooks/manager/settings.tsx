@@ -9,19 +9,19 @@ import type { EngineInterface, RenderElement, RenderInput } from 'claude-code'
 import type { PixelIcon } from '../core/draw'
 import { MUTED, PANE } from '../core/constants'
 
-/** The gear: eight teeth round a hole, one colour (the MAP block's frame grey). */
+/** The gear (0.1.26, redrawn; Eric's option 2): eight teeth (two at the top, two at the bottom, two each side) standing off a thick ring round a 4-pixel hole, one colour, 10 × 10 pixels. */
 export const GEAR_ICON: PixelIcon = {
   rows: [
-    '....gg....',
-    '.gg.gg.gg.',
+    '..g.gg.g..',
     '.gggggggg.',
-    '..gggggg..',
-    'gggg..gggg',
-    'gggg..gggg',
-    '..gggggg..',
+    'ggg....ggg',
+    '.gg....gg.',
+    'ggg....ggg',
+    'ggg....ggg',
+    '.gg....gg.',
+    'ggg....ggg',
     '.gggggggg.',
-    '.gg.gg.gg.',
-    '....gg....',
+    '..g.gg.g..',
   ],
   palette: { g: '#9aa3b5' },
 }

@@ -136,6 +136,8 @@ export type ModuleContract = {
   icon: string
   /** The tab's icon: 10 pixels high (5 rows of half blocks; no label is drawn under it), its column as wide as the label would be, drawn by hand. */
   pixels?: PixelIcon
+  /** The icon under the pointer (0.1.26): the same figure with one hand raised; absent, the icon at full strength. Same size as `pixels`. */
+  raised?: PixelIcon
   /** The English word for the tab (no longer drawn under the icon: its row went to the picture; it keeps the tab's column as wide as before), and the module's name where the shell speaks of it ("The <label> module is off"). */
   label: string
   /** Shown under the tab row, and as the tab's label. */

@@ -42,9 +42,55 @@ export const PANE = {
  * the executors' model, the modules), d DISPATCH by the Manager's figure (the MAP block, notes, tasks). It stays until
  * switched again.
  */
+/** A mounted pane as the figure helpers use it. */
+type FigurePane = { findAll: (query: never) => Promise<unknown>; press: (args: { key: string }) => Promise<unknown> }
+
+/** The figure row's figures (0.1.26: one Client, `figure-row`), as its props give them; a narrow pane's glyph keys otherwise. */
+export async function figuresOf(pane: FigurePane): Promise<{ id: string; label: string; from: number; to: number; rest: { text: string; colour?: string; background?: string; isInverse?: boolean }[][]; up: { text: string; colour?: string; background?: string; isInverse?: boolean }[][] }[]> {
+  const row = ((await pane.findAll({ type: 'Client', key: 'figure-row' } as never)) as { props?: { props?: { figures?: never[] } } }[])[0]
+
+  return row?.props?.props?.figures ?? []
+}
+
+/** The figures' keys, as the Buttons were keyed before 0.1.26 (`tab-<id>`): the Client's figures, or a narrow pane's glyph keys. */
+export async function figureKeysOf(pane: FigurePane): Promise<string[]> {
+  const figures = await figuresOf(pane)
+  if (figures.length > 0) return figures.map(one => `tab-${one.id}`)
+
+  return ((await pane.findAll({ type: 'Button' } as never)) as { key?: string }[]).map(one => String(one.key ?? '')).filter(key => key.startsWith('tab-'))
+}
+
+/** A figure's drawing at rest (or `up`: under the pointer) as the Button's children read before 0.1.26: per row a string for an uncoloured run, a Text-like part per run, '\n' between rows. */
+export async function figurePartsOf(pane: FigurePane, id: string, frame: 'rest' | 'up' = 'rest'): Promise<({ props?: Record<string, unknown>; children?: unknown[] } | string)[]> {
+  const one = (await figuresOf(pane)).find(figure => figure.id === id)
+  if (one === undefined) return []
+
+  return one[frame].flatMap((runs, y) => [
+    ...runs.map(run =>
+      (run as { isMargin?: boolean }).isMargin === true
+        ? run.text
+        : { props: { ...(run.colour === undefined ? {} : { color: run.colour }), ...(run.background === undefined ? {} : { backgroundColor: run.background }), ...(run.isInverse === true ? { inverse: true } : {}), ...((run as { isBold?: boolean }).isBold === true ? { weight: 'bold' } : {}) }, children: [run.text] },
+    ),
+    ...(y < one[frame].length - 1 ? ['\n'] : []),
+  ])
+}
+
+/** Presses a figure: a click (down, up) on the figure row's Client at the figure's first cell; a narrow pane's glyph key otherwise. */
+export async function pressFigure(pane: FigurePane, id: string): Promise<void> {
+  const one = (await figuresOf(pane)).find(figure => figure.id === id)
+  if (one === undefined) {
+    await pane.press({ key: `tab-${id}` })
+
+    return
+  }
+  const pointer = (pane as unknown as { pointer: (args: unknown) => Promise<unknown> }).pointer.bind(pane)
+  await pointer({ type: 'down', x: one.from + 1, y: 2, button: 'left', in: 'figure-row' })
+  await pointer({ type: 'up', x: one.from + 1, y: 2, button: 'left', in: 'figure-row' })
+}
+
 export async function viewTo($: Parameters<TestBody>[0], to: 's' | 'd', mount: Parameters<Parameters<TestBody>[0]['ui']['mount']>[0] = PANE): Promise<void> {
   const pane = await $.ui.mount(mount)
-  await pane.press({ key: to === 's' ? 'tab-settings' : 'tab-manager' })
+  await pressFigure(pane, to === 's' ? 'settings' : 'manager')
   for (let turn = 0; turn < 10; turn++) await settled()
   await pane.unmount()
 }

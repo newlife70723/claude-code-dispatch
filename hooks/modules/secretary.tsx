@@ -29,6 +29,12 @@ export const SECRETARY_ICON: PixelIcon = {
   palette: { h: '#8a5238', s: '#f3d3a6', e: '#4a2f20', g: '#2f9e6f', c: '#a9efd0' },
 }
 
+/** The Secretary under the pointer (0.1.26): the same figure, her left arm up beside her head, the hand (s) at the top. */
+export const SECRETARY_RAISED: PixelIcon = {
+  rows: ['...hhh..s', '..hhhhh.s', '..hsssh.g', '..seses.g', '..sssss.g', '...sss..g', '...sss.gg', '.ggcscgg.', 'gggcccgg.', 'ggggcggg.'],
+  palette: SECRETARY_ICON.palette,
+}
+
 /** Its outline, clockwise from the top of the hair, in at the neck, over the shoulder and back: where the busy snake runs (30 pixels, a lap in 7.5 s). */
 export const SECRETARY_OUTLINE: readonly (readonly [number, number])[] = [
   [3, 0], [4, 0], [5, 0], [6, 1], [6, 2], [6, 3], [6, 4], [5, 5], [5, 6],
@@ -369,7 +375,7 @@ export async function secretaryTrustOpened(_$: EngineInterface, _session: string
 
 export function secretaryModule(): ModuleContract {
   // On by default. It needs the Manager: its requests come from the manager session (request_secretary), its reports go back to it.
-  return { id: 'secretary', icon: 'S', title: 'secretary', label: 'Secretary', pixels: SECRETARY_ICON, order: 1, isDefaultOn: true, requires: ['manager'], ruleSections: secretaryRuleSections, badge: waitingCountOf, outline: SECRETARY_OUTLINE, busy: isSecretaryBusy, tools: SECRETARY_MANAGER_TOOLS,
+  return { id: 'secretary', icon: 'S', title: 'secretary', label: 'Secretary', pixels: SECRETARY_ICON, raised: SECRETARY_RAISED, order: 1, isDefaultOn: true, requires: ['manager'], ruleSections: secretaryRuleSections, badge: waitingCountOf, outline: SECRETARY_OUTLINE, busy: isSecretaryBusy, tools: SECRETARY_MANAGER_TOOLS,
     hooks: ['refresh', 'draw', 'tool', 'sessionStarted', 'sessionPrompt', 'sessionTool', 'sessionToolDone', 'sessionReport', 'sessionReported', 'trustOpened'],
     sessions: folder => [{ id: SECRETARY, folder: secretaryDirOf(folder), afterTrust: 'Then the mod starts the secretary and sends the waiting request by itself (within a few minutes).' }],
     words: ['secretary', 'secretary_delete'],

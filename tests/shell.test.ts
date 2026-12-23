@@ -15,6 +15,7 @@ import { SECRETARY_ICON, SECRETARY_OUTLINE } from '../hooks/modules/secretary'
 import { secretaryHere } from '../hooks/modules/secretary/logic'
 import { configOf } from '../hooks/core/config'
 import { test, RUN, PANE, viewTo, engine, settled, shapeOf, handoffFiles, sessionEngine, sessionFiles } from './helpers'
+import { figureKeysOf, figurePartsOf, figuresOf, pressFigure } from './helpers'
 
 test('state and settings per module (B2): the shell and the Secretary keep their own state, not in the Manager\'s here; every store key the mod reads or writes is declared once (a manifest\'s state, or the shell\'s); dispatch.json "settings" per module, read with type-checked defaults and kept when the mod writes the file', async ($, on) => {
   // Not in here: the shell's tab and switches, the Secretary's request and last try.
@@ -111,7 +112,7 @@ test('modules: one manifest shape for every tab (order, default, requires, featu
   await settled()
   const keysOf = async (): Promise<string[]> => {
     const pane = await $.ui.mount(PANE)
-    const keys = (await pane.findAll({ type: 'Button' })).map(one => one.key ?? '')
+    const keys = [...(await pane.findAll({ type: 'Button' })).map(one => one.key ?? ''), ...(await figuresOf(pane)).map(one => `tab-${one.id}`)]
     await pane.unmount()
 
     return keys
@@ -262,7 +263,8 @@ test('tabs: an icon per module at the top, 10 pixels high in half blocks, no nam
   }
   const press = async (key: string): Promise<void> => {
     const pane = await $.ui.mount(PANE)
-    await pane.press({ key })
+    if (key.startsWith('tab-')) await pressFigure(pane, key.slice(4))
+    else await pane.press({ key })
     await settled()
     await pane.unmount()
   }
@@ -272,12 +274,11 @@ test('tabs: an icon per module at the top, 10 pixels high in half blocks, no nam
   // The tab row first: per module an icon of 8 cells × 4 rows (no frame) with its English label under it, in tab order, each one key; the manager's bright, the others dimmed.
   const iconOf = async (id: string): Promise<{ rows: string[]; lit: string[]; off: string[]; marks: string[]; texts: number }> => {
     const pane = await $.ui.mount(PANE)
-    const key = (await pane.findAll({ type: 'Button', key: `tab-${id}` })) as unknown as { children: unknown[] }[]
-    await pane.unmount()
-    expect(key).toHaveLength(1)
-    // The key holds one Text: per row its padding, a Text per run of cells of one colour, a newline between rows; no label.
+    // The figure (0.1.26: in the figure row's Client): per row its padding, a run per cells of one colour, a newline between rows; no label.
     type Part = { props?: Record<string, unknown>; children?: unknown[] }
-    const parts = ((key[0]?.children[0] as Part | undefined)?.children ?? []) as (Part | string)[]
+    const parts = (await figurePartsOf(pane, id)) as (Part | string)[]
+    await pane.unmount()
+    expect(parts.length).toBeGreaterThan(0)
     const rows = ['']
     const [lit, off, marks] = [new Set<string>(), new Set<string>(), new Set<string>()]
     for (const one of parts) {
@@ -319,11 +320,11 @@ test('tabs: an icon per module at the top, 10 pixels high in half blocks, no nam
   // Tab order: Manager, Secretary, Jira, three cells apart.
   {
     const pane = await $.ui.mount(PANE)
-    const keys = ((await pane.findAll({ type: 'Button' })) as unknown as { key?: string }[]).map(one => String(one.key ?? '')).filter(key => key.startsWith('tab-'))
-    const row = (await pane.findAll({ type: 'Box', key: 'tab-row' })) as unknown as { children: { props?: Record<string, unknown> }[] }[]
+    const keys = await figureKeysOf(pane)
+    const figures = await figuresOf(pane)
     await pane.unmount()
     expect(keys).toEqual(['tab-manager', 'tab-secretary', 'tab-jira', 'tab-settings'])
-    expect(row[0]?.children[0]?.props?.columnGap).toBe(3)
+    expect(figures.slice(1).map((one, at) => one.from - (figures[at]?.to ?? 0))).toEqual([3, 3, 3])
   }
   // The chosen tab: its shape in its own colour, its label bold; the others' shapes dimmed, not bold.
   // Eyes, suit, hair, the amber tie, face and shirt.
@@ -610,7 +611,7 @@ test('0.1.22: SETTINGS has the executors\' model (as /dispatch model) and each m
   expect(toasts.at(-1)).toBe('Jira is on (kept in dispatch.json).')
   await viewTo($, 'd')
   let pane = await $.ui.mount(PANE)
-  expect(await pane.findAll({ type: 'Button', key: 'tab-jira' })).toHaveLength(1)
+  expect(await figureKeysOf(pane)).toContain('tab-jira')
   await pane.unmount()
   // Off again.
   await viewTo($, 's')
@@ -618,7 +619,7 @@ test('0.1.22: SETTINGS has the executors\' model (as /dispatch model) and each m
   expect((JSON.parse(files.get('C:\\Home\\.claude\\dispatch.json') ?? '{}') as { modules?: Record<string, boolean> }).modules?.jira).toBe(false)
   await viewTo($, 'd')
   pane = await $.ui.mount(PANE)
-  expect(await pane.findAll({ type: 'Button', key: 'tab-jira' })).toHaveLength(0)
+  expect(await figureKeysOf(pane)).not.toContain('tab-jira')
   await pane.unmount()
   // No switch for the Manager.
   await viewTo($, 's')

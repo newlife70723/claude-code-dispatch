@@ -96,7 +96,8 @@ export function mixColour(colour: string, toward: string, amount: number): strin
 export const dimmedOf = (colour: string, dimTo?: string): string => (dimTo === undefined ? colour : mixColour(colour, dimTo, 0.45))
 
 /** A run of cells drawn alike. */
-export type IconRun = { text: string; colour?: string; background?: string; isInverse?: boolean }
+/** A run of an icon's row; `isMargin`: the figure column's margin round the picture, not the picture. */
+export type IconRun = { text: string; colour?: string; background?: string; isInverse?: boolean; isBold?: boolean; isMargin?: boolean }
 
 /** Adds a cell to a row's runs, joining it to the last run where it is drawn alike. */
 function pushRun(runs: IconRun[], one: IconRun): void {

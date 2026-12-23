@@ -2,6 +2,7 @@
 
 import { expect } from 'claude-code/testing'
 import type { Files, Repo } from './helpers'
+import { figureKeysOf } from './helpers'
 import { test, AGENT_DEFAULTS, RUN, PANE, viewTo, TASKS, PROGRESS, edgeColourOf, engine, settled, handoffFiles, CA_SESSION, sessionEngine, sessionFiles, rowTextOf, mergedTextsOf } from './helpers'
 import { allModules } from '../hooks/shell/registry'
 import { here } from '../hooks/core/constants'
@@ -30,7 +31,7 @@ test('hand-off module: no tab of its own; its state is its own, not in the Manag
   await settled()
   const look = async () => {
     const pane = await $.ui.mount(PANE)
-    const keys = (await pane.findAll({ type: 'Button' })).map(one => one.key ?? '')
+    const keys = [...(await pane.findAll({ type: 'Button' })).map(one => one.key ?? ''), ...(await figureKeysOf(pane))]
     const texts = (await pane.findAll({ type: 'Text' })).map(one => one.text ?? '')
     const row = await rowTextOf(pane, 'CA-graphmail')
     await pane.unmount()
@@ -204,7 +205,7 @@ test('hand-off found: the pane asks once; YES puts 🤝 before ✓ and ↑, pres
   // The order at the end of CA-graphmail's row: 🤝, ✓, ↑, then the chevron at the far right.
   expect(await rowTextOf(pane, 'CA-graphmail')).toMatch(/ » +✓ +↑ +▾ $/)
   // Pressable on every task with an executor: CA-graphmail (recorded in its brief), IUW-2011-secrets (a live one), hand-off-repos (done, recorded).
-  const keys = (await pane.findAll({ type: 'Button' })).map(one => one.key ?? '').filter(key => key.startsWith('handoff-'))
+  const keys = [...(await pane.findAll({ type: 'Button' })).map(one => one.key ?? ''), ...(await figureKeysOf(pane))].filter(key => key.startsWith('handoff-'))
   expect(keys).toEqual(['handoff-CA-graphmail', 'handoff-IUW-2011-secrets', 'handoff-hand-off-repos'])
   // No empty key slot; four cells with a ground are a part of a tab's icon.
   expect((await pane.findAll({ type: 'Text' })).filter(one => one.text === '    ' && one.props.backgroundColor === undefined)).toHaveLength(0)
