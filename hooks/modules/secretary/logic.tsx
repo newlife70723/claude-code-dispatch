@@ -214,6 +214,14 @@ export function secretaryRulesOf(folder: string): string {
  * secretary any change to it.
  */
 export const SECRETARY_SETTINGS = 'settings.json'
+/**
+ * The setting sources the secretary loads besides its --settings file (0.1.31): the person's user settings only. Not
+ * its folder's own .claude settings: a secretary folder from before 0.1.13 still holds a .claude/settings.local.json
+ * the mod wrote then and can no longer change or remove (Claude Code refuses a plugin's write there), which denies
+ * every capability that was off at the time; deny wins over allow, so an approved npm install was still refused
+ * (request rmxzkndk7, 2026-12-23). The capabilities' rules are only the --settings file's.
+ */
+export const SECRETARY_SOURCES = ['--setting-sources', 'user'] as const
 export const secretarySettingsPathOf = (folder: string): string => fileOf(folder, SECRETARY_SETTINGS)
 
 /**
@@ -233,7 +241,7 @@ export async function keepSecretaryFiles($: EngineInterface, folder: string): Pr
     })
     if ((await readText($, settingsPath)) !== text) throw new Error(`the secretary's permissions in ${settingsPath} read back otherwise than written`)
   }
-  const settings = `--settings ${settingsPath}\n${text}`
+  const settings = `${SECRETARY_SOURCES.join(' ')} --settings ${settingsPath}\n${text}`
   const rulesPath = fileOf(folder, 'rules.md')
   const rules = `${secretaryRulesOf(folder)}\n`
   if ((await readText($, rulesPath)) !== rules) await $.fs.write(rulesPath, rules)
@@ -377,7 +385,7 @@ export async function readySecretary($: EngineInterface, folder: string): Promis
   // Never a second one: the running one is stopped before a fresh one starts with the new settings.
   if (live?.id !== undefined) await claude($, ['stop', live.id]).catch(() => undefined)
   const name = sessionNameOf(SECRETARY)
-  const ran = await claude($, ['--bg', '--name', name, '--permission-mode', 'dontAsk', '--settings', secretarySettingsPathOf(folder), '--append-system-prompt-file', fileOf(folder, 'rules.md')], dir, 60_000)
+  const ran = await claude($, ['--bg', '--name', name, '--permission-mode', 'dontAsk', ...SECRETARY_SOURCES, '--settings', secretarySettingsPathOf(folder), '--append-system-prompt-file', fileOf(folder, 'rules.md')], dir, 60_000)
   if (ran === undefined) return 'not started: the claude command could not be run'
   if (/not trusted/i.test(ran.out)) return `not started: Claude does not trust ${dir} yet (open Claude there once and accept)`
   // Found by the id claude names (whatever the session is called), else by its name; a job that failed is said at once, with Claude's reason.

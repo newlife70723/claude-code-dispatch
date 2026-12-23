@@ -58,6 +58,10 @@ test('secretary: request_secretary checks the capability and the commands; off, 
   expect(bg?.cwd).toBe(dir)
   // Its settings by --settings, from a file outside .claude (Claude Code refuses a plugin's write to its settings files); none written there.
   expect(bg?.argv).toEqual(expect.arrayContaining(['--name', 'dispatch-secretary', '--permission-mode', 'dontAsk', '--settings', `${dir}\\settings.json`, '--append-system-prompt-file', `${dir}\\rules.md`]))
+  // 0.1.31: the person's user settings and its --settings file only; never its folder's own .claude settings (a stale settings.local.json there from before 0.1.13 denied approved capabilities).
+  const sources = bg?.argv.indexOf('--setting-sources') ?? -1
+  expect(bg?.argv.slice(sources, sources + 2)).toEqual(['--setting-sources', 'user'])
+  expect(sources).toBeLessThan(bg?.argv.indexOf('--settings') ?? -1)
   expect(files.has(`${dir}\\.claude\\settings.local.json`)).toBe(false)
   // 0.1.30: its rules hold the writing rule (tables only for short cells; sentences in lists).
   expect(files.get(`${dir}\\rules.md`)).toContain(`- ${TABLE_RULE}`)
@@ -443,7 +447,7 @@ test('a renamed secretary (as on 2026-12-10, listed as "secretary-jira-comment-a
   // Found by session.json's id though renamed: stopped for the new settings (never a second one), a fresh one started with its full options (never --resume), and the request goes to that one by its id.
   const said = await call('#1')
   expect(said).toContain('Sent to the secretary (started fresh with the permissions now in force)')
-  expect(starts()).toEqual([['claude', '--bg', '--name', 'dispatch-secretary', '--permission-mode', 'dontAsk', '--settings', `${dir}\\settings.json`, '--append-system-prompt-file', `${dir}\\rules.md`]])
+  expect(starts()).toEqual([['claude', '--bg', '--name', 'dispatch-secretary', '--permission-mode', 'dontAsk', '--setting-sources', 'user', '--settings', `${dir}\\settings.json`, '--append-system-prompt-file', `${dir}\\rules.md`]])
   expect(runs.filter(run => run.argv[1] === 'stop').map(run => run.argv[2])).toEqual(['abcd0000'])
   expect(sends).toHaveLength(1)
   expect(sends[0]?.to).toBe(CA_SESSION)
@@ -459,7 +463,7 @@ test('a renamed secretary (as on 2026-12-10, listed as "secretary-jira-comment-a
   listed.push({ id: 'c0bb0000', name: 'secretary-jira-comment-approval', sessionId: 'c0bb0000-0000-0000-0000-000000000002', pid: 4, status: 'idle', cwd: dir })
   // It has a conversation file (it ran a request): session.json may keep it.
   files.set('C:\\Home\\.claude\\projects\\C--Mgr-secretary\\c0bb0000-0000-0000-0000-000000000002.jsonl', '{}\n')
-  const settingsNow = `--settings ${dir}\\settings.json\n${files.get(`${dir}\\settings.json`) ?? ''}`
+  const settingsNow = `--setting-sources user --settings ${dir}\\settings.json\n${files.get(`${dir}\\settings.json`) ?? ''}`
   files.set(`${dir}\\session.json`, JSON.stringify({ sessionId: session, settings: settingsNow }))
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
   await settled()
@@ -652,4 +656,45 @@ test('0.1.29: the capability groups (pure): by the first word of the id, else of
   const added = { id: 'x-p1', name: 'Jenkins read', risk: 'low' as const, rules: [] }
   expect(groupsOf([...CATALOG, added]).map(one => `${one.name} ${one.capabilities.length}`)).toEqual(['Jira 5', 'Confluence 1', 'Mail 2', 'Azure 3', 'Files 1', 'Packages 1', 'Added 1'])
   expect(groupsOf(CATALOG.filter(one => one.id.startsWith('mail'))).map(one => one.name)).toEqual(['Mail'])
+})
+
+test('0.1.31: an approved capability reaches the secretary: it loads only the person\'s user settings and its --settings file, never its folder\'s own .claude settings, where a stale settings.local.json from before 0.1.13 denied every capability off then (npm install, 2026-12-23); one running from 0.1.30 (started without that) is started fresh for it', async ($, on) => {
+  const files = sessionFiles()
+  const dir = 'C:\\Mgr\\secretary'
+  const session = 'abcd0000-0000-0000-0000-000000000031'
+  const listed: Record<string, unknown>[] = [{ id: 'abcd0000', name: 'dispatch-secretary', sessionId: session, pid: 3, status: 'idle', cwd: dir }]
+  // The stale file the mod wrote before 0.1.13: deny for every capability that was off then. The mod never touches it.
+  const stale = JSON.stringify({ permissions: { allow: [], deny: ['Bash(npm install:*)', 'Bash(npm ci:*)', 'Bash(dotnet restore:*)'] } })
+  files.set(`${dir}\\.claude\\settings.local.json`, stale)
+  files.set(`${dir}\\toggles.json`, JSON.stringify({ on: { 'pkg-install': new Date().toISOString() }, once: [] }))
+  files.set('C:\\Home\\.claude\\projects\\C--Mgr-secretary\\abcd0000-0000-0000-0000-000000000031.jsonl', '{}\n')
+  const { runs, sends } = sessionEngine(on, 'C:\\Mgr', files, { listed })
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+
+    return { result: { answers: { [question]: 'Approve' } } } as never
+  })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await $.command.run({ command: 'dispatch', args: 'tab secretary', ...RUN })
+  await settled()
+  // Running since 0.1.30: session.json keeps what it was started with then, the same permissions without the sources.
+  const permissions = files.get(`${dir}\\settings.json`) ?? ''
+  expect(JSON.parse(permissions || '{}').permissions?.allow).toEqual(expect.arrayContaining(['Bash(npm install:*)']))
+  files.set(`${dir}\\session.json`, JSON.stringify({ sessionId: session, settings: `--settings ${dir}\\settings.json\n${permissions}` }))
+  const starts = (): string[][] => runs.filter(run => run.argv.includes('--bg')).map(run => [...run.argv])
+  const said = String((await $.tool.call({ tool: 'mcp__dispatch__request_secretary', task: 'sengoku', ref: '#949', what: 'Install a font package', commands: ['npm install --prefix "/Users/wei/Projects/sengoku-survivors/.claude/worktrees/lantern" @fontsource/noto-serif-tc'], capability: 'pkg-install' } as never)).result ?? '')
+  expect(said).toContain('Sent to the secretary (started fresh with the permissions now in force)')
+  expect(runs.filter(run => run.argv[1] === 'stop').map(run => run.argv[2])).toEqual(['abcd0000'])
+  expect(starts()).toEqual([['claude', '--bg', '--name', 'dispatch-secretary', '--permission-mode', 'dontAsk', '--setting-sources', 'user', '--settings', `${dir}\\settings.json`, '--append-system-prompt-file', `${dir}\\rules.md`]])
+  expect(sends).toHaveLength(1)
+  // What it runs with: kept with the sources, so it is not started again; its --settings file is the only place of the capability's rule, nothing wider.
+  expect(JSON.parse(files.get(`${dir}\\session.json`) ?? '{}').settings).toBe(`--setting-sources user --settings ${dir}\\settings.json\n${files.get(`${dir}\\settings.json`) ?? ''}`)
+  const allow: string[] = JSON.parse(files.get(`${dir}\\settings.json`) ?? '{}').permissions.allow
+  expect(allow.filter(rule => rule.startsWith('Bash(npm') || rule.startsWith('Bash(dotnet'))).toEqual(['Bash(npm install:*)', 'Bash(npm ci:*)', 'Bash(dotnet restore:*)'])
+  expect(allow).not.toContain('Bash(npm:*)')
+  // The stale file is left as it was (the mod cannot write a .claude settings file).
+  expect(files.get(`${dir}\\.claude\\settings.local.json`)).toBe(stale)
 })
