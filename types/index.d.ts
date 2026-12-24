@@ -13,8 +13,10 @@ export type TaskMark = {
   status: string
   /** How many of its reports wait behind ✉ for the person's press (the manager's session only); absent: none. app-look's task tab shows ✉ and the number. */
   held?: number
-  /** One of those held reports carries a WARNING line: app-look's task tab shows a red !. */
+  /** One of those held reports carries a WARNING line, or the newest report given at once has one not answered: app-look's task tab shows a red !. */
   warning?: boolean
+  /** The newest report given at once (stop row ASK or FLOW) stops for the person, not answered yet: app-look's task tab shows ●. */
+  waits?: boolean
 }
 
 /**
@@ -33,6 +35,11 @@ declare module 'claude-code' {
   interface PluginState {
     dispatch: {
       marks: TaskMarks
+    }
+    // app-look's own values, read here only: its chosen tab ('' ALL, 'general', or a task id in lower case) and whether its tab strip is on.
+    'app-look': {
+      tab: string
+      tabs: boolean
     }
   }
 }

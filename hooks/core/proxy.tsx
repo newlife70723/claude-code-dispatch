@@ -12,6 +12,8 @@ import { isWindowsPath, join, keyOf } from './util'
 import { MANAGER_ID, moduleSettingOf } from '../shell/registry'
 import { companyReposOfRoles, isSelfCompany } from './roles'
 import { shell } from '../shell/state'
+import type { ProxyStop } from './pending'
+import { isGuarded } from './pending'
 
 /**
  * Proxy mode (README, Proxy mode), as switches (0.1.43): commit, push and
@@ -19,8 +21,11 @@ import { shell } from '../shell/state'
  * run by itself for every task on the board (later ones too) when the
  * executor's plan waits, through the same checks as a press, with no
  * question. Only the switch's own press, in the PROXY panel of the pane,
- * turns it on; the time limit, chosen while every switch is off, starts with
- * the first switch on and turns them all off at its end.
+ * turns it on; it stays on until the person turns it off (or ALL OFF, or
+ * /dispatch proxy off) or the mod reloads: no time limit (0.1.44). The
+ * panel's stop row (0.1.44) says when the loop stops for the person: HOLD
+ * (every report waits behind ✉, the default), ASK or FLOW (core/pending.tsx);
+ * it too is set only by its own press, kept only here, HOLD after a reload.
  *
  * Why a Claude session cannot turn one on: the state is this module's own
  * variable (`active`), set in one place, flipProxy, which a switch's press
@@ -50,19 +55,22 @@ export type ProxyScope = {
   company: readonly string[]
   /** Repos counted as own for this switch-on only (unmarked in the panel; files cannot unmark one). */
   own: readonly string[]
-  hours: number
   startedAt: number
-  until: number
   /** Which switch-on this is (a plan left for the person is tried again after a switch goes on again). */
   serial: number
 }
 
-/** The panel's choices made while every switch is off: the time limit and the repos counted as own. */
-export type ProxyDraft = { hours: number; own: string[] }
+/** The panel's choice made while every switch is off: the repos counted as own. */
+export type ProxyDraft = { own: string[] }
 
-/** The time limits the panel offers; 8 h the default. */
-export const PROXY_HOURS: readonly number[] = [2, 8, 24]
-export const PROXY_DEFAULT_HOURS = 8
+/** The stop row's positions, in the panel's order: their words, lamps and what each does. */
+export const PROXY_STOPS: readonly { stop: ProxyStop; word: string; lamp: string; says: string }[] = [
+  { stop: 'hold', word: 'HOLD', lamp: '#E5534B', says: 'every report waits for you behind ✉, as before' },
+  { stop: 'ask', word: 'ASK', lamp: '#E0AF4F', says: 'reports go to the manager at once; it stops for every question for you and for any warning' },
+  { stop: 'flow', word: 'FLOW', lamp: '#4EC98A', says: 'reports go to the manager at once; it stops only for warnings and [person!] questions; it answers [person] questions by their recommendation and tells you' },
+]
+/** A stop position's key in the pane, the one press that chooses it. */
+export const proxyStopKeyOf = (which: ProxyStop): string => `proxy-stop-${which}`
 /** At most this many files in a commit proxy mode makes; a larger plan is left for the person. */
 export const PROXY_MAX_FILES = 50
 /** The log of what proxy mode did, in the manager folder: one line each, read by people only. */
@@ -70,12 +78,12 @@ export const PROXY_LOG_FILE = ['.dispatch', 'proxy.log'] as const
 
 // The state: in this module's memory only (see above).
 let active: ProxyScope | undefined
+/** When the loop stops for the person (the stop row): HOLD until the person chooses another, and after a reload. */
+let stop: ProxyStop = 'hold'
 /** The panel, open with its draft; undefined: closed. */
 let draft: ProxyDraft | undefined
-/** The time last seen (the engine's clock), for the pane's "left". */
+/** The time last seen (the engine's clock), for the log. */
 let seenNow = 0
-/** It turned itself off at its time limit, not written to the log yet. */
-let isOffUnlogged = false
 /** How many times a switch went on in this module's life. */
 let starts = 0
 /** A run in progress (one at a time). */
@@ -100,28 +108,35 @@ async function nowOf($: EngineInterface): Promise<number> {
   return now
 }
 
-/** Proxy mode as it is at `now`: undefined where it is off; past its time limit it turns itself off. */
-export function proxyAt(now: number): ProxyScope | undefined {
-  if (active !== undefined && now >= active.until) {
-    active = undefined
-    isOffUnlogged = true
-  }
+/** Proxy mode: undefined where every switch is off. No time limit (0.1.44): on until turned off, or the mod reloads. */
+export const proxyNow = (): ProxyScope | undefined => active
 
-  return active
+/** When the loop stops for the person: the stop row's position. */
+export const proxyStop = (): ProxyStop => stop
+
+/** Whether every report waits behind ✉ (the stop row on HOLD): the report inbox as before. */
+export const isHoldingReports = (): boolean => stop === 'hold'
+
+/**
+ * A press on the stop row: chooses that position. Only a press whose element
+ * is that position's own key, with the panel open, does anything (as a
+ * switch). Answers the position after the press.
+ */
+export async function chooseStop($: EngineInterface, press: UiPressArgument | undefined, which: ProxyStop): Promise<ProxyStop> {
+  if (press === undefined || press.element !== proxyStopKeyOf(which) || draft === undefined || which === stop) return stop
+  await nowOf($)
+  stop = which
+  await logLine($, `stop: ${which.toUpperCase()}`)
+
+  return stop
 }
-
-/** Proxy mode as last seen (for drawing). */
-export const proxyNow = (): ProxyScope | undefined => proxyAt(seenNow === 0 ? Date.now() : seenNow)
-
-/** The time as last seen (the engine's clock), for words like "7h 42m left". */
-export const proxySeenNow = (): number => (seenNow === 0 ? Date.now() : seenNow)
 
 /** The open panel's draft; undefined where it is closed. */
 export const proxyDraft = (): ProxyDraft | undefined => draft
 
 /** The PROXY key: opens the panel (every switch as it is; off unless the person flipped it). */
 export function openProxyPanel(): void {
-  draft = { hours: active?.hours ?? PROXY_DEFAULT_HOURS, own: [...(active?.own ?? [])] }
+  draft = { own: [...(active?.own ?? [])] }
 }
 
 export function closeProxyPanel(): void {
@@ -189,14 +204,14 @@ export const isSwitchOn = (scope: ProxyScope | undefined, which: ProxySwitch): b
 /**
  * A switch's press in the PROXY panel: flips that one switch. Only a press
  * whose element is that switch's key, with the panel open, does anything.
- * The first switch on starts the time limit (and the company choice) from
- * the panel; one flipped on later joins it; the last one off turns proxy mode
- * off. Answers what is on after the press.
+ * The first switch on takes the company choice from the panel; one flipped
+ * on later joins it; the last one off turns proxy mode off. No time limit:
+ * it stays on until then, ALL OFF, or a reload. Answers what is on after the press.
  */
 export async function flipProxy($: EngineInterface, press: UiPressArgument | undefined, which: ProxySwitch): Promise<ProxyScope | undefined> {
   if (press === undefined || press.element !== proxySwitchKeyOf(which) || draft === undefined) return proxyNow()
   const now = await nowOf($)
-  const was = proxyAt(now)
+  const was = active
   const isOn = !isSwitchOn(was, which)
   const flags = {
     isCommitting: which === 'commit' ? isOn : (was?.isCommitting ?? false),
@@ -215,13 +230,11 @@ export async function flipProxy($: EngineInterface, press: UiPressArgument | und
       ...flags,
       company: repos.filter(isCompanyByDefault).map(keyOf).filter(one => !chosen.own.includes(one)),
       own: [...chosen.own],
-      hours: chosen.hours,
       startedAt: now,
-      until: now + chosen.hours * 3_600_000,
       serial: ++starts,
     }
   } else active = { ...was, ...flags, serial: isOn ? ++starts : was.serial }
-  await logLine($, `on: ${scopeTextOf(active)}; until ${new Date(active.until).toISOString()}`)
+  await logLine($, `on: ${scopeTextOf(active)}`)
 
   return active
 }
@@ -243,13 +256,6 @@ export function scopeTextOf(scope: ProxyScope): string {
   const company = scope.isPushing && scope.company.length > 0 ? ` (${scope.company.length} company repo${scope.company.length === 1 ? '' : 's'}: never pushed)` : ''
 
   return `${switchesTextOf(scope)}${company} · every task, also new ones`
-}
-
-/** The time left, as the pane says it ("7h 42m"). */
-export function leftTextOf(scope: ProxyScope, now: number): string {
-  const minutes = Math.max(0, Math.ceil((scope.until - now) / 60_000))
-
-  return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`
 }
 
 /** Whether a repo counts as company under this scope: chosen when the first switch went on, or marked since (a mark only ever adds). */
@@ -307,29 +313,31 @@ export function pushRefusalOf(scope: ProxyScope, parts: readonly AutoPart[]): st
 
 /**
  * At the mod's start in the manager: where proxy.log's last on / off line is an
- * "on" still within its time, proxy mode was on when the mod reloaded (a plugin
- * update, /reload, a restart), and a reload turns it off (its state lives in
- * this module's memory only). Says so, in the log and a toast, so the person
- * knows to turn the switches on again. Only told: the log never turns proxy mode on.
+ * "on" (an older one with "; until <time>" only while that time is ahead),
+ * proxy mode was on when the mod reloaded (a plugin update, /reload, a
+ * restart), and a reload turns it off (its state lives in this module's memory
+ * only). The same for the stop row: a last "stop:" line other than HOLD means
+ * it is back to HOLD. Says so, in the log and a toast, so the person knows to
+ * turn them on again. Only told: the log never turns anything on.
  */
 export async function noticeReload($: EngineInterface): Promise<string | undefined> {
   if (!here.isManager || here.folder === undefined || active !== undefined) return undefined
-  const text = (await readText($, join(here.folder, ...PROXY_LOG_FILE))) ?? ''
-  const last = text
-    .split(/\r?\n/)
-    .filter(line => /^\S+ (on|off): /.test(line))
-    .at(-1)
-  const on = last === undefined ? null : /^\S+ on: (.*); until (\S+)\s*$/.exec(last)
-  const until = on?.[2]
-  if (until === undefined) return undefined
-  // Which switches were on: the words before " (" or " · " (an older line, "commit + push · …", is said as written).
-  const what = (on?.[1] ?? '').split(/ \(| · /)[0] ?? ''
-  const end = Date.parse(until)
+  const lines = ((await readText($, join(here.folder, ...PROXY_LOG_FILE))) ?? '').split(/\r?\n/)
+  const last = lines.filter(line => /^\S+ (on|off): /.test(line)).at(-1)
+  const on = last === undefined ? null : /^\S+ on: (.*?)(?:; until (\S+))?\s*$/.exec(last)
   const now = await nowOf($)
-  if (!Number.isFinite(end) || end <= now) return undefined
-  const said = `off: the mod reloaded (${what} was on until ${until})`
+  const until = on?.[2]
+  const isWasOn = on !== null && (until === undefined || (Number.isFinite(Date.parse(until)) && Date.parse(until) > now))
+  // Which switches were on: the words before " (" or " · " (an older line, "commit + push · …", is said as written).
+  const what = isWasOn ? ((on?.[1] ?? '').split(/ \(| · /)[0] ?? '') : ''
+  const lastStop = /^\S+ stop: (\S+)\s*$/.exec(lines.filter(line => /^\S+ stop: /.test(line)).at(-1) ?? '')?.[1]
+  const wasStop = lastStop !== undefined && lastStop !== 'HOLD' ? lastStop : undefined
+  if (!isWasOn && wasStop === undefined) return undefined
+  const parts = [...(isWasOn ? [`${what} was on`] : []), ...(wasStop === undefined ? [] : [`the stop row was ${wasStop}`])]
+  const said = `off: the mod reloaded (${parts.join('; ')})`
   await logLine($, said)
-  $.ui.toast(`proxy: a reload of the mod turned every switch off (${what} was on); turn them on again in PROXY`)
+  if (wasStop !== undefined) await logLine($, 'stop: HOLD')
+  $.ui.toast(`proxy: a reload of the mod turned ${isWasOn ? 'every switch off' : ''}${isWasOn && wasStop !== undefined ? ' and ' : ''}${wasStop === undefined ? '' : 'the stop row back to HOLD'} (${parts.join('; ')}); set them again in PROXY`)
 
   return said
 }
@@ -412,13 +420,9 @@ export async function runProxy($: EngineInterface, canSubmit = true): Promise<vo
 
 async function passOf($: EngineInterface): Promise<void> {
   const isOn = async (): Promise<ProxyScope | undefined> => {
-    const scope = proxyAt(await nowOf($))
-    if (isOffUnlogged) {
-      isOffUnlogged = false
-      await logLine($, 'off: time limit reached')
-    }
+    await nowOf($)
 
-    return scope
+    return active
   }
   if ((await isOn()) === undefined) return
   isRunning = true
@@ -426,7 +430,8 @@ async function passOf($: EngineInterface): Promise<void> {
     for (const one of [...here.board.tasks]) {
       const scope = await isOn()
       if (scope === undefined) return
-      if (!isGitReady(one) || heldCountOf(one.id) > 0) continue
+      // Not while reports wait behind ✉, nor while the newest report given at once stops for the person (a warning or a question not answered).
+      if (!isGitReady(one) || heldCountOf(one.id) > 0 || isGuarded(here.pending[one.id.toLowerCase()], stop)) continue
       if (scope.isArchiving && (await archiveByProxy($, one))) continue
       const plans = here.board.plans?.[one.id]
       if (plans === undefined) continue

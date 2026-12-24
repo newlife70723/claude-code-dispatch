@@ -27,7 +27,8 @@ import { assign, browseTaskRoot, chooseMode, chooseModel, chooseTaskRoot, listTe
 import { edgeColourOf, publishMarks } from './core/marks'
 import { commitByPlan, pushByPlan } from './core/plans'
 import { readRoles } from './core/roles'
-import { flushTells, isOldCompanyMachine, leftTextOf, proxyNow, proxySeenNow, runProxy, scopeTextOf, stopProxy } from './core/proxy'
+import { flushTells, isOldCompanyMachine, proxyNow, proxyStop, runProxy, scopeTextOf, stopProxy } from './core/proxy'
+import { answerPending, appLookTabsOf, promptTaskOf } from './core/pending'
 import { refresh } from './core/refresh'
 import { agentTaskOf, countOf, errorTextOf, keepAgent, keepSent, nextRef, noteReport, refTaskOf, seeRef, sendNote } from './core/refs'
 import { checkSessions, deliverReports, keepSelfCtx, selfNoteOf, selfReport, selfTask, serveTool, sessionStateOf } from './core/reports'
@@ -139,7 +140,9 @@ export const register: Register = on => {
       const scope = proxyNow()
       const how = 'Only a switch in the PROXY panel of the DISPATCH pane turns it on, pressed by you; /dispatch proxy off turns every switch off.'
 
-      return { text: scope === undefined ? `Proxy mode is off. ${how}` : `Proxy mode is on: ${scopeTextOf(scope)}; ${leftTextOf(scope, proxySeenNow())} left. ${how}` }
+      const stopText = ` Stop row: ${proxyStop().toUpperCase()} (only its own press in the panel changes it).`
+
+      return { text: scope === undefined ? `Proxy mode is off. ${how}${stopText}` : `Proxy mode is on: ${scopeTextOf(scope)}; no time limit. ${how}${stopText}` }
     }
     const show = /^show\s+(.+)$/i.exec(args)
     if (show !== null) here.chosen = (show[1] ?? '').trim()
@@ -214,6 +217,10 @@ export const register: Register = on => {
     if (!here.isManager || e.command !== undefined) return next(e)
     const note = await (async (): Promise<string | undefined> => {
       if (e.origin.kind !== 'composer' || e.isMeta === true) return undefined
+      // The person's prompt for a task ("[<id>] …", or sent on its app-look tab) answers that task's report (stop row ASK or FLOW): the mod lets the manager's messages to it through again.
+      const tabs = await appLookTabsOf($).catch(() => ({ tab: '', isOn: false }))
+      const forTask = promptTaskOf(e.text, tabs.isOn ? tabs.tab : undefined, here.board.tasks.map(one => one.id))
+      if (forTask !== undefined) await answerPending($, forTask).catch(() => undefined)
       const number = await nextRef($, 'person', e.text)
 
       return [

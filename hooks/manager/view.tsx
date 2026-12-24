@@ -11,7 +11,7 @@ import { shell } from '../shell/state'
 import { EXECUTOR_MODELS } from '../core/constants'
 import { edgeColourOf } from '../core/marks'
 import { commitByPlan, pushByPlan } from '../core/plans'
-import { PROXY_HOURS, PROXY_SWITCHES, boardReposOf, changeDraft, closeProxyPanel, flipProxy, isCompanyByDefault, isCompanyIn, isCompanyMachine, isSwitchOn, leftTextOf, markCompany, openProxyPanel, proxyCovers, proxyDraft, proxyNow, proxyRecent, proxySeenNow, proxySwitchKeyOf, scopeTextOf, stopProxy, switchesTextOf } from '../core/proxy'
+import { PROXY_STOPS, PROXY_SWITCHES, boardReposOf, changeDraft, chooseStop, closeProxyPanel, flipProxy, isCompanyByDefault, isCompanyIn, isCompanyMachine, isSwitchOn, markCompany, openProxyPanel, proxyCovers, proxyDraft, proxyNow, proxyRecent, proxyStop, proxyStopKeyOf, proxySwitchKeyOf, scopeTextOf, stopProxy, switchesTextOf } from '../core/proxy'
 import type { ProxySwitch } from '../core/proxy'
 import { shortPathOf } from '../core/draw'
 import { keyOf as pathKeyOf } from '../core/util'
@@ -24,6 +24,11 @@ import { ROLES_KEPT, rolesFreedNow, rolesPathNow } from '../core/roles'
 import { errorTextOf } from '../core/refs'
 import { heldCountOf, isHeldWarnedOf, releaseHeld, sessionStateOf } from '../core/reports'
 import { cellsOf, fit, fitCells } from '../core/util'
+import { PENDING } from '../core/constants'
+import { isWaiting, isWarning } from '../core/pending'
+
+/** The stop row's cells not chosen: a dim ground. */
+const STOP_DIM = '#2a2e38'
 import { BOARD, CHALK, CHALK_DIM, CHALK_STICK, ERASER, MAIL_KEY_GLYPH, NOTE_PIN_GLYPH, PIN_RED, SMUDGE, WOOD_DARK, WOOD_LIGHT } from '../core/constants'
 import { boxCellsOf, chipCellsOf, chipGroundOf, chipTextOf, ageOf, barColourOf, BASE, faintOf, PANEL_MUTED, gaugeBoxOf, infoLookOf, mix, inkOn, isLoudKind, movedAtOf, statusOf } from './cardrow'
 import type { Run } from './cardrow'
@@ -280,11 +285,28 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                * A held report with a WARNING line: red, with "!" in the slot's leading cell ("!✉ n"), so it does not hide behind ✉.
                */
               const isWarned = isHeldWarnedOf(one.id)
+              /**
+               * The stop row on ASK or FLOW (0.1.44): the slot marks the newest report given at once while it stops for
+               * the person: red "!●" a warning not answered, amber "●" a question for them. A press puts "[<id>] " in
+               * front of the prompt, as the name does; the person's prompt for the task answers it.
+               */
+              const pending = here.isManager && !isLocked ? here.pending[one.id.toLowerCase()] : undefined
+              const reportMark = isWarning(pending)
+                ? { glyph: '!● ', color: RED, label: `Report${pending?.number === undefined ? '' : ` #${pending.number}`} of ${one.id} has a warning you have not answered: write to ${one.id}` }
+                : isWaiting(pending, proxyStop())
+                  ? { glyph: ' ● ', color: AMBER, label: `Report${pending?.number === undefined ? '' : ` #${pending.number}`} of ${one.id} waits for your answer: write to ${one.id}` }
+                  : undefined
               const mailKey = () =>
                 isLocked ? (
                   <Button key={`mail-${one.id}`} plain label={`Give the manager the ${held} held report(s) of ${one.id}${isWarned ? ' (a warning among them)' : ''}`} onPress={() => void releaseHeld($, one.id).catch(() => undefined)}>
                     <Text color={isWarned ? RED : AMBER} weight="bold">
                       {`${isWarned ? '!' : MAIL_KEY_GLYPH}${Math.min(held, 9)} `}
+                    </Text>
+                  </Button>
+                ) : mailCells > 0 && reportMark !== undefined ? (
+                  <Button key={`mail-${one.id}`} plain label={reportMark.label} onPress={address}>
+                    <Text color={reportMark.color} weight="bold">
+                      {reportMark.glyph}
                     </Text>
                   </Button>
                 ) : mailCells > 0 ? (
@@ -756,7 +778,8 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
      * Proxy mode in the pane (README, Proxy mode), above the FOLDER panel, under
      * the PROXY row: while a switch is on, what is on and what it did lately;
      * with the panel open, the switches (commit, push, archive, each on or off
-     * by itself), the time limit, the company repos, ALL OFF and CLOSE.
+     * by itself, no time limit), the stop row (HOLD / ASK / FLOW), the company
+     * repos, ALL OFF and CLOSE.
      */
     const proxyOff = (): void => {
       void stopProxy($, 'ALL OFF pressed').then(() => $.ui.invalidate('ui.render'))
@@ -844,6 +867,40 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
         )
       }
 
+      /**
+       * The stop row (0.1.44): when the loop stops for the person. Three cells, one chosen: the chosen one filled in
+       * its lamp's colour with dark bold words, the others dim with a small dot in their colour; under it, in plain
+       * words, what the chosen one does. Only its own press changes it (chooseStop).
+       */
+      const stopNow = proxyStop()
+      const chosenStop = PROXY_STOPS.find(one => one.stop === stopNow) ?? PROXY_STOPS[0]
+      const stopRow = (
+        <Box key="proxy-stop" flexDirection="column" paddingBottom={1}>
+          <Box flexDirection="row" columnGap={1}>
+            <Text color={MUTED}>{'stop'.padEnd(8)}</Text>
+            {PROXY_STOPS.map(one => (
+              <Button key={proxyStopKeyOf(one.stop)} plain label={`${one.word}: ${one.says}`} onPress={press => {
+                void chooseStop($, press, one.stop).then(() => {
+                  redraw()
+                  void refresh($).catch(() => undefined)
+                })
+              }}>
+                {one.stop === stopNow ? (
+                  <Text backgroundColor={one.lamp} color={INK_ON_KEY} weight="bold">{` ● ${one.word} `}</Text>
+                ) : (
+                  <Box flexDirection="row">
+                    <Text backgroundColor={STOP_DIM}>{' '}</Text>
+                    <Text backgroundColor={STOP_DIM} color={one.lamp}>{'●'}</Text>
+                    <Text backgroundColor={STOP_DIM} color={MUTED}>{` ${one.word} `}</Text>
+                  </Box>
+                )}
+              </Button>
+            ))}
+          </Box>
+          <Text color={MUTED} wrap="wrap">{`${' '.repeat(9)}${chosenStop?.says ?? ''}`}</Text>
+        </Box>
+      )
+
       return (
         <Box key="proxy-wrap" flexDirection="column">
           {onArea}
@@ -855,9 +912,11 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                 </Text>
               </Box>,
               ...PROXY_SWITCHES.map(switchRow),
-              scope === undefined
-                ? line('proxy-time', 'time', PROXY_HOURS.map(hours => option(`proxy-time-${hours}`, `${hours} h`, draft.hours === hours, () => changeDraft({ hours }))))
-                : line('proxy-time', 'time', [<Text key="proxy-left" color={AMBER} weight="bold">{` ${leftTextOf(scope, proxySeenNow())} left, then every switch goes off`}</Text>]),
+              <Box key="proxy-no-time">
+                <Text color={MUTED} wrap="wrap">{'No time limit: a switch stays on until you turn it off, press ALL OFF, or the mod reloads.'}</Text>
+              </Box>,
+              <Box key="proxy-stop-gap" height={1} />,
+              stopRow,
               <Box key="proxy-company" flexDirection="column" paddingTop={1}>
                 <Text color={MUTED} wrap="wrap">{`company repos: push never runs there${isCompanyMachine() ? ' (this machine counts as the company PC: every repo is company)' : ''}`}</Text>
                 <Text color={MUTED} wrap="wrap">{rolesPathNow() === undefined ? 'roles: no network.json in the manager folder (NETWORK view): a Windows manager folder counts as the company PC' : `roles: ${shortPathOf(rolesPathNow() ?? '', Math.max(12, pathCells - 2))} (NETWORK view)`}</Text>
@@ -918,6 +977,13 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
      * this row; the network map is the MAP block's [⤢ Expand]); while proxy mode is on, PROXY gives way to the
      * amber ON bar (the time left) and its red OFF. Not among the tasks: it is about this folder, not a task.
      */
+    /** The stop row's position on the PROXY key: a small yellow (ASK) or green (FLOW) dot; none on HOLD. */
+    const stopDot = () => {
+      const one = PROXY_STOPS.find(each => each.stop === proxyStop())
+      if (one === undefined || one.stop === 'hold') return null
+
+      return <Text key="proxy-stop-dot" color={one.lamp} weight="bold">{' ●'}</Text>
+    }
     const managerRow = () => {
       if (!here.isManager) return null
       const scope = proxyNow()
@@ -928,7 +994,15 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
         return (
           <Box key="manager-row" flexDirection="column">
             {keyRowsOf([
-              { label: proxyLabel, draw: () => blockKeyOf('proxy', 'Proxy mode: the switches for what ✓, ↑ and ARCHIVE may do by themselves', proxyLabel, AMBER, toggleProxyPanel) },
+              {
+                label: proxyLabel,
+                draw: () => (
+                  <Box key="proxy-key-row" flexDirection="row">
+                    {blockKeyOf('proxy', 'Proxy mode: the switches for what ✓, ↑ and ARCHIVE may do by themselves, and when the loop stops for you', proxyLabel, AMBER, toggleProxyPanel)}
+                    {stopDot()}
+                  </Box>
+                ),
+              },
             ], room - FRAME_CELLS).map((row, at) => (
               <Box key={`manager-row-${at}`} flexDirection="row" columnGap={1}>
                 {row.map(one => one.draw())}
@@ -944,9 +1018,10 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
           <Box key="proxy-on" flexDirection="row" flexGrow={1} flexShrink={1}>
             <Box flexGrow={1} flexShrink={1}>
               <Button key="proxy-on-bar" plain label="Proxy mode: show the switches" onPress={toggleProxyPanel}>
-                <Text backgroundColor={AMBER} color={INK_ON_KEY} weight="bold" wrap="truncate-end">{` PROXY · ${switchesTextOf(scope)} · ${leftTextOf(scope, proxySeenNow())} left `.padEnd(Math.max(0, room - FRAME_CELLS - 5))}</Text>
+                <Text backgroundColor={AMBER} color={INK_ON_KEY} weight="bold" wrap="truncate-end">{` PROXY · ${switchesTextOf(scope)} `.padEnd(Math.max(0, room - FRAME_CELLS - 5 - (proxyStop() === 'hold' ? 0 : 2)))}</Text>
               </Button>
             </Box>
+            {stopDot()}
             <Button key="proxy-off" plain label="Turn every proxy switch off" onPress={proxyOff}>
               <Text backgroundColor={RED} color={INK_ON_KEY} weight="bold">{' OFF '}</Text>
             </Button>
@@ -970,7 +1045,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
           here.view = 'settings'
           $.ui.invalidate('ui.render')
         }}>
-          <Text backgroundColor={AMBER} color={INK_ON_KEY} weight="bold" wrap="truncate-end">{` PROXY · ${switchesTextOf(scopeNow)} · ${leftTextOf(scopeNow, proxySeenNow())} left · SETTINGS › `}</Text>
+          <Text backgroundColor={AMBER} color={INK_ON_KEY} weight="bold" wrap="truncate-end">{` PROXY · ${switchesTextOf(scopeNow)} · SETTINGS › `}</Text>
         </Button>
       </Box>
     )
@@ -1098,7 +1173,7 @@ export const MANAGER_RAISED: PixelIcon = {
 
 /** The Manager's tab in the tab strip (its view: managerViewOf, drawn by the shell). */
 /** The $.store keys the Manager keeps (its manifest's `state`). */
-const MANAGER_STORE_KEYS: readonly string[] = [MODEL_CHOICE, MODE_CHOICE, DISMISSED, REF_SENT, REF_COUNTER, REF_AGENTS, DELIVERED, HELD, REPO_MD_CHOICE, ROLES_KEPT]
+const MANAGER_STORE_KEYS: readonly string[] = [MODEL_CHOICE, MODE_CHOICE, DISMISSED, REF_SENT, REF_COUNTER, REF_AGENTS, DELIVERED, HELD, PENDING, REPO_MD_CHOICE, ROLES_KEPT]
 
 /**
  * The Manager's own card key (step B3), drawn by its view: ✉, the report

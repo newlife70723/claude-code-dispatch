@@ -10,6 +10,7 @@ import { checkSessions, deliverReports } from './reports'
 import { keepRootRules } from './sessions'
 import { readNotes } from '../manager/notes'
 import { refreshModules } from './tabs'
+import { readPending } from './pending'
 
 import { GIT_MARK_MS } from './constants'
 
@@ -34,6 +35,8 @@ export async function refresh($: EngineInterface): Promise<void> {
   }
   if (here.isManager && here.mode === 'session') await checkSessions($).catch(() => undefined)
   await checkContext($).catch(() => undefined)
+  // What reports given at once (stop row ASK or FLOW) still ask of the person.
+  await readPending($).catch(() => undefined)
   await publishMarks($).catch(() => undefined)
   await deliverReports($).catch(() => undefined)
   await readNotes($).catch(() => undefined)

@@ -1110,7 +1110,7 @@ test('0.1.22: SETTINGS: a gear in pixel art (10 × 10 pixels, so four figures fi
   // DISPATCH: the PROXY ON line, no OFF there; its press shows SETTINGS.
   await viewTo($, 'd', TALL)
   pane = await $.ui.mount(TALL)
-  expect(((await pane.find({ type: 'Box', key: 'proxy-indicator' })) as { text?: string } | undefined)?.text).toMatch(/^ PROXY · commit · 8h 00m left · SETTINGS › $/)
+  expect(((await pane.find({ type: 'Box', key: 'proxy-indicator' })) as { text?: string } | undefined)?.text).toMatch(/^ PROXY · commit · SETTINGS › $/)
   expect(await pane.findAll({ type: 'Button', key: 'proxy-off' })).toHaveLength(0)
   await pane.press({ key: 'proxy-indicator-key' })
   for (let turn = 0; turn < 10; turn++) await settled()

@@ -1,8 +1,8 @@
-// Proxy mode's tests (README, Proxy mode): only a switch's own press turns it on (0.1.43: commit, push, archive); its scope, its time limit, its rules; the checks of a
+// Proxy mode's tests (README, Proxy mode): only a switch's own press turns it on (0.1.43: commit, push, archive); its scope, no time limit (0.1.44), its rules; the checks of a
 // press still run; done tasks archived. The shared engine and git stand-ins are in helpers.ts.
 
 import { expect } from 'claude-code/testing'
-import { commitRefusalOf, flipProxy, openProxyPanel, proxyAt, proxyPathProblemOf, proxySwitchKeyOf, stopProxy } from '../hooks/core/proxy'
+import { commitRefusalOf, flipProxy, openProxyPanel, proxyNow, proxyPathProblemOf, proxySwitchKeyOf, stopProxy } from '../hooks/core/proxy'
 
 /** The three switches' keys. */
 const COMMIT = 'proxy-switch-commit'
@@ -155,7 +155,7 @@ test('proxy mode is only turned on by a switch in the pane: a state written to t
   expect(w.files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('Only the person turns proxy mode on, in the pane')
 })
 
-test('macOS: with the commit, push and archive switches on, a waiting commit plan is committed with no question, through the plan checks; then its push plan is pushed (tried with --dry-run first); the manager is told "by proxy", the log keeps each line, the card says ✓ auto, the pane shows PROXY ON with the scope and the time left', async ($, on) => {
+test('macOS: with the commit, push and archive switches on, a waiting commit plan is committed with no question, through the plan checks; then its push plan is pushed (tried with --dry-run first); the manager is told "by proxy", the log keeps each line, the card says ✓ auto, the pane shows PROXY ON with the scope (no time)', async ($, on) => {
   const w = world($, on, { mac: true })
   await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
   await settled()
@@ -163,7 +163,7 @@ test('macOS: with the commit, push and archive switches on, a waiting commit pla
   {
     const pane = await $.ui.mount(PANE)
     const row = ((await pane.find({ type: 'Box', key: 'proxy-on' })) as { text?: string } | undefined)?.text ?? ''
-    expect(row).toMatch(/^ PROXY · commit push archive · 8h 00m left +OFF $/)
+    expect(row).toMatch(/^ PROXY · commit push archive +OFF $/)
     const area = ((await pane.find({ type: 'Box', key: 'proxy-on-area' })) as { text?: string } | undefined)?.text ?? ''
     expect(area).toContain(' commit push archive · every task, also new ones')
     // Each switch on: amber, the knob at the right.
@@ -183,8 +183,8 @@ test('macOS: with the commit, push and archive switches on, a waiting commit pla
   ])
   expect(w.submitted).toEqual(['[hand-off-repos] committed c0ffee1 "Reports-given count" (by proxy, not pushed)', '[hand-off-repos] pushed main to origin (by proxy)'])
   const log = w.files.get('/Mgr/.dispatch/proxy.log') ?? ''
-  // One line for each switch turned on; the time started with the first.
-  expect(log).toMatch(/^\S+ on: commit · every task, also new ones; until (\S+)\n\S+ on: commit push · every task, also new ones; until \1\n\S+ on: commit push archive · every task, also new ones; until \1\n/)
+  // One line for each switch turned on; no time limit.
+  expect(log).toMatch(/^\S+ on: commit · every task, also new ones\n\S+ on: commit push · every task, also new ones\n\S+ on: commit push archive · every task, also new ones\n/)
   expect(log).toContain(' commit hand-off-repos: committed c0ffee1 (plan /Mgr/tasks/hand-off-repos/commit-plan.json)')
   expect(log).toContain(' push hand-off-repos: pushed main to origin (plan /Mgr/tasks/hand-off-repos/push-plan.json)')
   {
@@ -192,7 +192,7 @@ test('macOS: with the commit, push and archive switches on, a waiting commit pla
     await viewTo($, 'd')
     const pane = await $.ui.mount(PANE)
     expect(await boxTextOf(pane, 'hand-off-repos')).toMatch(/^ ✓ auto ↑ /)
-    expect(((await pane.find({ type: 'Box', key: 'proxy-indicator' })) as { text?: string } | undefined)?.text).toMatch(/^ PROXY · commit push archive · \d+h \d\dm left · SETTINGS › $/)
+    expect(((await pane.find({ type: 'Box', key: 'proxy-indicator' })) as { text?: string } | undefined)?.text).toMatch(/^ PROXY · commit push archive · SETTINGS › $/)
     expect(await pane.findAll({ type: 'Box', key: 'proxy-on' })).toHaveLength(0)
     await pane.press({ key: 'proxy-indicator-key' })
     for (let turn = 0; turn < 10; turn++) await settled()
@@ -207,26 +207,33 @@ test('macOS: with the commit, push and archive switches on, a waiting commit pla
   expect(w.calls.filter(one => one.argv.includes('commit'))).toHaveLength(1)
 })
 
-test('the time limit: 8 hours by default (2 or 24 chosen in the panel), then it turns itself off (said in the log)', async ($, on) => {
+test('0.1.44: no time limit: the panel has no time row; a switch stays on a week later, until it is turned off or ALL OFF; /dispatch proxy names no time', async ($, on) => {
   const w = world($, on, { mac: true })
   await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
   await settled()
-  await press($, 'proxy', 'proxy-time-2', COMMIT)
-  expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toContain('2h 00m left')
-  // A switch turned on later joins the same time.
-  await w.setNow(1_000_000_000 + 3_600_000)
-  await press($, PUSH)
-  expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toContain('commit push · every task, also new ones; 1h 00m left')
-  await w.setNow(1_000_000_000 + 2 * 3_600_000)
+  await press($, 'proxy')
+  {
+    const pane = await $.ui.mount(PANE)
+    expect(await pane.findAll({ type: 'Box', key: 'proxy-time' })).toHaveLength(0)
+    expect(((await pane.find({ type: 'Box', key: 'proxy-no-time' })) as { text?: string } | undefined)?.text).toBe('No time limit: a switch stays on until you turn it off, press ALL OFF, or the mod reloads.')
+    await pane.unmount()
+  }
+  await press($, COMMIT)
+  const said = (await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text ?? ''
+  expect(said).toContain('Proxy mode is on: commit · every task, also new ones; no time limit.')
+  expect(said).not.toMatch(/\dh \d\dm/)
+  // A week later: still on, and a waiting plan is still committed.
+  await w.setNow(1_000_000_000 + 7 * 24 * 3_600_000)
   w.files.set('/Mgr/tasks/hand-off-repos/commit-plan.json', JSON.stringify({ ...PLAN, repo: '/Users/me/claude-code-hand-off' }))
   await w.look()
-  expect(gitRuns(w)).not.toContain('commit')
-  expect(w.files.get('/Mgr/.dispatch/proxy.log')).toContain(' off: time limit reached\n')
+  expect(gitRuns(w)).toContain('commit')
+  expect(w.files.get('/Mgr/.dispatch/proxy.log')).not.toContain('time limit')
+  expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toMatch(/^Proxy mode is on:/)
+  // ALL OFF: off.
+  await press($, 'proxy-all-off')
   expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toMatch(/^Proxy mode is off\./)
-  // On again, the panel opened afresh: 8 h by default.
-  await w.setNow(2_000_000_000)
-  await press($, 'proxy-cancel', 'proxy', COMMIT)
-  expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toContain('8h 00m left')
+  // The manager's rules name no time limit.
+  expect(w.files.get('/Mgr/.dispatch/manager.md')).toContain("Proxy mode (the person's switches in the pane's PROXY panel; no time limit)")
 })
 
 test('Windows, the switches and the scope: the company PC counts every repo as company (never pushed) unless unmarked in the panel while every switch is off; the push switch off leaves a push plan for the person; every task is covered, also one made later', async ($, on) => {
@@ -286,7 +293,7 @@ test('Windows, the switches and the scope: the company PC counts every repo as c
   expect(w.calls.filter(one => one.argv[1] === 'push')).toHaveLength(before.pushes)
 })
 
-test('flipProxy (pure): only a press whose element is that switch\'s key flips it, with the panel open; each switch on or off by itself; the first one on starts the time, a later one joins it; the last one off turns it off; it lasts its hours to the millisecond', async () => {
+test('flipProxy (pure): only a press whose element is that switch\'s key flips it, with the panel open; each switch on or off by itself; a later one joins the first; the last one off turns it off; no time limit (0.1.44)', async () => {
   const at = 5_000_000
   const fake = { clock: { now: async () => at }, fs: { write: async () => undefined, read: async () => '' } } as never
   // No panel open: nothing.
@@ -296,25 +303,24 @@ test('flipProxy (pure): only a press whose element is that switch\'s key flips i
   expect(await flipProxy(fake, undefined, 'commit')).toBeUndefined()
   expect(await flipProxy(fake, { element: 'proxy' } as never, 'commit')).toBeUndefined()
   expect(await flipProxy(fake, { element: proxySwitchKeyOf('push') } as never, 'commit')).toBeUndefined()
-  expect(proxyAt(at)).toBeUndefined()
+  expect(proxyNow()).toBeUndefined()
   const commit = await flipProxy(fake, { element: proxySwitchKeyOf('commit') } as never, 'commit')
   expect([commit?.isCommitting, commit?.isPushing, commit?.isArchiving]).toEqual([true, false, false])
-  expect(commit?.until).toBe(at + 8 * 3_600_000)
+  expect(commit !== undefined && 'until' in commit).toBe(false)
   const both = await flipProxy(fake, { element: proxySwitchKeyOf('push') } as never, 'push')
   expect([both?.isCommitting, both?.isPushing, both?.isArchiving]).toEqual([true, true, false])
-  expect(both?.until).toBe(at + 8 * 3_600_000)
   // Commit off, push stays on by itself.
   const push = await flipProxy(fake, { element: proxySwitchKeyOf('commit') } as never, 'commit')
   expect([push?.isCommitting, push?.isPushing, push?.isArchiving]).toEqual([false, true, false])
   // The last one off: off.
   expect(await flipProxy(fake, { element: proxySwitchKeyOf('push') } as never, 'push')).toBeUndefined()
-  expect(proxyAt(at)).toBeUndefined()
+  expect(proxyNow()).toBeUndefined()
   const archive = await flipProxy(fake, { element: proxySwitchKeyOf('archive') } as never, 'archive')
   expect([archive?.isCommitting, archive?.isPushing, archive?.isArchiving]).toEqual([false, false, true])
-  expect(proxyAt(at + 8 * 3_600_000 - 1)).toBeDefined()
-  expect(proxyAt(at + 8 * 3_600_000)).toBeUndefined()
-  // Once off, it stays off: past its time nothing turns it back on.
-  expect(proxyAt(at)).toBeUndefined()
+  // No time: on until turned off.
+  expect(proxyNow()).toBeDefined()
+  expect(await stopProxy(fake, 'test')).toBe(true)
+  expect(proxyNow()).toBeUndefined()
   expect(await stopProxy(fake, 'test')).toBe(false)
 })
 
@@ -369,7 +375,7 @@ test('a plan the rules refuse, or a failing check, stops proxy mode for that pla
   expect(w.asked).toHaveLength(0)
 })
 
-test('archive by proxy: a done task with an Outcome line, no executor working and no plan waiting is archived as ARCHIVE does, with no question, also one made later; not done, no Outcome, the archive switch off or past the time limit: not archived', async ($, on) => {
+test('archive by proxy: a done task with an Outcome line, no executor working and no plan waiting is archived as ARCHIVE does, with no question, also one made later; not done, no Outcome, the archive switch off: not archived', async ($, on) => {
   const w = world($, on)
   const brief = '# hand-off-repos\n\n- Repo / worktree: C:\\Users\\me\\claude-code-hand-off\n- Branch: main\n'
   const outcome = `${brief}- Outcome: Hand-off notes per repo\n`
@@ -391,10 +397,9 @@ test('archive by proxy: a done task with an Outcome line, no executor working an
   await press($, ARCHIVE)
   await w.look()
   expect(isArchived()).toBe(false)
-  // Past the time limit: not archived.
+  // Every switch off: not archived.
   w.files.set(`${DIR}\\brief.md`, brief)
-  await press($, 'proxy-off', 'proxy-time-2', ARCHIVE)
-  await w.setNow(1_000_000_000 + 2 * 3_600_000)
+  await press($, 'proxy-off')
   w.files.set(`${DIR}\\brief.md`, outcome)
   await w.look()
   expect(isArchived()).toBe(false)
@@ -458,7 +463,7 @@ test('0.1.22: proxy mode is in SETTINGS, above the FOLDER panel, not among the t
   expect(before(seen.boxes, 'manager-row', 'proxy-panel') && before(seen.boxes, 'proxy-panel', 'folder-box')).toBe(true)
   await press($, COMMIT)
   seen = await look()
-  expect(seen.row).toMatch(/^ PROXY · commit · 8h 00m left +OFF $/)
+  expect(seen.row).toMatch(/^ PROXY · commit +OFF $/)
   expect(before(seen.boxes, 'proxy-on-area', 'folder-box')).toBe(true)
   expect(seen.keys).not.toMatch(/PROXY|MAP/)
   expect(seen.maps).toBe(0)
@@ -533,13 +538,13 @@ test('0.1.42: proxy mode on when the mod reloads is said, in proxy.log and a toa
   await w.look()
   const log = w.files.get('C:\\Mgr\\.dispatch\\proxy.log') ?? ''
   // An older line ("commit + push · 3 tasks") is named as written.
-  expect(log).toMatch(/ off: the mod reloaded \(commit \+ push was on until 2099-01-01T00:00:00\.000Z\)\n$/)
+  expect(log).toMatch(/ off: the mod reloaded \(commit \+ push was on\)\n$/)
   expect(log.match(/the mod reloaded/g)).toHaveLength(1)
-  expect(w.toasts).toContain('proxy: a reload of the mod turned every switch off (commit + push was on); turn them on again in PROXY')
+  expect(w.toasts).toContain('proxy: a reload of the mod turned every switch off (commit + push was on); set them again in PROXY')
   // Only told: still off.
   expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toMatch(/^Proxy mode is off\./)
   // The manager's rules say so.
-  expect(w.files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('A reload of the mod (an update, /reload, a restart) turns it off; the mod says so in proxy.log and a toast, and only the person turns it on again.')
+  expect(w.files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('a reload of the mod (an update, /reload, a restart) turns every switch off and the stop row back to HOLD; the mod says so in proxy.log and a toast, and only the person sets them again.')
 })
 
 test('0.1.42: no reload notice where proxy.log ends with an "off" line or its "on" is past its time', async ($, on) => {
@@ -559,8 +564,8 @@ test('0.1.43: a reload names the switches that were on, from a line of the switc
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
   await w.look()
-  expect(w.files.get('C:\\Mgr\\.dispatch\\proxy.log')).toMatch(/ off: the mod reloaded \(commit push was on until 2099-01-01T00:00:00\.000Z\)\n$/)
-  expect(w.toasts).toContain('proxy: a reload of the mod turned every switch off (commit push was on); turn them on again in PROXY')
+  expect(w.files.get('C:\\Mgr\\.dispatch\\proxy.log')).toMatch(/ off: the mod reloaded \(commit push was on\)\n$/)
+  expect(w.toasts).toContain('proxy: a reload of the mod turned every switch off (commit push was on); set them again in PROXY')
   expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toMatch(/^Proxy mode is off\./)
   // The manager's rules name the switches.
   expect(w.files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('three switches, commit, push and archive, each on or off by itself')

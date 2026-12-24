@@ -3,6 +3,7 @@ import type { Listed } from './types'
 import { findTaskDir, readBoard } from './board'
 import { readText } from './config'
 import { DELIVERED, HELD, REF_SENT, here } from './constants'
+import { clearPending } from './pending'
 import { readGit } from './git'
 import { firstLineOf, personSaysYes } from './plans'
 import { stampOf } from './refs'
@@ -118,6 +119,7 @@ export async function deleteTask($: EngineInterface, id: string): Promise<string
   await moduleTaskGone($, dir).catch(() => undefined)
   await forgetIn($, DELIVERED, id)
   await forgetIn($, HELD, id)
+  await clearPending($, id).catch(() => undefined)
   await forgetIn($, REF_SENT, id)
   delete here.unsent[id.toLowerCase()]
   delete here.untrusted[id.toLowerCase()]
@@ -283,6 +285,7 @@ export async function archiveTask($: EngineInterface, id: string, auto?: { say: 
   await moduleTaskGone($, dir).catch(() => undefined)
   await forgetIn($, DELIVERED, id)
   await forgetIn($, HELD, id)
+  await clearPending($, id).catch(() => undefined)
   await forgetIn($, REF_SENT, id)
   delete here.unsent[id.toLowerCase()]
   delete here.untrusted[id.toLowerCase()]

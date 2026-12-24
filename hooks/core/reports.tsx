@@ -9,6 +9,8 @@ import { firstLineOf } from './plans'
 import { countOf, inRefTurn, keepSent, refLineOf, reportNumberOf, seeRef, sendNote, sentRefs, writeRefLine } from './refs'
 import { conversationPathOf, givenCountOf, givenFileCountOf, homeOf, keepConversation, listSessions, liveOf, recentSessions, sendExecutor, sessionNameOf, startExecutor, stopExecutor, taskFolderOf } from './sessions'
 import { isFullPath, join, keyOf } from './util'
+import { answeredForYouOf, guardRefusalOf, pendingOf, setPending, stoppingOf } from './pending'
+import { isHoldingReports, proxyStop } from './proxy'
 import type { ModuleContract } from '../shell/registry'
 import { MANAGER_ID, allModules, isModuleOn, moduleOwnReport, unclashedModules, moduleReportStatuses, moduleSessionOf, moduleSessionReport, moduleSessionReported, moduleSessionsOf, moduleTool, paneModules } from '../shell/registry'
 
@@ -50,6 +52,9 @@ export async function serveTool($: EngineInterface, tool: string, call: Record<s
   // A task with reports held on its card: nothing reaches its executor until the person presses ● (the report inbox) (the card is locked too).
   const held = heldRefusalOf(id)
   if (held !== undefined) return `Not sent: ${held}. Its held reports then reach you; send after reading them.`
+  // The stop row on ASK or FLOW (core/pending.tsx): a report that stops for the person, not answered yet: nothing goes to the task until they answer.
+  const guarded = guardRefusalOf(id, proxyStop())
+  if (guarded !== undefined) return `Not sent: ${guarded}`
   const number = SENT_REF_NUMBER.exec(message)?.[1]
   if (number !== undefined) {
     await seeRef($, Number(number), `to ${id}`, message).catch(() => undefined)
@@ -143,6 +148,24 @@ export const reportTextOf = (id: string, answer: string, lastSent?: number, prob
   const noNext = isNextMissing ? "\n\n[dispatch] No NEXT line in this report: the mod left the row's status; write it and its Waiting on yourself." : ''
 
   return `[dispatch] Report from ${id} (its executor session)${older}${problem === undefined ? '' : ` (${problem})`}:\n\n${answer.trim() === '' ? '(an empty final message)' : answer.trim()}${noNext}`
+}
+
+/**
+ * What the manager reads for a report given at once (the stop row on ASK or FLOW): its warnings first, to tell the
+ * person word for word, then the report, then which questions wait for the person and, on FLOW, which the manager
+ * answers by their recommendation.
+ */
+export const directReportTextOf = (id: string, answer: string, lastSent?: number, problem?: string): string => {
+  const stop = proxyStop()
+  const warnings = warningsOf(answer)
+  const lead = warnings.length === 0 ? '' : `[dispatch] WARNING from ${id}: tell the person first, word for word: ${warnings.join(' | ')}\n`
+  const one = pendingOf(answer, undefined, 0)
+  const asks = stoppingOf(one, stop).length
+  const mine = answeredForYouOf(one, stop).length
+  const waits = asks === 0 && warnings.length === 0 ? '' : `\n\n[dispatch] Stop row ${stop.toUpperCase()}: ${asks === 0 ? 'the warning' : `${asks === 1 ? 'one question' : `${asks} questions`}${warnings.length > 0 ? ' and the warning' : ''}`} wait${asks + warnings.length === 1 ? 's' : ''} for the person: ask them; ${id} takes no message from you until the person has answered (a prompt starting "[${id}]", or sent on its tab).`
+  const flows = mine === 0 ? '' : `\n\n[dispatch] Stop row FLOW: ${mine === 1 ? 'one [person] question names' : `${mine} [person] questions name`} a recommendation: answer by it yourself, and tell the person afterwards, one line each under the task's tag: "answered for you: <question>: <answer>".`
+
+  return `${lead}${reportTextOf(id, answer, lastSent, problem)}${waits}${flows}`
 }
 
 /**
@@ -289,7 +312,9 @@ export async function deliverReports($: EngineInterface): Promise<void> {
       const session = sessions.find(one => one === task)
       const folder = session?.folder ?? taskFolderOf(task.id)
       const key = task.id.toLowerCase()
-      const isReleasing = here.releasing.delete(key)
+      const isPressed = here.releasing.delete(key)
+      // The stop row on ASK or FLOW: reports go to the manager at once, and what is still held is given now, as a ✉ press would.
+      const isDirect = !isHoldingReports()
       const text = await readText($, join(folder, REPORTS_FILE))
       if (text === undefined) continue
       const reports = reportsOf(text)
@@ -305,6 +330,7 @@ export async function deliverReports($: EngineInterface): Promise<void> {
       const heldFile = heldFileOf(givenText)
       const heldKept = heldFile ?? (Array.isArray(heldStored[key]) ? heldStored[key] : undefined) ?? here.held[key] ?? []
       let held = [...new Set(heldKept)].filter(line => line < count).sort((a, b) => a - b)
+      const isReleasing = isPressed || (isDirect && session === undefined && held.length > 0)
       const keep = async (): Promise<void> => {
         given[key] = count
         if (held.length > 0) heldStored[key] = held
@@ -338,6 +364,7 @@ export async function deliverReports($: EngineInterface): Promise<void> {
         if (given !== undefined && held.length === 0) {
           const [status, waiting] = rowAfterRelease(given)
           await setTaskStatus($, task.id, status, waiting).catch(() => undefined)
+          if (isDirect) await setPending($, task.id, pendingOf(given, reportNumberOf(given), now)).catch(() => undefined)
         }
       }
       for (const [at, report] of isStopped ? [] : [...reports.entries()].slice(count)) {
@@ -345,10 +372,19 @@ export async function deliverReports($: EngineInterface): Promise<void> {
         const number = reportNumberOf(report.answer) ?? (await sentRefs($))[key]
         // Held: a task's report; one of a quiet STATUS word (a module's) only behind others held (the order stays); a module session's never.
         const kind = moduleReportStatuses().find(one => one.word === status)
-        const isHeld = session === undefined && (kind?.isQuiet !== true || held.length > 0)
+        const isHeld = session === undefined && !isDirect && (kind?.isQuiet !== true || held.length > 0)
+        // Given at once with its row and marks (a quiet STATUS word, a module's, comes whole as before, its row left alone).
+        const isGivenAtOnce = session === undefined && isDirect && kind?.isQuiet !== true
         // Routed by its owner: a task's report as below; a module session's goes to the module that owns it, which gives what the manager reads.
         const missing = session === undefined ? await detailsProblemOf($, task.id, report.answer) : undefined
-        const text = session !== undefined ? await moduleSessionReport($, session, report.answer) : isHeld ? heldNoticeOf(task.id, report.answer, number, missing) : reportTextOf(task.id, report.answer, (await sentRefs($))[key], missing)
+        const text =
+          session !== undefined
+            ? await moduleSessionReport($, session, report.answer)
+            : isHeld
+              ? heldNoticeOf(task.id, report.answer, number, missing)
+              : isGivenAtOnce
+                ? directReportTextOf(task.id, report.answer, (await sentRefs($))[key], missing)
+                : reportTextOf(task.id, report.answer, (await sentRefs($))[key], missing)
         const problem = await handOver($, text)
         if (problem !== undefined) {
           // Not given: not counted. Nothing more this pass (the order stays); the next pass after RETRY_MS tries this report again.
@@ -362,6 +398,15 @@ export async function deliverReports($: EngineInterface): Promise<void> {
         if (isHeld) held = [...held, at].slice(-HELD_CAP)
         // A held report: the mod sets the row to needs you, "✉ <STATUS> #<n>" ("⚠ ✉ …" with a warning) in front of Waiting on: the NEXT line's text, else what the row said.
         if (isHeld) await setTaskStatus($, task.id, 'needs you', heldWaitingOf(report.answer, status, number)).catch(() => undefined)
+        // Given at once: the row its NEXT line asks for ("⚠ ✉ …" in front of Waiting on while it has a warning), what it asks of the person kept, each warning a toast word for word.
+        if (isGivenAtOnce) {
+          const [rowStatus, waiting] = rowAfterRelease(report.answer)
+          const warnings = warningsOf(report.answer)
+          const marked = warnings.length === 0 ? waiting : (old: string) => withMailOf(`⚠ ${MAIL_GLYPH} ${status ?? 'report'}${number === undefined ? '' : ` #${number}`}`, typeof waiting === 'string' ? waiting : waiting(old))
+          await setTaskStatus($, task.id, rowStatus, marked).catch(() => undefined)
+          await setPending($, task.id, pendingOf(report.answer, number, now)).catch(() => undefined)
+          for (const warning of warnings) $.ui.toast(`${task.id}: WARNING: ${warning}`)
+        }
         // A STATUS word after which the session restarts (a module's): no stale alarm while it does.
         if (kind?.restarts === true) here.sentAt[task.id] = Date.now()
         await keep()

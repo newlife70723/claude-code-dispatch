@@ -5,6 +5,8 @@ import { isDone, lookOf } from './board'
 import { readText } from './config'
 import { here } from './constants'
 import { join } from './util'
+import { isWaiting, isWarning } from './pending'
+import { proxyStop } from './proxy'
 
 // ---- the marks a transcript mod draws ----------------------------------------
 
@@ -106,7 +108,10 @@ export function marksOf(board: Board, live: readonly { id: string; name?: string
     const look = lookOf(task)
     // Reports held behind ✉ and a WARNING among them: what app-look's task tabs show (README, Task tabs).
     const held = here.held[key]?.length ?? 0
-    tasks[key] = { id: task.id, colour: edgeColourOf(task.id), light: look.color, status: STATUS_WORD[look.kind], ...(held > 0 ? { held } : {}), ...(held > 0 && here.heldWarned[key] === true ? { warning: true } : {}) }
+    // And the newest report given at once (stop row ASK or FLOW): it waits for the person, or has a warning not answered.
+    const pending = here.pending[key]
+    const isWarned = (held > 0 && here.heldWarned[key] === true) || isWarning(pending)
+    tasks[key] = { id: task.id, colour: edgeColourOf(task.id), light: look.color, status: STATUS_WORD[look.kind], ...(held > 0 ? { held } : {}), ...(isWarned ? { warning: true } : {}), ...(isWaiting(pending, proxyStop()) ? { waits: true } : {}) }
     for (const agentId of board.agentIds[task.id] ?? []) agents[agentId] = key
   }
   for (const one of live) {

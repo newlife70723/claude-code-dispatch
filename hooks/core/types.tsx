@@ -66,6 +66,27 @@ export type ExecutorMode = 'session' | 'subagent'
 /** A busy executor session's conversation file as the stuck check last saw it. */
 export type Growth = { size: number; mtimeMs: number; since: number; inTool?: boolean }
 
+/** What a task's newest report, given to the manager at once (stop row ASK or FLOW), still asks of the person (README, Proxy mode: when the loop stops). */
+export type Pending = {
+  /** The reference number it answers. */
+  number?: number
+  status: string
+  /** When it was given (ms). */
+  at: number
+  /** Its questions marked [person!]: they always stop. */
+  red: string[]
+  /** Its questions marked [person] (or not marked) with no recommendation. */
+  yellow: string[]
+  /** Its questions marked [person] (or not marked) that name a recommendation: in FLOW the manager answers them by it. */
+  recommended: string[]
+  /** Its WARNING lines: they always stop. */
+  warnings: string[]
+  /** Its NEXT line names the person. */
+  isNextPerson: boolean
+  /** The person sent a prompt for the task since. */
+  isAnswered: boolean
+}
+
 export type Listed = { id?: string; name?: string; sessionId?: string; status?: string; state?: string; pid?: number; cwd?: string }
 
 export type Note = { date: string; task?: string; text: string; isPinned: boolean; line: string }

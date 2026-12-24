@@ -2,6 +2,8 @@ import type { EngineInterface } from 'claude-code'
 import { presetFileOf, writePreset } from './permissions'
 import type { ExecutorMode, Listed } from './types'
 import { dirOf, isInManager, setTaskStatus, withoutMailOf } from './board'
+import { clearPending } from './pending'
+import { isHoldingReports } from './proxy'
 import { envFolder, readText } from './config'
 import { EXECUTOR_RULES_FILE, EXECUTOR_SETTINGS_FILE, REPO_MD_CHOICE, SESSION_LINE, SHARED_RULES, TOOL_PREFIX, here } from './constants'
 import { trustDirOf } from './delete'
@@ -418,7 +420,7 @@ export async function startExecutor($: EngineInterface, id: string, message: str
   if (sent.isDelivered) await markRunning($, id)
 
   return sent.isDelivered
-    ? `Started ${name} (session ${sessionId}, in ${cwd}${addDirs.length > 0 ? `, with ${addDirs.join(', ')}` : ''}; ${permissions}) and gave it the message. Its report is held on the card (✉; you get one line) and comes here as "[dispatch] Report from ${id}" when the person presses ● (the report inbox). The brief's Session line keeps the session.`
+    ? `Started ${name} (session ${sessionId}, in ${cwd}${addDirs.length > 0 ? `, with ${addDirs.join(', ')}` : ''}; ${permissions}) and gave it the message. ${isHoldingReports() ? `Its report is held on the card (✉; you get one line) and comes here as "[dispatch] Report from ${id}" when the person presses ● (the report inbox).` : `Its report comes here as "[dispatch] Report from ${id}" when its turn ends.`} The brief's Session line keeps the session.`
     : `Started ${name} (session ${sessionId}, in ${cwd}), but the message was not delivered: ${sent.reason}`
 }
 
@@ -427,6 +429,8 @@ async function markRunning($: EngineInterface, id: string): Promise<void> {
   here.sentAt[id] = Date.now()
   delete here.stale[id]
   await setTaskStatus($, id, 'running', withoutMailOf).catch(() => undefined)
+  // Its newest report's mark goes: the manager has answered it.
+  await clearPending($, id).catch(() => undefined)
 }
 
 /** send_executor: the message to the task's executor session, woken from its saved session first where it is not running. */
@@ -465,7 +469,7 @@ export async function sendExecutor($: EngineInterface, id: string, message: stri
   const sent = await $.session.send({ to: name, text: message }).catch((error: unknown) => ({ isDelivered: false as const, reason: String(error) }))
   if (sent.isDelivered) await markRunning($, id)
 
-  return sent.isDelivered ? `Delivered to ${name}${woke}. Its report is held on the card (✉; you get one line) and comes here as "[dispatch] Report from ${id}" when the person presses ● (the report inbox).` : `Not delivered to ${name}: ${sent.reason}`
+  return sent.isDelivered ? `Delivered to ${name}${woke}. ${isHoldingReports() ? `Its report is held on the card (✉; you get one line) and comes here as "[dispatch] Report from ${id}" when the person presses ● (the report inbox).` : `Its report comes here as "[dispatch] Report from ${id}" when its turn ends.`}` : `Not delivered to ${name}: ${sent.reason}`
 }
 
 /** stop_executor: ends the task's executor session; its conversation is kept, and send_executor wakes it. */

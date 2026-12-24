@@ -1,4 +1,4 @@
-import type { Board, ExecutorMode, ExecutorModel, GitState, Growth, Listed, Note } from './types'
+import type { Board, ExecutorMode, ExecutorModel, GitState, Growth, Listed, Note, Pending } from './types'
 
 export const PANE = 'dispatch'
 
@@ -32,6 +32,9 @@ export const HELD_CAP = 3
 
 /** The $.store key: per task (id in lower case), the line numbers of reports.jsonl held for the ✉ key, oldest first. */
 export const HELD = 'held-reports'
+
+/** The $.store key: per task (id in lower case), what its newest report given at once still asks of the person (core/pending.tsx). */
+export const PENDING = 'pending-reports'
 
 /** The $.store key of the model executors run on (`/dispatch model <name>`); unset: DEFAULT_MODEL. */
 export const MODEL_CHOICE = 'model'
@@ -105,6 +108,10 @@ export const here = {
   held: {} as Record<string, number[]>,
   /** The tasks whose held reports hold a WARNING line (their ✉ is red, with a "!"), by id in lower case, as the last pass read them. */
   heldWarned: {} as Record<string, boolean>,
+  /** Per task (id in lower case): what its newest report given at once still asks of the person (core/pending.tsx). */
+  pending: {} as Record<string, Pending>,
+  /** The kept pending reports were read from the store in this run. */
+  isPendingRead: false,
   /** The tasks whose ✉ was pressed: the next pass gives their held reports to the manager. */
   releasing: new Set<string>(),
   /** A pass was asked for while one ran: one more runs after it. */
