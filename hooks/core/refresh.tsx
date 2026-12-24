@@ -44,7 +44,7 @@ export async function refresh($: EngineInterface): Promise<void> {
   if (expired.length > 0) $.ui.invalidate('ui.render')
   await keepRootRules($).catch(() => undefined)
   await checkGit($, isChanged)
-  // Proxy mode, where START turned it on: the waiting plans of the tasks in its scope (README, Proxy mode).
+  // Proxy mode, where the person turned a switch on: the waiting plans its switches cover (README, Proxy mode).
   await readRoles($, isOldCompanyMachine()).catch(() => undefined)
   await runProxy($).catch(() => undefined)
 }

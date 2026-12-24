@@ -11,7 +11,8 @@ import { shell } from '../shell/state'
 import { EXECUTOR_MODELS } from '../core/constants'
 import { edgeColourOf } from '../core/marks'
 import { commitByPlan, pushByPlan } from '../core/plans'
-import { PROXY_HOURS, PROXY_START_KEY, boardReposOf, changeDraft, closeProxyPanel, isCompanyByDefault, isCompanyMachine, leftTextOf, markCompany, openProxyPanel, proxyCovers, proxyDraft, proxyNow, proxyRecent, proxySeenNow, scopeTextOf, startProxy, stopProxy } from '../core/proxy'
+import { PROXY_HOURS, PROXY_SWITCHES, boardReposOf, changeDraft, closeProxyPanel, flipProxy, isCompanyByDefault, isCompanyIn, isCompanyMachine, isSwitchOn, leftTextOf, markCompany, openProxyPanel, proxyCovers, proxyDraft, proxyNow, proxyRecent, proxySeenNow, proxySwitchKeyOf, scopeTextOf, stopProxy, switchesTextOf } from '../core/proxy'
+import type { ProxySwitch } from '../core/proxy'
 import { shortPathOf } from '../core/draw'
 import { keyOf as pathKeyOf } from '../core/util'
 import { INK as INK_ON_KEY } from '../core/constants'
@@ -745,7 +746,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
         </Box>
       </Box>
     )
-    /** The PROXY key: opens its panel with the defaults, or closes it. Nothing is on before START. */
+    /** The PROXY key (or its amber bar while a switch is on): opens its panel, or closes it. Opening turns nothing on. */
     const toggleProxyPanel = (): void => {
       if (proxyDraft() === undefined) openProxyPanel()
       else closeProxyPanel()
@@ -753,30 +754,34 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
     }
     /**
      * Proxy mode in the pane (README, Proxy mode), above the FOLDER panel, under
-     * the PROXY / MAP row: while on, the scope and what it did lately; else, with
-     * the PROXY key pressed, its panel: the tasks, the level, the time, the
-     * company repos, START and CANCEL.
+     * the PROXY row: while a switch is on, what is on and what it did lately;
+     * with the panel open, the switches (commit, push, archive, each on or off
+     * by itself), the time limit, the company repos, ALL OFF and CLOSE.
      */
     const proxyOff = (): void => {
-      void stopProxy($, 'OFF pressed').then(() => $.ui.invalidate('ui.render'))
+      void stopProxy($, 'ALL OFF pressed').then(() => $.ui.invalidate('ui.render'))
+    }
+    /** What each switch lets run by itself, two short lines. */
+    const SWITCH_WHAT: Record<ProxySwitch, readonly [string, string]> = {
+      commit: ['✓ when a plan waits', 'no deletes, ≤ 50 files, no secrets'],
+      push: ['↑ when a plan waits', 'own repos; never past a commit'],
+      archive: ['done, with an Outcome', 'as ARCHIVE does; no executor busy'],
     }
     const proxyArea = () => {
       if (!here.isManager) return null
       const scope = proxyNow()
-      if (scope !== undefined) {
-        return (
-          <Box key="proxy-on-area" flexDirection="column">
-          {/* The scope chosen at START. */}
+      const onArea = scope !== undefined && (
+        <Box key="proxy-on-area" flexDirection="column">
+          {/* What is on. */}
           <Text key="proxy-scope" color={AMBER} wrap="wrap">{` ${scopeTextOf(scope)}`}</Text>
           {/* What it did lately: commits, pushes, archives (all of it in .dispatch/proxy.log). */}
           {proxyRecent().map((line, at) => (
             <Text key={`proxy-recent-${at}`} color={MUTED} wrap="truncate-end">{`  ${line}`}</Text>
           ))}
-          </Box>
-        )
-      }
+        </Box>
+      )
       const draft = proxyDraft()
-      if (draft === undefined) return null
+      if (draft === undefined) return onArea === false ? null : onArea
       const redraw = (): void => $.ui.invalidate('ui.render')
       const option = (key: string, label: string, isChosen: boolean, press: () => void) => (
         <Button key={key} plain label={label} onPress={() => {
@@ -792,13 +797,37 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
           {parts as never}
         </Box>
       )
-      const count = here.board.tasks.length
+      // A switch: amber with its knob at the right when on, grey with its knob at the left when off.
+      const switchRow = (which: ProxySwitch) => {
+        const isOn = isSwitchOn(scope, which)
+        const [what, limits] = SWITCH_WHAT[which]
+
+        return (
+          <Box key={`proxy-row-${which}`} flexDirection="column" paddingBottom={1}>
+            <Box flexDirection="row">
+              <Text color={isOn ? AMBER : MUTED} weight="bold">{which.padEnd(9)}</Text>
+              <Button key={proxySwitchKeyOf(which)} plain label={`${which}: ${isOn ? 'on; press to turn it off' : 'off; press to turn it on'}`} onPress={press => {
+                void flipProxy($, press, which).then(() => {
+                  redraw()
+                  void refresh($).catch(() => undefined)
+                })
+              }}>
+                {isOn ? <Text backgroundColor={AMBER} color={INK_ON_KEY} weight="bold">{' on  ● '}</Text> : <Text backgroundColor={TRACK} color={INK_ON_KEY} weight="bold">{' ●  off '}</Text>}
+              </Button>
+              <Text color={isOn ? AMBER : MUTED} wrap="wrap">{`  ${what}`}</Text>
+            </Box>
+            <Text color={MUTED} wrap="wrap">{`${' '.repeat(9)}${limits}`}</Text>
+          </Box>
+        )
+      }
       const repos = boardReposOf()
       const pathCells = Math.max(12, room - FRAME_CELLS - 4 - 2 - 12)
       const repoLine = (repo: string, at: number) => {
-        const isCompany = isCompanyByDefault(repo) && !draft.own.includes(pathKeyOf(repo))
-        // Marking is kept in dispatch.json; unmarking lasts for this switch-on only (a file only ever adds a mark).
+        // While a switch is on, the choice made at the first switch on stands (shown, not changed).
+        const isCompany = scope !== undefined ? isCompanyIn(scope, repo) : isCompanyByDefault(repo) && !draft.own.includes(pathKeyOf(repo))
+        // Marking is kept in dispatch.json; unmarking lasts until every switch is off again (a file only ever adds a mark).
         const press = (): void => {
+          if (scope !== undefined) return
           if (isCompany) changeDraft({ own: [...draft.own, pathKeyOf(repo)] })
           else if (draft.own.includes(pathKeyOf(repo))) changeDraft({ own: draft.own.filter(one => one !== pathKeyOf(repo)) })
           else void markCompany($, repo).then(redraw)
@@ -808,7 +837,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
         return (
           <Box key={`proxy-repo-${at}`} flexDirection="row" justifyContent="space-between">
             <Text color={isCompany ? AMBER : MUTED}>{`  ${shortPathOf(repo, pathCells)}`}</Text>
-            <Button key={`proxy-repo-key-${at}`} plain label={isCompany ? `Count ${repo} as own for this switch-on (push allowed)` : `Mark ${repo} as a company repo (commit only; kept in dispatch.json)`} onPress={press}>
+            <Button key={`proxy-repo-key-${at}`} plain label={scope !== undefined ? 'Turn every switch off to change this' : isCompany ? `Count ${repo} as own while the switches are on (push allowed)` : `Mark ${repo} as a company repo (never pushed; kept in dispatch.json)`} onPress={press}>
               <Text color={isCompany ? AMBER : MUTED} weight="bold">{isCompany ? ' company ' : '   own   '}</Text>
             </Button>
           </Box>
@@ -816,40 +845,40 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
       }
 
       return (
-        <Box key="proxy-panel" flexDirection="column" marginTop={1}>
-          {panelOf('proxy-box', 'PROXY', [
-            <Box key="proxy-what" paddingBottom={1}>
-              <Text color={MUTED} wrap="wrap">
-                While on, ✓ and ↑ run by themselves when an executor's plan waits, through the same checks; anything that fails is left for you. DELETE, installs, mail and the rest still wait for you.
-              </Text>
-            </Box>,
-            line('proxy-tasks', 'tasks', [option('proxy-tasks-now', `the ${count} now`, !draft.isAllNew, () => changeDraft({ isAllNew: false })), option('proxy-tasks-new', 'all, also new', draft.isAllNew, () => changeDraft({ isAllNew: true }))]),
-            line('proxy-level', 'level', [option('proxy-level-push', 'commit + push', draft.level === 'push', () => changeDraft({ level: 'push' })), option('proxy-level-commit', 'commit only', draft.level === 'commit', () => changeDraft({ level: 'commit' }))]),
-            line('proxy-archive', 'archive', [option('proxy-archive-on', 'done, with Outcome', draft.isArchiving, () => changeDraft({ isArchiving: true })), option('proxy-archive-off', 'no', !draft.isArchiving, () => changeDraft({ isArchiving: false }))]),
-            line('proxy-time', 'time', PROXY_HOURS.map(hours => option(`proxy-time-${hours}`, `${hours} h`, draft.hours === hours, () => changeDraft({ hours })))),
-            <Box key="proxy-company" flexDirection="column" paddingTop={1}>
-              <Text color={MUTED} wrap="wrap">{`company repos: commit only, never pushed${isCompanyMachine() ? ' (this machine counts as the company PC: every repo is company)' : ''}`}</Text>
-              <Text color={MUTED} wrap="wrap">{rolesPathNow() === undefined ? 'roles: no network.json in the manager folder (NETWORK view): a Windows manager folder counts as the company PC' : `roles: ${shortPathOf(rolesPathNow() ?? '', Math.max(12, pathCells - 2))} (NETWORK view)`}</Text>
-              {rolesFreedNow().length > 0 && <Text color={AMBER} wrap="wrap">{`network.json would make proxy mode freer (${rolesFreedNow().join('; ')}): the old roles stand until you press ACCEPT in the NETWORK view.`}</Text>}
-            </Box>,
-            ...(repos.length === 0 ? [<Text key="proxy-no-repo" color={MUTED}>{'  no repo on the board yet'}</Text>] : repos.map(repoLine)),
-            <Box key="proxy-keys" flexDirection="row" columnGap={1} paddingTop={1}>
-              <Button key={PROXY_START_KEY} plain label={`Turn proxy mode on for ${draft.hours} hours`} onPress={press => {
-                void startProxy($, press).then(() => {
+        <Box key="proxy-wrap" flexDirection="column">
+          {onArea}
+          <Box key="proxy-panel" flexDirection="column" marginTop={1}>
+            {panelOf('proxy-box', 'PROXY', [
+              <Box key="proxy-what" paddingBottom={1}>
+                <Text color={MUTED} wrap="wrap">
+                  Each switch lets one thing run by itself for every task, also new ones, when an executor's plan waits, through the same checks as your press; anything refused is left for you. DELETE, installs, mail and the rest still wait for you.
+                </Text>
+              </Box>,
+              ...PROXY_SWITCHES.map(switchRow),
+              scope === undefined
+                ? line('proxy-time', 'time', PROXY_HOURS.map(hours => option(`proxy-time-${hours}`, `${hours} h`, draft.hours === hours, () => changeDraft({ hours }))))
+                : line('proxy-time', 'time', [<Text key="proxy-left" color={AMBER} weight="bold">{` ${leftTextOf(scope, proxySeenNow())} left, then every switch goes off`}</Text>]),
+              <Box key="proxy-company" flexDirection="column" paddingTop={1}>
+                <Text color={MUTED} wrap="wrap">{`company repos: push never runs there${isCompanyMachine() ? ' (this machine counts as the company PC: every repo is company)' : ''}`}</Text>
+                <Text color={MUTED} wrap="wrap">{rolesPathNow() === undefined ? 'roles: no network.json in the manager folder (NETWORK view): a Windows manager folder counts as the company PC' : `roles: ${shortPathOf(rolesPathNow() ?? '', Math.max(12, pathCells - 2))} (NETWORK view)`}</Text>
+                {rolesFreedNow().length > 0 && <Text color={AMBER} wrap="wrap">{`network.json would make proxy mode freer (${rolesFreedNow().join('; ')}): the old roles stand until you press ACCEPT in the NETWORK view.`}</Text>}
+              </Box>,
+              ...(repos.length === 0 ? [<Text key="proxy-no-repo" color={MUTED}>{'  no repo on the board yet'}</Text>] : repos.map(repoLine)),
+              <Box key="proxy-keys" flexDirection="row" columnGap={1} paddingTop={1}>
+                {scope !== undefined && (
+                  <Button key="proxy-all-off" plain label="Turn every proxy switch off" onPress={proxyOff}>
+                    <Text backgroundColor={RED} color={INK_ON_KEY} weight="bold">{' ALL OFF '}</Text>
+                  </Button>
+                )}
+                <Button key="proxy-cancel" plain label="Close the panel; the switches stay as they are" onPress={() => {
+                  closeProxyPanel()
                   redraw()
-                  void refresh($).catch(() => undefined)
-                })
-              }}>
-                <Text backgroundColor={AMBER} color={INK_ON_KEY} weight="bold">{' START '}</Text>
-              </Button>
-              <Button key="proxy-cancel" plain label="Close the panel; proxy mode stays off" onPress={() => {
-                closeProxyPanel()
-                redraw()
-              }}>
-                <Text backgroundColor={TRACK} color={INK_ON_KEY} weight="bold">{' CANCEL '}</Text>
-              </Button>
-            </Box>,
-          ])}
+                }}>
+                  <Text backgroundColor={TRACK} color={INK_ON_KEY} weight="bold">{' CLOSE '}</Text>
+                </Button>
+              </Box>,
+            ])}
+          </Box>
         </Box>
       )
     }
@@ -899,7 +928,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
         return (
           <Box key="manager-row" flexDirection="column">
             {keyRowsOf([
-              { label: proxyLabel, draw: () => blockKeyOf('proxy', 'Proxy mode: choose what ✓ and ↑ may do by themselves, then START', proxyLabel, AMBER, toggleProxyPanel) },
+              { label: proxyLabel, draw: () => blockKeyOf('proxy', 'Proxy mode: the switches for what ✓, ↑ and ARCHIVE may do by themselves', proxyLabel, AMBER, toggleProxyPanel) },
             ], room - FRAME_CELLS).map((row, at) => (
               <Box key={`manager-row-${at}`} flexDirection="row" columnGap={1}>
                 {row.map(one => one.draw())}
@@ -909,14 +938,16 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
         )
       }
 
-      // On: the amber bar (the time left, cut where narrow) and OFF.
+      // On: the amber bar (which switches, the time left, cut where narrow; a press opens the panel) and OFF.
       return (
         <Box key="manager-row" flexDirection="row" columnGap={1}>
           <Box key="proxy-on" flexDirection="row" flexGrow={1} flexShrink={1}>
             <Box flexGrow={1} flexShrink={1}>
-              <Text backgroundColor={AMBER} color={INK_ON_KEY} weight="bold" wrap="truncate-end">{` PROXY ON · ${leftTextOf(scope, proxySeenNow())} left `.padEnd(Math.max(0, room - FRAME_CELLS - 5))}</Text>
+              <Button key="proxy-on-bar" plain label="Proxy mode: show the switches" onPress={toggleProxyPanel}>
+                <Text backgroundColor={AMBER} color={INK_ON_KEY} weight="bold" wrap="truncate-end">{` PROXY · ${switchesTextOf(scope)} · ${leftTextOf(scope, proxySeenNow())} left `.padEnd(Math.max(0, room - FRAME_CELLS - 5))}</Text>
+              </Button>
             </Box>
-            <Button key="proxy-off" plain label="Turn proxy mode off" onPress={proxyOff}>
+            <Button key="proxy-off" plain label="Turn every proxy switch off" onPress={proxyOff}>
               <Text backgroundColor={RED} color={INK_ON_KEY} weight="bold">{' OFF '}</Text>
             </Button>
           </Box>
@@ -939,7 +970,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
           here.view = 'settings'
           $.ui.invalidate('ui.render')
         }}>
-          <Text backgroundColor={AMBER} color={INK_ON_KEY} weight="bold" wrap="truncate-end">{` PROXY ON · ${leftTextOf(scopeNow, proxySeenNow())} left · SETTINGS › `}</Text>
+          <Text backgroundColor={AMBER} color={INK_ON_KEY} weight="bold" wrap="truncate-end">{` PROXY · ${switchesTextOf(scopeNow)} · ${leftTextOf(scopeNow, proxySeenNow())} left · SETTINGS › `}</Text>
         </Button>
       </Box>
     )

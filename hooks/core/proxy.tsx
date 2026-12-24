@@ -14,14 +14,17 @@ import { companyReposOfRoles, isSelfCompany } from './roles'
 import { shell } from '../shell/state'
 
 /**
- * Proxy mode (README, Proxy mode): while it is on, ✓ and ↑ of the tasks in
- * its scope run by themselves when the executor's plan waits, through the
- * same checks as a press, with no question. Only the PROXY panel's START,
- * pressed in the pane, turns it on.
+ * Proxy mode (README, Proxy mode), as switches (0.1.43): commit, push and
+ * archive, each on or off by itself. A switch that is on lets that one thing
+ * run by itself for every task on the board (later ones too) when the
+ * executor's plan waits, through the same checks as a press, with no
+ * question. Only the switch's own press, in the PROXY panel of the pane,
+ * turns it on; the time limit, chosen while every switch is off, starts with
+ * the first switch on and turns them all off at its end.
  *
- * Why a Claude session cannot turn it on: the state is this module's own
- * variable (`active`), set in one place, startProxy, which the START key's
- * press calls with its `ui.press` argument. It is never written to or read
+ * Why a Claude session cannot turn one on: the state is this module's own
+ * variable (`active`), set in one place, flipProxy, which a switch's press
+ * calls with its `ui.press` argument (its element must be that switch). It is never written to or read
  * from a file, $.store or $.state, so nothing a session writes (dispatch.json,
  * a task folder, a report, the store) can set it; no command, tool or prompt
  * text sets it either (/dispatch proxy off only turns it off). A reload of
@@ -29,15 +32,19 @@ import { shell } from '../shell/state'
  * it stricter (a repo marked as company). Its limits: README, Proxy mode.
  */
 
-/** How far proxy mode goes: commits only, or commits and then pushes. */
-export type ProxyLevel = 'commit' | 'push'
+/** The switches, in the panel's order. */
+export type ProxySwitch = 'commit' | 'push' | 'archive'
+export const PROXY_SWITCHES: readonly ProxySwitch[] = ['commit', 'push', 'archive']
+/** A switch's key in the pane, the one press that flips it. */
+export const proxySwitchKeyOf = (which: ProxySwitch): string => `proxy-switch-${which}`
 
-/** What START turned on: the scope, chosen in the panel. */
+/** What is on: the switches, for every task on the board (later ones too). */
 export type ProxyScope = {
-  /** The tasks it runs for, ids in lower case; undefined: every task, also those made after START. */
-  tasks: readonly string[] | undefined
-  level: ProxyLevel
-  /** Whether it archives tasks that are done (as ARCHIVE does, with no question). */
+  /** ✓ runs by itself when a commit plan waits. */
+  isCommitting: boolean
+  /** ↑ runs by itself when a push plan waits (own repos only; never past a commit left for the person). */
+  isPushing: boolean
+  /** Done tasks are archived (as ARCHIVE does, with no question). */
   isArchiving: boolean
   /** Repos (keyOf) counted as company for this switch-on: commit only, never pushed. */
   company: readonly string[]
@@ -46,20 +53,18 @@ export type ProxyScope = {
   hours: number
   startedAt: number
   until: number
-  /** Which switch-on this is (a plan left for the person is tried again after a new START). */
+  /** Which switch-on this is (a plan left for the person is tried again after a switch goes on again). */
   serial: number
 }
 
-/** The panel's choice before START. */
-export type ProxyDraft = { isAllNew: boolean; level: ProxyLevel; isArchiving: boolean; hours: number; own: string[] }
+/** The panel's choices made while every switch is off: the time limit and the repos counted as own. */
+export type ProxyDraft = { hours: number; own: string[] }
 
 /** The time limits the panel offers; 8 h the default. */
 export const PROXY_HOURS: readonly number[] = [2, 8, 24]
 export const PROXY_DEFAULT_HOURS = 8
 /** At most this many files in a commit proxy mode makes; a larger plan is left for the person. */
 export const PROXY_MAX_FILES = 50
-/** The key that turns it on, the one place startProxy is called from. */
-export const PROXY_START_KEY = 'proxy-start'
 /** The log of what proxy mode did, in the manager folder: one line each, read by people only. */
 export const PROXY_LOG_FILE = ['.dispatch', 'proxy.log'] as const
 
@@ -71,7 +76,7 @@ let draft: ProxyDraft | undefined
 let seenNow = 0
 /** It turned itself off at its time limit, not written to the log yet. */
 let isOffUnlogged = false
-/** How many times START was pressed in this module's life. */
+/** How many times a switch went on in this module's life. */
 let starts = 0
 /** A run in progress (one at a time). */
 let isRunning = false
@@ -114,9 +119,9 @@ export const proxySeenNow = (): number => (seenNow === 0 ? Date.now() : seenNow)
 /** The open panel's draft; undefined where it is closed. */
 export const proxyDraft = (): ProxyDraft | undefined => draft
 
-/** The PROXY key: opens the panel with the defaults (nothing is on yet). */
+/** The PROXY key: opens the panel (every switch as it is; off unless the person flipped it). */
 export function openProxyPanel(): void {
-  draft = { isAllNew: false, level: 'push', isArchiving: true, hours: PROXY_DEFAULT_HOURS, own: [] }
+  draft = { hours: active?.hours ?? PROXY_DEFAULT_HOURS, own: [...(active?.own ?? [])] }
 }
 
 export function closeProxyPanel(): void {
@@ -177,34 +182,51 @@ export async function markCompany($: EngineInterface, repo: string): Promise<voi
   shell.settings = { ...shell.settings, [MANAGER_ID]: { ...(shell.settings[MANAGER_ID] ?? {}), companyRepos: [...kept, repo] } }
 }
 
+/** Whether a switch is on in this scope. */
+export const isSwitchOn = (scope: ProxyScope | undefined, which: ProxySwitch): boolean =>
+  scope !== undefined && (which === 'commit' ? scope.isCommitting : which === 'push' ? scope.isPushing : scope.isArchiving)
+
 /**
- * START, pressed in the PROXY panel: the one way proxy mode turns on. Only
- * from that key's own press (its `ui.press` argument names it); anything
- * else is refused. The scope: the draft's.
+ * A switch's press in the PROXY panel: flips that one switch. Only a press
+ * whose element is that switch's key, with the panel open, does anything.
+ * The first switch on starts the time limit (and the company choice) from
+ * the panel; one flipped on later joins it; the last one off turns proxy mode
+ * off. Answers what is on after the press.
  */
-export async function startProxy($: EngineInterface, press: UiPressArgument | undefined): Promise<ProxyScope | undefined> {
-  if (press === undefined || press.element !== PROXY_START_KEY || draft === undefined) return undefined
+export async function flipProxy($: EngineInterface, press: UiPressArgument | undefined, which: ProxySwitch): Promise<ProxyScope | undefined> {
+  if (press === undefined || press.element !== proxySwitchKeyOf(which) || draft === undefined) return proxyNow()
   const now = await nowOf($)
-  const chosen = draft
-  const repos = boardReposOf()
-  active = {
-    tasks: chosen.isAllNew ? undefined : here.board.tasks.map(one => one.id.toLowerCase()),
-    level: chosen.level,
-    isArchiving: chosen.isArchiving,
-    company: repos.filter(isCompanyByDefault).map(keyOf).filter(one => !chosen.own.includes(one)),
-    own: [...chosen.own],
-    hours: chosen.hours,
-    startedAt: now,
-    until: now + chosen.hours * 3_600_000,
-    serial: ++starts,
+  const was = proxyAt(now)
+  const isOn = !isSwitchOn(was, which)
+  const flags = {
+    isCommitting: which === 'commit' ? isOn : (was?.isCommitting ?? false),
+    isPushing: which === 'push' ? isOn : (was?.isPushing ?? false),
+    isArchiving: which === 'archive' ? isOn : (was?.isArchiving ?? false),
   }
-  draft = undefined
+  if (!flags.isCommitting && !flags.isPushing && !flags.isArchiving) {
+    if (was !== undefined) await stopProxy($, `${which} switched off, no switch on`)
+
+    return undefined
+  }
+  if (was === undefined) {
+    const chosen = draft
+    const repos = boardReposOf()
+    active = {
+      ...flags,
+      company: repos.filter(isCompanyByDefault).map(keyOf).filter(one => !chosen.own.includes(one)),
+      own: [...chosen.own],
+      hours: chosen.hours,
+      startedAt: now,
+      until: now + chosen.hours * 3_600_000,
+      serial: ++starts,
+    }
+  } else active = { ...was, ...flags, serial: isOn ? ++starts : was.serial }
   await logLine($, `on: ${scopeTextOf(active)}; until ${new Date(active.until).toISOString()}`)
 
   return active
 }
 
-/** OFF in the pane, or /dispatch proxy off: always allowed (it only takes power away). */
+/** ALL OFF in the pane, the last switch off, or /dispatch proxy off: always allowed (it only takes power away). */
 export async function stopProxy($: EngineInterface, why: string): Promise<boolean> {
   if (active === undefined) return false
   active = undefined
@@ -213,13 +235,14 @@ export async function stopProxy($: EngineInterface, why: string): Promise<boolea
   return true
 }
 
-/** The scope in words, for the pane's row and the log. */
-export function scopeTextOf(scope: ProxyScope): string {
-  const tasks = scope.tasks === undefined ? 'all tasks, also new ones' : `${scope.tasks.length} task${scope.tasks.length === 1 ? '' : 's'}`
-  const level = scope.level === 'push' ? 'commit + push' : 'commit only'
-  const company = scope.level === 'push' && scope.company.length > 0 ? ` (${scope.company.length} company repo${scope.company.length === 1 ? '' : 's'}: commit only)` : ''
+/** The switches that are on, in words ("commit push"), for the PROXY key. */
+export const switchesTextOf = (scope: ProxyScope): string => PROXY_SWITCHES.filter(which => isSwitchOn(scope, which)).join(' ')
 
-  return `${level}${company}${scope.isArchiving ? ' · archive done' : ''} · ${tasks}`
+/** What is on in words, for the pane's row, the log and the reload notice. */
+export function scopeTextOf(scope: ProxyScope): string {
+  const company = scope.isPushing && scope.company.length > 0 ? ` (${scope.company.length} company repo${scope.company.length === 1 ? '' : 's'}: never pushed)` : ''
+
+  return `${switchesTextOf(scope)}${company} · every task, also new ones`
 }
 
 /** The time left, as the pane says it ("7h 42m"). */
@@ -229,19 +252,16 @@ export function leftTextOf(scope: ProxyScope, now: number): string {
   return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`
 }
 
-/** Whether a task is in the scope. */
-export const isInScope = (scope: ProxyScope, id: string): boolean => scope.tasks === undefined || scope.tasks.includes(id.toLowerCase())
-
-/** Whether a repo counts as company under this scope: chosen at START, or marked since (a mark only ever adds). */
+/** Whether a repo counts as company under this scope: chosen when the first switch went on, or marked since (a mark only ever adds). */
 export const isCompanyIn = (scope: ProxyScope, repo: string): boolean => scope.company.includes(keyOf(repo)) || (!scope.own.includes(keyOf(repo)) && isCompanyByDefault(repo))
 
-/** Whether proxy mode would run this key of this task now (the pane tints it). */
-export function proxyCovers(id: string, kind: 'commit' | 'push', repos: readonly string[]): boolean {
+/** Whether proxy mode would run this key now (the pane tints it): its switch on; a push, no company repo. */
+export function proxyCovers(_id: string, kind: 'commit' | 'push', repos: readonly string[]): boolean {
   const scope = proxyNow()
-  if (scope === undefined || !isInScope(scope, id)) return false
-  if (kind === 'commit') return true
+  if (scope === undefined) return false
+  if (kind === 'commit') return scope.isCommitting
 
-  return scope.level === 'push' && !repos.some(repo => isCompanyIn(scope, repo))
+  return scope.isPushing && !repos.some(repo => isCompanyIn(scope, repo))
 }
 
 /** A path proxy mode never commits by itself: a .git* name, CI, or a secrets path. */
@@ -272,9 +292,9 @@ export function commitRefusalOf(parts: readonly AutoPart[]): string | undefined 
   return undefined
 }
 
-/** Why proxy mode leaves a push for the person: the level is commit only, or a repo is company (marked, the company PC, or its remote's owner not one of ownOwners where set). */
+/** Why proxy mode leaves a push for the person: the push switch is off, or a repo is company (marked, the company PC, or its remote's owner not one of ownOwners where set). */
 export function pushRefusalOf(scope: ProxyScope, parts: readonly AutoPart[]): string | undefined {
-  if (scope.level !== 'push') return 'proxy mode is on for commits only'
+  if (!scope.isPushing) return 'the push switch is off'
   const owners = settingList('ownOwners').map(one => one.toLowerCase())
   for (const one of parts) {
     if (isCompanyIn(scope, one.repo)) return `${one.repo} is a company repo: commit only`
@@ -290,7 +310,7 @@ export function pushRefusalOf(scope: ProxyScope, parts: readonly AutoPart[]): st
  * "on" still within its time, proxy mode was on when the mod reloaded (a plugin
  * update, /reload, a restart), and a reload turns it off (its state lives in
  * this module's memory only). Says so, in the log and a toast, so the person
- * knows to press START again. Only told: the log never turns proxy mode on.
+ * knows to turn the switches on again. Only told: the log never turns proxy mode on.
  */
 export async function noticeReload($: EngineInterface): Promise<string | undefined> {
   if (!here.isManager || here.folder === undefined || active !== undefined) return undefined
@@ -299,14 +319,17 @@ export async function noticeReload($: EngineInterface): Promise<string | undefin
     .split(/\r?\n/)
     .filter(line => /^\S+ (on|off): /.test(line))
     .at(-1)
-  const until = last === undefined ? undefined : /^\S+ on: .*; until (\S+)\s*$/.exec(last)?.[1]
+  const on = last === undefined ? null : /^\S+ on: (.*); until (\S+)\s*$/.exec(last)
+  const until = on?.[2]
   if (until === undefined) return undefined
+  // Which switches were on: the words before " (" or " · " (an older line, "commit + push · …", is said as written).
+  const what = (on?.[1] ?? '').split(/ \(| · /)[0] ?? ''
   const end = Date.parse(until)
   const now = await nowOf($)
   if (!Number.isFinite(end) || end <= now) return undefined
-  const said = `off: the mod reloaded (was on until ${until})`
+  const said = `off: the mod reloaded (${what} was on until ${until})`
   await logLine($, said)
-  $.ui.toast('proxy: a reload of the mod turned proxy mode off; press PROXY and START to turn it on again')
+  $.ui.toast(`proxy: a reload of the mod turned every switch off (${what} was on); turn them on again in PROXY`)
 
   return said
 }
@@ -351,7 +374,7 @@ async function runOne($: EngineInterface, scope: ProxyScope, one: Task, kind: 'c
   if (here.checking.has(name)) return false
   const planPath = join(taskFolderOf(one.id), kind === 'commit' ? COMMIT_PLAN_FILE : PUSH_PLAN_FILE)
   const text = (await readText($, planPath)) ?? ''
-  // Once per plan and switch-on: a plan left for the person is tried again only after a new START (its scope may differ).
+  // Once per plan and switch-on: a plan left for the person is tried again only after a switch goes on again.
   const key = `${scope.serial}\n${kind}\n${one.id.toLowerCase()}\n${text}`
   if (tried.has(key)) return false
   tried.add(key)
@@ -403,18 +426,18 @@ async function passOf($: EngineInterface): Promise<void> {
     for (const one of [...here.board.tasks]) {
       const scope = await isOn()
       if (scope === undefined) return
-      if (!isInScope(scope, one.id) || !isGitReady(one) || heldCountOf(one.id) > 0) continue
+      if (!isGitReady(one) || heldCountOf(one.id) > 0) continue
       if (scope.isArchiving && (await archiveByProxy($, one))) continue
       const plans = here.board.plans?.[one.id]
       if (plans === undefined) continue
       const repos = here.board.repoLists?.[one.id] ?? (here.board.repos[one.id] === undefined ? [] : [here.board.repos[one.id] as string])
       if (repos.length === 0) continue
       let isCommitted = false
-      if (plans.commit) isCommitted = await runOne($, scope, one, 'commit', repos)
+      if (plans.commit && scope.isCommitting) isCommitted = await runOne($, scope, one, 'commit', repos)
       // A push only where no commit plan waits, or its commit just ran: never past a commit left for the person.
       const after = await isOn()
       if (after === undefined) return
-      if (plans.push && (!plans.commit || isCommitted)) await runOne($, after, one, 'push', repos)
+      if (plans.push && after.isPushing && (!plans.commit || isCommitted)) await runOne($, after, one, 'push', repos)
     }
   } finally {
     isRunning = false

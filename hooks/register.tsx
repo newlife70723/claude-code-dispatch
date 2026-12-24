@@ -131,13 +131,13 @@ export const register: Register = on => {
 
       return { text: `Executor sessions read their repos' CLAUDE.md: ${word} (from the next start of each; ${REPO_MD_ENV} in executor-settings.json).` }
     }
-    // /dispatch proxy [off]: says whether proxy mode is on, or turns it off. Nothing here turns it on: only START in the pane's PROXY panel (README, Proxy mode).
+    // /dispatch proxy [off]: says which switches are on, or turns them all off. Nothing here turns one on: only its own press in the pane's PROXY panel (README, Proxy mode).
     const proxy = /^proxy\b\s*(.*)$/i.exec(args)
     if (proxy !== null) {
       const word = (proxy[1] ?? '').trim().toLowerCase()
       if (word === 'off') return { text: (await stopProxy($, 'by /dispatch proxy off')) ? 'Proxy mode is off.' : 'Proxy mode was not on.' }
       const scope = proxyNow()
-      const how = 'Only START in the PROXY panel of the DISPATCH pane turns it on, pressed by you; /dispatch proxy off turns it off.'
+      const how = 'Only a switch in the PROXY panel of the DISPATCH pane turns it on, pressed by you; /dispatch proxy off turns every switch off.'
 
       return { text: scope === undefined ? `Proxy mode is off. ${how}` : `Proxy mode is on: ${scopeTextOf(scope)}; ${leftTextOf(scope, proxySeenNow())} left. ${how}` }
     }

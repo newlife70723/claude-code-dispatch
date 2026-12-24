@@ -171,7 +171,7 @@ async function proxyPanelText($: Parameters<Parameters<typeof test>[1]>[0]): Pro
   // The PROXY panel is in SETTINGS (0.1.22).
   await viewTo($, 's', TALL)
   let pane = await $.ui.mount(TALL)
-  if ((await pane.findAll({ type: 'Button', key: 'proxy-start' }) as unknown[]).length === 0) {
+  if ((await pane.findAll({ type: 'Button', key: 'proxy-cancel' }) as unknown[]).length === 0) {
     await pane.press({ key: 'proxy' })
     for (let turn = 0; turn < 10; turn++) await settled()
     await pane.unmount()
@@ -346,7 +346,7 @@ test('ACCEPT and SYNC (pure): only the press of their own key does anything; no 
   files.set('/Mgr/network.json', JSON.stringify({ ...SETUP, machines: SETUP.machines.map(one => (one.id === 'company' ? { ...one, company: false } : one)) }))
   await readRoles(fake, false)
   expect(isSelfCompany()).toBe(true)
-  for (const press of [undefined, { element: 'map' }, { element: SYNC_KEY }, { element: 'proxy-start' }]) expect(await acceptRoles(fake, press as never)).toBe(false)
+  for (const press of [undefined, { element: 'map' }, { element: SYNC_KEY }, { element: 'proxy-switch-commit' }]) expect(await acceptRoles(fake, press as never)).toBe(false)
   expect(isSelfCompany()).toBe(true)
   expect(await acceptRoles(fake, { element: ACCEPT_KEY } as never)).toBe(true)
   expect(isSelfCompany()).toBe(false)
@@ -1050,7 +1050,8 @@ test('0.1.21: the mod\'s own words are English: no CJK in anything the DISPATCH 
   await settings.unmount()
   words.push(...(await wordsOf(TALL)))
   expect(words.join('\n')).toContain('Set once, rarely touched')
-  expect(words.join('\n')).toContain(' START ')
+  expect(words.join('\n')).toContain(' CLOSE ')
+  expect(words.join('\n')).toContain(' ●  off ')
   expect(words.join('\n')).toContain('[⤢ Expand]')
   expect(words.flatMap(one => [...one].filter(char => CJK.test(char)))).toEqual([])
 })
@@ -1097,19 +1098,19 @@ test('0.1.22: SETTINGS: a gear in pixel art (10 × 10 pixels, so four figures fi
   const boxes = (await pane.findAll({ type: 'Box' })).map(one => one.key ?? '')
   for (const key of ['settings-heading', 'manager-row', 'folder-box']) expect(boxes).toContain(key)
   for (const key of ['map-block-box', 'notes', 'work']) expect(boxes).not.toContain(key)
-  // PROXY opens its panel; START turns it on; the ON bar and OFF stay in SETTINGS.
+  // PROXY opens its panel; a switch turns it on; the ON bar and OFF stay in SETTINGS.
   await pane.press({ key: 'proxy' })
   for (let turn = 0; turn < 10; turn++) await settled()
   await pane.unmount()
   pane = await $.ui.mount(TALL)
-  await pane.press({ key: 'proxy-start' })
+  await pane.press({ key: 'proxy-switch-commit' })
   for (let turn = 0; turn < 10; turn++) await settled()
   await pane.unmount()
   expect(await boxesOf()).toContain('proxy-on')
   // DISPATCH: the PROXY ON line, no OFF there; its press shows SETTINGS.
   await viewTo($, 'd', TALL)
   pane = await $.ui.mount(TALL)
-  expect(((await pane.find({ type: 'Box', key: 'proxy-indicator' })) as { text?: string } | undefined)?.text).toMatch(/^ PROXY ON · 8h 00m left · SETTINGS › $/)
+  expect(((await pane.find({ type: 'Box', key: 'proxy-indicator' })) as { text?: string } | undefined)?.text).toMatch(/^ PROXY · commit · 8h 00m left · SETTINGS › $/)
   expect(await pane.findAll({ type: 'Button', key: 'proxy-off' })).toHaveLength(0)
   await pane.press({ key: 'proxy-indicator-key' })
   for (let turn = 0; turn < 10; turn++) await settled()

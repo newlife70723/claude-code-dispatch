@@ -1,8 +1,13 @@
-// Proxy mode's tests (README, Proxy mode): only START turns it on; its scope, its time limit, its rules; the checks of a
+// Proxy mode's tests (README, Proxy mode): only a switch's own press turns it on (0.1.43: commit, push, archive); its scope, its time limit, its rules; the checks of a
 // press still run; done tasks archived. The shared engine and git stand-ins are in helpers.ts.
 
 import { expect } from 'claude-code/testing'
-import { PROXY_START_KEY, commitRefusalOf, openProxyPanel, proxyAt, proxyPathProblemOf, startProxy, stopProxy } from '../hooks/core/proxy'
+import { commitRefusalOf, flipProxy, openProxyPanel, proxyAt, proxyPathProblemOf, proxySwitchKeyOf, stopProxy } from '../hooks/core/proxy'
+
+/** The three switches' keys. */
+const COMMIT = 'proxy-switch-commit'
+const PUSH = 'proxy-switch-push'
+const ARCHIVE = 'proxy-switch-archive'
 import type { CheckStandIn, Files, WorktreeWorld } from './helpers'
 import { test, RUN, PANE as SMALL_PANE, viewTo, engine, briefFiles, settled, pinsOf, planGit, boxTextOf, worktreeGit } from './helpers'
 
@@ -114,7 +119,7 @@ const press = async ($: Parameters<Parameters<typeof test>[1]>[0], ...keys: stri
 
 const gitRuns = (w: World): string[] => w.calls.map(one => one.argv.filter((part, at, all) => part !== '-c' && all[at - 1] !== '-c').slice(1, 2).join(''))
 
-test('proxy mode is only turned on by START in the pane: a state written to the store, dispatch.json, a task folder or a report, /dispatch proxy on, and the PROXY key alone turn nothing on; a plan waits for the person', async ($, on) => {
+test('proxy mode is only turned on by a switch in the pane: a state written to the store, dispatch.json, a task folder or a report, /dispatch proxy on, and the PROXY key alone turn nothing on; a plan waits for the person', async ($, on) => {
   const w = world($, on)
   w.files.set(`${DIR}\\commit-plan.json`, JSON.stringify(PLAN))
   // Forged: every place a session could write.
@@ -127,18 +132,18 @@ test('proxy mode is only turned on by START in the pane: a state written to the 
   await settled()
   await w.look()
   const said = await $.command.run({ command: 'dispatch', args: 'proxy on', ...RUN })
-  expect(said?.text).toContain('Proxy mode is off. Only START in the PROXY panel of the DISPATCH pane turns it on')
+  expect(said?.text).toContain('Proxy mode is off. Only a switch in the PROXY panel of the DISPATCH pane turns it on')
   await w.look()
   // The PROXY key opens the panel; nothing is on yet.
   await press($, 'proxy')
   await w.look()
   {
     const pane = await $.ui.mount(PANE)
-    expect(await pane.findAll({ type: 'Button', key: 'proxy-start' })).toHaveLength(1)
+    for (const key of [COMMIT, PUSH, ARCHIVE]) expect(await pane.findAll({ type: 'Button', key })).toHaveLength(1)
     expect(await pane.findAll({ type: 'Box', key: 'proxy-on' })).toHaveLength(0)
     await pane.unmount()
   }
-  // CANCEL: closed, still off.
+  // CLOSE: closed, still off.
   await press($, 'proxy-cancel')
   await w.look()
   expect(gitRuns(w)).not.toContain('commit')
@@ -150,17 +155,19 @@ test('proxy mode is only turned on by START in the pane: a state written to the 
   expect(w.files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('Only the person turns proxy mode on, in the pane')
 })
 
-test('macOS: with START pressed, a waiting commit plan is committed with no question, through the plan checks; then its push plan is pushed (tried with --dry-run first); the manager is told "by proxy", the log keeps each line, the card says ✓ auto, the pane shows PROXY ON with the scope and the time left', async ($, on) => {
+test('macOS: with the commit, push and archive switches on, a waiting commit plan is committed with no question, through the plan checks; then its push plan is pushed (tried with --dry-run first); the manager is told "by proxy", the log keeps each line, the card says ✓ auto, the pane shows PROXY ON with the scope and the time left', async ($, on) => {
   const w = world($, on, { mac: true })
   await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
   await settled()
-  await press($, 'proxy', 'proxy-start')
+  await press($, 'proxy', COMMIT, PUSH, ARCHIVE)
   {
     const pane = await $.ui.mount(PANE)
     const row = ((await pane.find({ type: 'Box', key: 'proxy-on' })) as { text?: string } | undefined)?.text ?? ''
-    expect(row).toMatch(/^ PROXY ON · 8h 00m left +OFF $/)
+    expect(row).toMatch(/^ PROXY · commit push archive · 8h 00m left +OFF $/)
     const area = ((await pane.find({ type: 'Box', key: 'proxy-on-area' })) as { text?: string } | undefined)?.text ?? ''
-    expect(area).toContain(' commit + push · archive done · 1 task')
+    expect(area).toContain(' commit push archive · every task, also new ones')
+    // Each switch on: amber, the knob at the right.
+    expect(((await pane.findAll({ type: 'Text' })) as unknown as { text?: string }[]).filter(one => one.text === ' on  ● ')).toHaveLength(3)
     expect(await pane.findAll({ type: 'Button', key: 'proxy' })).toHaveLength(0)
     await pane.unmount()
   }
@@ -176,7 +183,8 @@ test('macOS: with START pressed, a waiting commit plan is committed with no ques
   ])
   expect(w.submitted).toEqual(['[hand-off-repos] committed c0ffee1 "Reports-given count" (by proxy, not pushed)', '[hand-off-repos] pushed main to origin (by proxy)'])
   const log = w.files.get('/Mgr/.dispatch/proxy.log') ?? ''
-  expect(log).toMatch(/^\S+ on: commit \+ push · archive done · 1 task; until /)
+  // One line for each switch turned on; the time started with the first.
+  expect(log).toMatch(/^\S+ on: commit · every task, also new ones; until (\S+)\n\S+ on: commit push · every task, also new ones; until \1\n\S+ on: commit push archive · every task, also new ones; until \1\n/)
   expect(log).toContain(' commit hand-off-repos: committed c0ffee1 (plan /Mgr/tasks/hand-off-repos/commit-plan.json)')
   expect(log).toContain(' push hand-off-repos: pushed main to origin (plan /Mgr/tasks/hand-off-repos/push-plan.json)')
   {
@@ -184,7 +192,7 @@ test('macOS: with START pressed, a waiting commit plan is committed with no ques
     await viewTo($, 'd')
     const pane = await $.ui.mount(PANE)
     expect(await boxTextOf(pane, 'hand-off-repos')).toMatch(/^ ✓ auto ↑ /)
-    expect(((await pane.find({ type: 'Box', key: 'proxy-indicator' })) as { text?: string } | undefined)?.text).toMatch(/^ PROXY ON · \d+h \d\dm left · SETTINGS › $/)
+    expect(((await pane.find({ type: 'Box', key: 'proxy-indicator' })) as { text?: string } | undefined)?.text).toMatch(/^ PROXY · commit push archive · \d+h \d\dm left · SETTINGS › $/)
     expect(await pane.findAll({ type: 'Box', key: 'proxy-on' })).toHaveLength(0)
     await pane.press({ key: 'proxy-indicator-key' })
     for (let turn = 0; turn < 10; turn++) await settled()
@@ -192,7 +200,7 @@ test('macOS: with START pressed, a waiting commit plan is committed with no ques
   }
   // OFF: at once; a new plan waits for the person again.
   await press($, 'proxy-off')
-  expect(w.files.get('/Mgr/.dispatch/proxy.log')).toMatch(/ off: OFF pressed\n$/)
+  expect(w.files.get('/Mgr/.dispatch/proxy.log')).toMatch(/ off: ALL OFF pressed\n$/)
   w.state.changes = ['README.md']
   w.files.set('/Mgr/tasks/hand-off-repos/commit-plan.json', JSON.stringify({ ...PLAN, repo: '/Users/me/claude-code-hand-off', head: 'c0ffee1234567890c0ffee1234567890c0ffee12', files: ['README.md'], hashes: pinsOf(['README.md']) }))
   await w.look()
@@ -203,25 +211,29 @@ test('the time limit: 8 hours by default (2 or 24 chosen in the panel), then it 
   const w = world($, on, { mac: true })
   await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
   await settled()
-  await press($, 'proxy', 'proxy-time-2', 'proxy-start')
+  await press($, 'proxy', 'proxy-time-2', COMMIT)
   expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toContain('2h 00m left')
+  // A switch turned on later joins the same time.
+  await w.setNow(1_000_000_000 + 3_600_000)
+  await press($, PUSH)
+  expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toContain('commit push · every task, also new ones; 1h 00m left')
   await w.setNow(1_000_000_000 + 2 * 3_600_000)
   w.files.set('/Mgr/tasks/hand-off-repos/commit-plan.json', JSON.stringify({ ...PLAN, repo: '/Users/me/claude-code-hand-off' }))
   await w.look()
   expect(gitRuns(w)).not.toContain('commit')
   expect(w.files.get('/Mgr/.dispatch/proxy.log')).toContain(' off: time limit reached\n')
   expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toMatch(/^Proxy mode is off\./)
-  // On again: 8 h by default.
+  // On again, the panel opened afresh: 8 h by default.
   await w.setNow(2_000_000_000)
-  await press($, 'proxy', 'proxy-start')
+  await press($, 'proxy-cancel', 'proxy', COMMIT)
   expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toContain('8h 00m left')
 })
 
-test('Windows, the scope: the company PC counts every repo as company (commit only, never pushed) unless unmarked in the panel for this switch-on; commit only leaves a push plan for the person; a task outside the tasks chosen is not run; "all, also new" takes new ones', async ($, on) => {
+test('Windows, the switches and the scope: the company PC counts every repo as company (never pushed) unless unmarked in the panel while every switch is off; the push switch off leaves a push plan for the person; every task is covered, also one made later', async ($, on) => {
   const w = world($, on)
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
-  await press($, 'proxy', 'proxy-start')
+  await press($, 'proxy', COMMIT, PUSH)
   w.files.set(`${DIR}\\commit-plan.json`, JSON.stringify(PLAN))
   w.files.set(`${DIR}\\push-plan.json`, JSON.stringify({ repo: PLAN.repo, branch: 'main', remote: 'origin' }))
   await w.look()
@@ -229,57 +241,76 @@ test('Windows, the scope: the company PC counts every repo as company (commit on
   expect(gitRuns(w)).not.toContain('push')
   expect(w.toasts.at(-1)).toBe('proxy: hand-off-repos: not pushed by proxy (left for you): C:\\Users\\me\\claude-code-hand-off is a company repo: commit only')
   expect(w.files.get(`${DIR}\\push-plan.json`)).not.toContain('"done"')
-  // Unmarked for this switch-on: own, pushed.
-  await press($, 'proxy-off', 'proxy')
+  // Every switch off (the panel stays open): the repos can be unmarked.
+  await press($, 'proxy-off')
   {
     const pane = await $.ui.mount(PANE)
     const texts = ((await pane.findAll({ type: 'Text' })) as unknown as { text?: string }[]).map(one => one.text ?? '')
     expect(texts.some(text => text.includes('claude-code-hand-off'))).toBe(true)
     // Two repos on the board (CA-graphmail names none), both company here.
     expect(texts.filter(text => text === ' company ')).toHaveLength(2)
+    expect(texts.filter(text => text === ' ●  off ')).toHaveLength(3)
     await pane.unmount()
   }
-  await press($, 'proxy-repo-key-1', 'proxy-start')
+  await press($, 'proxy-repo-key-1', COMMIT, PUSH)
   await w.look()
   expect(gitRuns(w)).toContain('push')
-  // Commit only: a push plan waits for the person.
-  await press($, 'proxy-off', 'proxy', 'proxy-repo-key-1', 'proxy-level-commit', 'proxy-start')
+  // The push switch off, commit still on: a push plan waits for the person.
+  await press($, PUSH)
   w.state.ahead = 1
   w.files.set(`${DIR}\\push-plan.json`, JSON.stringify({ repo: PLAN.repo, branch: 'main', remote: 'origin', note: 'second' }))
   const pushes = w.calls.filter(one => one.argv[1] === 'push').length
+  const toasts = w.toasts.length
   await w.look()
   expect(w.calls.filter(one => one.argv[1] === 'push')).toHaveLength(pushes)
-  expect(w.toasts.at(-1)).toBe('proxy: hand-off-repos: not pushed by proxy (left for you): proxy mode is on for commits only')
-  // A task made after START is outside "the 3 now".
-  await press($, 'proxy-off', 'proxy', 'proxy-start')
+  expect(w.files.get(`${DIR}\\push-plan.json`)).not.toContain('"done"')
+  // Not even tried: no toast, no ✗ on the card (a switch that is off is as before proxy mode).
+  expect(w.toasts.slice(toasts).filter(one => one.includes('push'))).toEqual([])
+  // A task made after the switch went on is covered.
   w.files.set('C:\\Mgr\\tasks.md', `${w.files.get('C:\\Mgr\\tasks.md') ?? ''}\n| new-one | done | C:\\Users\\me\\claude-code-hand-off | - | 2026-12-21 |`)
   w.files.set('C:\\Mgr\\tasks\\new-one\\brief.md', '# new-one\n\n- Repo / worktree: C:\\Users\\me\\claude-code-hand-off\n- Branch: main\n')
   w.files.set('C:\\Mgr\\tasks\\new-one\\commit-plan.json', JSON.stringify({ ...PLAN, head: 'c0ffee1234567890c0ffee1234567890c0ffee12', files: ['a.ts'], hashes: pinsOf(['a.ts']) }))
   w.state.changes = ['a.ts']
   const commits = w.calls.filter(one => one.argv.includes('commit')).length
   await w.look()
-  expect(w.calls.filter(one => one.argv.includes('commit'))).toHaveLength(commits)
-  // "all, also new": taken.
-  await press($, 'proxy-off', 'proxy', 'proxy-tasks-new', 'proxy-start')
-  await w.look()
   expect(w.calls.filter(one => one.argv.includes('commit'))).toHaveLength(commits + 1)
   expect(w.submitted.at(-1)).toBe('[new-one] committed c0ffee1 "Reports-given count" (by proxy, not pushed)')
+  // The commit switch off too, push turned on alone: a waiting commit plan is left for the person, and its push never runs past it.
+  await press($, COMMIT, PUSH)
+  w.files.set('C:\\Mgr\\tasks\\new-one\\commit-plan.json', JSON.stringify({ ...PLAN, head: 'c0ffee1234567890c0ffee1234567890c0ffee12', files: ['b.ts'], hashes: pinsOf(['b.ts']) }))
+  w.files.set('C:\\Mgr\\tasks\\new-one\\push-plan.json', JSON.stringify({ repo: PLAN.repo, branch: 'main', remote: 'origin' }))
+  w.state.changes = ['b.ts']
+  const before = { commits: w.calls.filter(one => one.argv.includes('commit')).length, pushes: w.calls.filter(one => one.argv[1] === 'push').length }
+  await w.look()
+  expect(w.calls.filter(one => one.argv.includes('commit'))).toHaveLength(before.commits)
+  expect(w.calls.filter(one => one.argv[1] === 'push')).toHaveLength(before.pushes)
 })
 
-test('startProxy (pure): only a press whose element is START turns it on, with the panel open; then it lasts its hours to the millisecond', async () => {
+test('flipProxy (pure): only a press whose element is that switch\'s key flips it, with the panel open; each switch on or off by itself; the first one on starts the time, a later one joins it; the last one off turns it off; it lasts its hours to the millisecond', async () => {
   const at = 5_000_000
   const fake = { clock: { now: async () => at }, fs: { write: async () => undefined, read: async () => '' } } as never
   // No panel open: nothing.
-  expect(await startProxy(fake, { element: PROXY_START_KEY } as never)).toBeUndefined()
+  expect(await flipProxy(fake, { element: proxySwitchKeyOf('commit') } as never, 'commit')).toBeUndefined()
   openProxyPanel()
-  // No press, or another key's: nothing.
-  expect(await startProxy(fake, undefined)).toBeUndefined()
-  expect(await startProxy(fake, { element: 'proxy' } as never)).toBeUndefined()
+  // No press, another key's, or another switch's: nothing.
+  expect(await flipProxy(fake, undefined, 'commit')).toBeUndefined()
+  expect(await flipProxy(fake, { element: 'proxy' } as never, 'commit')).toBeUndefined()
+  expect(await flipProxy(fake, { element: proxySwitchKeyOf('push') } as never, 'commit')).toBeUndefined()
   expect(proxyAt(at)).toBeUndefined()
-  const scope = await startProxy(fake, { element: PROXY_START_KEY } as never)
-  expect(scope?.level).toBe('push')
-  expect(scope?.isArchiving).toBe(true)
-  expect(scope?.until).toBe(at + 8 * 3_600_000)
+  const commit = await flipProxy(fake, { element: proxySwitchKeyOf('commit') } as never, 'commit')
+  expect([commit?.isCommitting, commit?.isPushing, commit?.isArchiving]).toEqual([true, false, false])
+  expect(commit?.until).toBe(at + 8 * 3_600_000)
+  const both = await flipProxy(fake, { element: proxySwitchKeyOf('push') } as never, 'push')
+  expect([both?.isCommitting, both?.isPushing, both?.isArchiving]).toEqual([true, true, false])
+  expect(both?.until).toBe(at + 8 * 3_600_000)
+  // Commit off, push stays on by itself.
+  const push = await flipProxy(fake, { element: proxySwitchKeyOf('commit') } as never, 'commit')
+  expect([push?.isCommitting, push?.isPushing, push?.isArchiving]).toEqual([false, true, false])
+  // The last one off: off.
+  expect(await flipProxy(fake, { element: proxySwitchKeyOf('push') } as never, 'push')).toBeUndefined()
+  expect(proxyAt(at)).toBeUndefined()
+  const archive = await flipProxy(fake, { element: proxySwitchKeyOf('archive') } as never, 'archive')
+  expect([archive?.isCommitting, archive?.isPushing, archive?.isArchiving]).toEqual([false, false, true])
   expect(proxyAt(at + 8 * 3_600_000 - 1)).toBeDefined()
   expect(proxyAt(at + 8 * 3_600_000)).toBeUndefined()
   // Once off, it stays off: past its time nothing turns it back on.
@@ -305,7 +336,7 @@ test('a plan the rules refuse, or a failing check, stops proxy mode for that pla
   w.files.set('/Mgr/tasks/hand-off-repos/brief.md', '# hand-off-repos\n\n- Repo / worktree: /Users/me/claude-code-hand-off\n- Branch: main\n- Checks: npx tsc --noEmit\n')
   await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
   await settled()
-  await press($, 'proxy', 'proxy-start')
+  await press($, 'proxy', COMMIT, PUSH, ARCHIVE)
   // A .github path: refused by the rules, no check run.
   w.state.changes = ['.github/workflows/ci.yml']
   w.files.set('/Mgr/tasks/hand-off-repos/commit-plan.json', JSON.stringify({ ...PLAN, repo: '/Users/me/claude-code-hand-off', files: ['.github/workflows/ci.yml'], hashes: pinsOf(['.github/workflows/ci.yml']) }))
@@ -338,7 +369,7 @@ test('a plan the rules refuse, or a failing check, stops proxy mode for that pla
   expect(w.asked).toHaveLength(0)
 })
 
-test('archive by proxy: a done task with an Outcome line, no executor working and no plan waiting is archived as ARCHIVE does, with no question; not done, no Outcome, archive switched off in the panel, outside the scope or past the time limit: not archived', async ($, on) => {
+test('archive by proxy: a done task with an Outcome line, no executor working and no plan waiting is archived as ARCHIVE does, with no question, also one made later; not done, no Outcome, the archive switch off or past the time limit: not archived', async ($, on) => {
   const w = world($, on)
   const brief = '# hand-off-repos\n\n- Repo / worktree: C:\\Users\\me\\claude-code-hand-off\n- Branch: main\n'
   const outcome = `${brief}- Outcome: Hand-off notes per repo\n`
@@ -348,33 +379,33 @@ test('archive by proxy: a done task with an Outcome line, no executor working an
   const isArchived = (id = 'hand-off-repos'): boolean => (w.files.get('C:\\Mgr\\archive.md') ?? '').includes(`| ${id} |`)
   // No Outcome line: not archived.
   w.files.set(`${DIR}\\brief.md`, brief)
-  await press($, 'proxy', 'proxy-start')
+  await press($, 'proxy', COMMIT, PUSH, ARCHIVE)
   await w.look()
   expect(isArchived()).toBe(false)
   // Not done (CA-graphmail needs you), with an Outcome: not archived.
   w.files.set('C:\\Mgr\\tasks\\CA-graphmail\\brief.md', '# CA-graphmail\n\n- Repo / worktree: E:\\wt\\CA-be\n- Outcome: rotated\n')
   await w.look()
   expect(isArchived('CA-graphmail')).toBe(false)
-  // Archive switched off at START: not archived.
+  // The archive switch off (commit and push still on): not archived.
   w.files.set(`${DIR}\\brief.md`, outcome)
-  await press($, 'proxy-off', 'proxy', 'proxy-archive-off', 'proxy-start')
+  await press($, ARCHIVE)
   await w.look()
   expect(isArchived()).toBe(false)
   // Past the time limit: not archived.
   w.files.set(`${DIR}\\brief.md`, brief)
-  await press($, 'proxy-off', 'proxy', 'proxy-time-2', 'proxy-start')
+  await press($, 'proxy-off', 'proxy-time-2', ARCHIVE)
   await w.setNow(1_000_000_000 + 2 * 3_600_000)
   w.files.set(`${DIR}\\brief.md`, outcome)
   await w.look()
   expect(isArchived()).toBe(false)
-  // Outside the scope: a task made after START ("the 3 now" chosen) is not archived; hand-off-repos, in it, is: no question, the manager told "by proxy".
+  // The archive switch on again: hand-off-repos is archived, and so is a task made after it went on: no question, the manager told "by proxy".
   w.files.set(`${DIR}\\brief.md`, brief)
-  await press($, 'proxy', 'proxy-start')
+  await press($, ARCHIVE)
   w.files.set('C:\\Mgr\\tasks.md', `${w.files.get('C:\\Mgr\\tasks.md') ?? ''}\n| late-one | done | C:\\Users\\me\\claude-code-hand-off | - | 2026-12-21 |`)
   w.files.set('C:\\Mgr\\tasks\\late-one\\brief.md', '# late-one\n\n- Outcome: done late\n')
   w.files.set(`${DIR}\\brief.md`, outcome)
   await w.look()
-  expect(isArchived('late-one')).toBe(false)
+  expect(isArchived('late-one')).toBe(true)
   expect(isArchived()).toBe(true)
   expect(w.asked).toHaveLength(0)
   expect(w.files.get('C:\\Mgr\\archive.md')).toContain('| hand-off-repos |')
@@ -389,7 +420,7 @@ test('archive by proxy: a done task with an Outcome line, no executor working an
   }
 })
 
-test('0.1.22: proxy mode is in SETTINGS, above the FOLDER panel, not among the tasks: PROXY on the manager row (no ≡ MAP key since 0.1.21); PROXY opens its panel there; START turns PROXY into the amber ON bar with OFF, the scope under it; DISPATCH has neither PROXY nor FOLDER, only the PROXY ON line while it is on', async ($, on) => {
+test('0.1.22: proxy mode is in SETTINGS, above the FOLDER panel, not among the tasks: PROXY on the manager row (no ≡ MAP key since 0.1.21); PROXY opens its panel there; a switch turns PROXY into the amber ON bar with OFF, the scope under it; DISPATCH has neither PROXY nor FOLDER, only the PROXY ON line while it is on', async ($, on) => {
   const w = world($, on)
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
@@ -425,9 +456,9 @@ test('0.1.22: proxy mode is in SETTINGS, above the FOLDER panel, not among the t
   await press($, 'proxy')
   seen = await look()
   expect(before(seen.boxes, 'manager-row', 'proxy-panel') && before(seen.boxes, 'proxy-panel', 'folder-box')).toBe(true)
-  await press($, 'proxy-start')
+  await press($, COMMIT)
   seen = await look()
-  expect(seen.row).toMatch(/^ PROXY ON · 8h 00m left +OFF $/)
+  expect(seen.row).toMatch(/^ PROXY · commit · 8h 00m left +OFF $/)
   expect(before(seen.boxes, 'proxy-on-area', 'folder-box')).toBe(true)
   expect(seen.keys).not.toMatch(/PROXY|MAP/)
   expect(seen.maps).toBe(0)
@@ -459,7 +490,7 @@ test('macOS, worktrees by proxy: a commit in the executor\'s worktree and its pu
   const w = world($, on, { mac: true, worktrees: trees })
   await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
   await settled()
-  await press($, 'proxy', 'proxy-start')
+  await press($, 'proxy', COMMIT, PUSH, ARCHIVE)
   plans(w)
   await w.look()
   expect(w.asked).toHaveLength(0)
@@ -485,7 +516,7 @@ test('a worktree of a company repo by proxy: committed, its push left for the pe
   const w = world($, on, { mac: true, worktrees: trees, dispatch: JSON.stringify({ folder: '/Mgr', settings: { manager: { companyRepos: [base] } } }) })
   await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
   await settled()
-  await press($, 'proxy', 'proxy-start')
+  await press($, 'proxy', COMMIT, PUSH, ARCHIVE)
   w.files.set('/Mgr/tasks/hand-off-repos/commit-plan.json', JSON.stringify({ ...PLAN, repo: wt, branch: 'worktree-wt1', head: start, files: ['hooks/register.tsx'], hashes: pinsOf(['hooks/register.tsx']) }))
   w.files.set('/Mgr/tasks/hand-off-repos/push-plan.json', JSON.stringify({ repo: wt, branch: 'worktree-wt1', remote: 'origin', into: 'main' }))
   await w.look()
@@ -501,9 +532,10 @@ test('0.1.42: proxy mode on when the mod reloads is said, in proxy.log and a toa
   await settled()
   await w.look()
   const log = w.files.get('C:\\Mgr\\.dispatch\\proxy.log') ?? ''
-  expect(log).toMatch(/ off: the mod reloaded \(was on until 2099-01-01T00:00:00\.000Z\)\n$/)
+  // An older line ("commit + push · 3 tasks") is named as written.
+  expect(log).toMatch(/ off: the mod reloaded \(commit \+ push was on until 2099-01-01T00:00:00\.000Z\)\n$/)
   expect(log.match(/the mod reloaded/g)).toHaveLength(1)
-  expect(w.toasts.some(one => one.includes('a reload of the mod turned proxy mode off'))).toBe(true)
+  expect(w.toasts).toContain('proxy: a reload of the mod turned every switch off (commit + push was on); turn them on again in PROXY')
   // Only told: still off.
   expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toMatch(/^Proxy mode is off\./)
   // The manager's rules say so.
@@ -519,4 +551,17 @@ test('0.1.42: no reload notice where proxy.log ends with an "off" line or its "o
   await w.look()
   expect(w.files.get('C:\\Mgr\\.dispatch\\proxy.log')).toBe(was)
   expect(w.toasts.some(one => one.includes('reload'))).toBe(false)
+})
+
+test('0.1.43: a reload names the switches that were on, from a line of the switches', async ($, on) => {
+  const w = world($, on)
+  w.files.set('C:\\Mgr\\.dispatch\\proxy.log', '2026-12-21T00:00:00.000Z on: commit push (1 company repo: never pushed) · every task, also new ones; until 2099-01-01T00:00:00.000Z\n')
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await w.look()
+  expect(w.files.get('C:\\Mgr\\.dispatch\\proxy.log')).toMatch(/ off: the mod reloaded \(commit push was on until 2099-01-01T00:00:00\.000Z\)\n$/)
+  expect(w.toasts).toContain('proxy: a reload of the mod turned every switch off (commit push was on); turn them on again in PROXY')
+  expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toMatch(/^Proxy mode is off\./)
+  // The manager's rules name the switches.
+  expect(w.files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('three switches, commit, push and archive, each on or off by itself')
 })
