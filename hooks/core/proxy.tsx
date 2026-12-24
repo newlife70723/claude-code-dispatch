@@ -285,7 +285,33 @@ export function pushRefusalOf(scope: ProxyScope, parts: readonly AutoPart[]): st
   return undefined
 }
 
-/** One line in the manager folder's proxy.log (time, what); never read by the mod to decide anything. */
+/**
+ * At the mod's start in the manager: where proxy.log's last on / off line is an
+ * "on" still within its time, proxy mode was on when the mod reloaded (a plugin
+ * update, /reload, a restart), and a reload turns it off (its state lives in
+ * this module's memory only). Says so, in the log and a toast, so the person
+ * knows to press START again. Only told: the log never turns proxy mode on.
+ */
+export async function noticeReload($: EngineInterface): Promise<string | undefined> {
+  if (!here.isManager || here.folder === undefined || active !== undefined) return undefined
+  const text = (await readText($, join(here.folder, ...PROXY_LOG_FILE))) ?? ''
+  const last = text
+    .split(/\r?\n/)
+    .filter(line => /^\S+ (on|off): /.test(line))
+    .at(-1)
+  const until = last === undefined ? undefined : /^\S+ on: .*; until (\S+)\s*$/.exec(last)?.[1]
+  if (until === undefined) return undefined
+  const end = Date.parse(until)
+  const now = await nowOf($)
+  if (!Number.isFinite(end) || end <= now) return undefined
+  const said = `off: the mod reloaded (was on until ${until})`
+  await logLine($, said)
+  $.ui.toast('proxy: a reload of the mod turned proxy mode off; press PROXY and START to turn it on again')
+
+  return said
+}
+
+/** One line in the manager folder's proxy.log (time, what); never read by the mod to decide anything (noticeReload only tells). */
 async function logLine($: EngineInterface, text: string): Promise<void> {
   if (here.folder === undefined) return
   const path = join(here.folder, ...PROXY_LOG_FILE)

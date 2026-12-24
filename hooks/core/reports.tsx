@@ -4,6 +4,7 @@ import { dirOf, isRunningRow, nextOf, personNamesOf, rowOfNext, setTaskStatus, S
 import { readText } from './config'
 import { CTX_FILE, DELIVERED, GIVEN_FILE, HELD, HELD_CAP, MAIL_GLYPH, RETRY_MS, SENT_REF_NUMBER, here } from './constants'
 import { openTrustWindow } from './delete'
+import { publishMarks } from './marks'
 import { firstLineOf } from './plans'
 import { countOf, inRefTurn, keepSent, refLineOf, reportNumberOf, seeRef, sendNote, sentRefs, writeRefLine } from './refs'
 import { conversationPathOf, givenCountOf, givenFileCountOf, homeOf, keepConversation, listSessions, liveOf, recentSessions, sendExecutor, sessionNameOf, startExecutor, stopExecutor, taskFolderOf } from './sessions'
@@ -380,6 +381,8 @@ export async function deliverReports($: EngineInterface): Promise<void> {
       here.held = heldNow
       here.heldWarned = warnedNow
       $.ui.invalidate('ui.render')
+      // app-look's task tabs read the held count and the warning from the marks: given at once, not at the next look.
+      await publishMarks($).catch(() => undefined)
     }
   } finally {
     here.isDelivering = false

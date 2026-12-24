@@ -11,6 +11,10 @@ export type TaskMark = {
   light: string
   /** The status word: `needs you`, `running`, `blocked` or `done`. */
   status: string
+  /** How many of its reports wait behind ✉ for the person's press (the manager's session only); absent: none. app-look's task tab shows ✉ and the number. */
+  held?: number
+  /** One of those held reports carries a WARNING line: app-look's task tab shows a red !. */
+  warning?: boolean
 }
 
 /**

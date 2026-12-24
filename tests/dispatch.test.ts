@@ -2786,6 +2786,43 @@ test('a warning does not hide behind ✉: a held report with WARNING lines makes
   expect(manager).toContain('A line that ends "— WARNING: <text>" (the card\'s ✉ is then red, "!✉"): tell the person that warning at once, word for word, before anything else')
 })
 
+test('0.1.42: the marks app-look\'s task tabs read: a task\'s reports held behind ✉ (held, the count) and a WARNING among them (warning); a press on ✉ takes both away', async ($, on) => {
+  const files = sessionFiles()
+  const reportsPath = 'C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl'
+  const row = (answer: string): string => `${JSON.stringify({ at: '2026-12-14T01:00:00Z', session: CA_SESSION, answer })}\n`
+  const writes: TaskMarks[] = []
+  sessionEngine(on, 'C:\\Mgr', files, { listed: [{ id: '1a2b3c4d', name: 'dispatch-CA-graphmail', sessionId: CA_SESSION, pid: 9, status: 'idle' }], marks: writes })
+  const look = async (): Promise<void> => {
+    await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+    await settled()
+  }
+  const markOf = (): TaskMarks['tasks'][string] | undefined => writes.at(-1)?.tasks['ca-graphmail']
+  await look()
+  expect(markOf()).toBeDefined()
+  expect(markOf()?.held).toBeUndefined()
+  expect(markOf()?.warning).toBeUndefined()
+
+  files.set(reportsPath, row('STATUS: DONE #30\nSummary: built.'))
+  await look()
+  expect(markOf()?.held).toBe(1)
+  expect(markOf()?.warning).toBeUndefined()
+
+  files.set(reportsPath, `${files.get(reportsPath) ?? ''}${row('STATUS: NEEDS_INPUT #31\nWARNING: the deploy step was denied')}`)
+  await look()
+  expect(markOf()?.held).toBe(2)
+  expect(markOf()?.warning).toBe(true)
+
+  {
+    const pane = await $.ui.mount(PANE)
+    await pane.press({ key: 'mail-CA-graphmail' })
+    await settled()
+    await pane.unmount()
+  }
+  await look()
+  expect(markOf()?.held).toBeUndefined()
+  expect(markOf()?.warning).toBeUndefined()
+})
+
 test('reports: a short head names its full detail in a file (Details: <path>); the mod says where that file is missing, in the held line and in the report given; the rules ask for the head and the file, and tell the manager to relay the head only and answer from the file', async ($, on) => {
   const files = sessionFiles()
   const reportsPath = 'C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl'

@@ -104,7 +104,9 @@ export function marksOf(board: Board, live: readonly { id: string; name?: string
   for (const task of board.tasks) {
     const key = task.id.toLowerCase()
     const look = lookOf(task)
-    tasks[key] = { id: task.id, colour: edgeColourOf(task.id), light: look.color, status: STATUS_WORD[look.kind] }
+    // Reports held behind ✉ and a WARNING among them: what app-look's task tabs show (README, Task tabs).
+    const held = here.held[key]?.length ?? 0
+    tasks[key] = { id: task.id, colour: edgeColourOf(task.id), light: look.color, status: STATUS_WORD[look.kind], ...(held > 0 ? { held } : {}), ...(held > 0 && here.heldWarned[key] === true ? { warning: true } : {}) }
     for (const agentId of board.agentIds[task.id] ?? []) agents[agentId] = key
   }
   for (const one of live) {

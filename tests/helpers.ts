@@ -512,7 +512,7 @@ export const CA_SESSION = '1a2b3c4d-1111-2222-3333-444455556666'
  * sessions (`claude agents --json`), `--bg` starting or waking one, `stop`
  * ending one; sends, prompts, registered tools and commands are kept.
  */
-export function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; untrustedRepos?: string[]; moveFails?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string; pickFails?: string; env?: Record<string, string>; git?: { branch: string; head: string }; drops?: string[]; toasts?: string[]; fill?: () => number; lostStarts?: () => boolean; windowsSessions?: () => string } = {}) {
+export function sessionEngine(on: Parameters<TestBody>[1], root: string, files: Files, options: { store?: Map<string, unknown>; isTrusted?: boolean; untrustedRepos?: string[]; moveFails?: boolean; sessionId?: string; listed?: Record<string, unknown>[]; picked?: string; pickFails?: string; env?: Record<string, string>; git?: { branch: string; head: string }; drops?: string[]; toasts?: string[]; fill?: () => number; lostStarts?: () => boolean; windowsSessions?: () => string; marks?: TaskMarks[] } = {}) {
   const store = options.store ?? new Map<string, unknown>()
   if (!store.has('executor-mode')) store.set('executor-mode', 'session')
   engine(on, files, root, [], store, [], options.toasts ?? [], [], [], options.env)
@@ -617,7 +617,12 @@ export function sessionEngine(on: Parameters<TestBody>[1], root: string, files: 
 
     return { value: { startedAt: 0, context: { window: 1_000_000, tokens: percent * 10_000, percent }, rateLimits: [] } }
   })
-  on('state.set', () => ({ value: { isSet: true as const, version: 1 } }))
+  // The marks dispatch writes, in order, where the test asks for them (options.marks).
+  on('state.set', (_, e) => {
+    if (e.plugin === 'dispatch' && e.key === 'marks') options.marks?.push(e.value as TaskMarks)
+
+    return { value: { isSet: true as const, version: 1 } }
+  })
   on('turn.complete', (_, e) => ({ text: e.answer }))
 
   return { store, listed, runs, sends, prompts, tools, commands }

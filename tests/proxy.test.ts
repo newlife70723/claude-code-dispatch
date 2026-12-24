@@ -493,3 +493,30 @@ test('a worktree of a company repo by proxy: committed, its push left for the pe
   expect(w.calls.filter(one => one.argv[1] === 'push')).toEqual([])
   expect(trees.remote).toBe(start)
 })
+
+test('0.1.42: proxy mode on when the mod reloads is said, in proxy.log and a toast, and it stays off; an "on" already over, or an "off" last, says nothing', async ($, on) => {
+  const w = world($, on)
+  w.files.set('C:\\Mgr\\.dispatch\\proxy.log', '2026-12-21T00:00:00.000Z on: commit + push · 3 tasks; until 2099-01-01T00:00:00.000Z\n')
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await w.look()
+  const log = w.files.get('C:\\Mgr\\.dispatch\\proxy.log') ?? ''
+  expect(log).toMatch(/ off: the mod reloaded \(was on until 2099-01-01T00:00:00\.000Z\)\n$/)
+  expect(log.match(/the mod reloaded/g)).toHaveLength(1)
+  expect(w.toasts.some(one => one.includes('a reload of the mod turned proxy mode off'))).toBe(true)
+  // Only told: still off.
+  expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toMatch(/^Proxy mode is off\./)
+  // The manager's rules say so.
+  expect(w.files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('A reload of the mod (an update, /reload, a restart) turns it off; the mod says so in proxy.log and a toast, and only the person turns it on again.')
+})
+
+test('0.1.42: no reload notice where proxy.log ends with an "off" line or its "on" is past its time', async ($, on) => {
+  const w = world($, on)
+  const was = '2026-12-21T00:00:00.000Z on: commit + push · 3 tasks; until 2099-01-01T00:00:00.000Z\n2026-12-21T01:00:00.000Z off: OFF pressed\n2026-12-21T02:00:00.000Z on: commit + push · 3 tasks; until 1970-01-01T00:00:01.000Z\n'
+  w.files.set('C:\\Mgr\\.dispatch\\proxy.log', was)
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await w.look()
+  expect(w.files.get('C:\\Mgr\\.dispatch\\proxy.log')).toBe(was)
+  expect(w.toasts.some(one => one.includes('reload'))).toBe(false)
+})

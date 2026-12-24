@@ -5,6 +5,7 @@ import { envFolder, readConfig, readText, rootOf, writeConfig } from './config'
 import { DEFAULT_MODEL, DISMISSED, EXECUTOR_MODELS, MODEL_CHOICE, MODE_CHOICE, PANE, RULES_FILE, SNAKE_STEP_MS, TITLE, WIDTH, here } from './constants'
 import { shell } from '../shell/state'
 import { isAnyTabBusy } from '../shell/registry'
+import { noticeReload } from './proxy'
 import { refresh } from './refresh'
 import { registerTools } from './reports'
 import { executorPrompt, modelRule } from './rules'
@@ -156,6 +157,8 @@ export async function settle($: EngineInterface, isOpening: boolean): Promise<vo
   await refresh($)
   if (!here.isWatching) {
     here.isWatching = true
+    // Proxy mode was on when the mod reloaded: said once (proxy.log and a toast); it stays off.
+    void noticeReload($).catch(() => undefined)
     try {
       $.clock.every(READ_EVERY_MS, () => void refresh($).catch(() => undefined))
       // A tab's busy snake moves one step: drawn again only while some tab's work runs.
