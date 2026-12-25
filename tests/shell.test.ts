@@ -89,6 +89,7 @@ test('modules: one manifest shape for every tab (order, default, requires, featu
     { id: 'secretary', order: 1, isDefaultOn: true, requires: ['manager'] },
     { id: 'jira', order: 2, isDefaultOn: false, requires: [] },
     { id: 'filedrop', order: 3, isDefaultOn: true, requires: ['manager'] },
+    { id: 'schedule', order: 4, isDefaultOn: true, requires: ['manager'] },
     { id: 'handoff', order: 5, isDefaultOn: true, requires: ['manager'] },
   ])
   // Hand-off has no tab of its own: its key and tab are on the Manager's cards.
@@ -96,13 +97,13 @@ test('modules: one manifest shape for every tab (order, default, requires, featu
   expect(allModules().find(one => one.id === 'jira')?.features?.map(one => [one.id, one.requires])).toEqual([['tickets', []], ['task-from-ticket', ['manager']]])
   // The switch: defaults; a module named takes the setting; the Manager off blocks the Secretary, with why.
   const ids = (settings: Record<string, boolean>) => moduleStatesOf(settings).on.map(one => one.id)
-  expect(ids({})).toEqual(['manager', 'secretary', 'filedrop', 'handoff'])
-  expect(ids({ jira: true })).toEqual(['manager', 'secretary', 'jira', 'filedrop', 'handoff'])
-  expect(ids({ secretary: false })).toEqual(['manager', 'filedrop', 'handoff'])
-  expect(ids({ handoff: false })).toEqual(['manager', 'secretary', 'filedrop'])
-  expect(ids({ filedrop: false })).toEqual(['manager', 'secretary', 'handoff'])
+  expect(ids({})).toEqual(['manager', 'secretary', 'filedrop', 'schedule', 'handoff'])
+  expect(ids({ jira: true })).toEqual(['manager', 'secretary', 'jira', 'filedrop', 'schedule', 'handoff'])
+  expect(ids({ secretary: false })).toEqual(['manager', 'filedrop', 'schedule', 'handoff'])
+  expect(ids({ handoff: false })).toEqual(['manager', 'secretary', 'filedrop', 'schedule'])
+  expect(ids({ filedrop: false })).toEqual(['manager', 'secretary', 'schedule', 'handoff'])
   expect(ids({ manager: false, jira: true })).toEqual(['jira'])
-  expect(moduleStatesOf({ manager: false, jira: true }).blocked.map(one => one.reason)).toEqual(['Secretary needs Manager, which is off', 'Files needs Manager, which is off', 'Hand-off needs Manager, which is off'])
+  expect(moduleStatesOf({ manager: false, jira: true }).blocked.map(one => one.reason)).toEqual(['Secretary needs Manager, which is off', 'Files needs Manager, which is off', 'Schedule needs Manager, which is off', 'Hand-off needs Manager, which is off'])
   // Switched off by the settings: not blocked, nothing to say.
   expect(moduleStatesOf({ secretary: false }).blocked).toEqual([])
 
@@ -569,7 +570,7 @@ test('module contract: two modules that claim the same thing (own session or its
   expect(unclashedModules([secretary, copy])).toEqual([])
   expect(unclashedModules([secretary]).map(one => one.id)).toEqual(['secretary'])
   const states = moduleStatesOf({}, [...allModules().filter(one => one.id !== 'secretary'), secretary, copy])
-  expect(states.on.map(one => one.id)).toEqual(['manager', 'filedrop', 'handoff'])
+  expect(states.on.map(one => one.id)).toEqual(['manager', 'filedrop', 'schedule', 'handoff'])
   expect(states.blocked.map(one => one.reason)).toEqual(['secretary and copy declare the same own session secretary', 'secretary and copy declare the same own session secretary'])
   // The same tool, the same /dispatch word, the same id.
   const tool: ModuleContract = { ...base, id: 'tool', tools: [{ name: 'request_secretary', description: 'x', inputSchema: { type: 'object' } }] }

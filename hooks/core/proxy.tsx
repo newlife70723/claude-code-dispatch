@@ -408,6 +408,16 @@ async function runOne($: EngineInterface, scope: ProxyScope, one: Task, kind: 'c
   return isOk
 }
 
+/** Says once per task and reason that proxy mode leaves a waiting plan to the person (the log and a toast). */
+const leftSaid = new Set<string>()
+async function leaveOnce($: EngineInterface, id: string, why: string): Promise<void> {
+  const key = `${active?.serial ?? 0}\n${id.toLowerCase()}\n${why}`
+  if (leftSaid.has(key)) return
+  leftSaid.add(key)
+  $.ui.toast(`proxy: ${id}: left for you: ${why}`)
+  await logLine($, `left ${id}: ${why}`)
+}
+
 /** Each repo's HEAD named by a push plan's text (one plan or a list), in order; '' where the text names none. */
 export async function headsOf($: EngineInterface, text: string): Promise<string> {
   let parsed: unknown
@@ -456,6 +466,12 @@ async function passOf($: EngineInterface): Promise<void> {
       if (scope === undefined) return
       // Not while reports wait behind ✉, nor while the newest report given at once stops for the person (a warning or a question not answered).
       if (!isGitReady(one) || heldCountOf(one.id) > 0 || isGuarded(here.pending[one.id.toLowerCase()], stop)) continue
+      // A module leaves this task's plans to the person (0.1.49): said once in the log, then skipped.
+      const leave = here.proxyLeaves[one.id.toLowerCase()]
+      if (leave !== undefined) {
+        if (here.board.plans?.[one.id] !== undefined) await leaveOnce($, one.id, leave)
+        continue
+      }
       if (scope.isArchiving && (await archiveByProxy($, one))) continue
       const plans = here.board.plans?.[one.id]
       if (plans === undefined) continue

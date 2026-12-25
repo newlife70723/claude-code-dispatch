@@ -95,6 +95,8 @@ export const here = {
   sessionsRead: undefined as { at: number; listed: Listed[] } | undefined,
   /** Per task (id in lower case): the outcome of the last ✓ / ↑ press, shown on its card for GIT_MARK_MS; `why`: a failure's reason, shown in the open card. */
   gitMarks: {} as Record<string, { text: string; isOk: boolean; at: number; why?: string }>,
+  /** Tasks whose waiting plans proxy mode leaves for the person, and why (a module sets them: 0.1.49), by lower-case id. */
+  proxyLeaves: {} as Record<string, string>,
   notes: [] as Note[],
   /** The NOTES header pressed open: the unpinned notes show too. */
   isNotesOpen: false,

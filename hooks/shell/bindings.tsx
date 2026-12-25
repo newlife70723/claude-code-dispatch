@@ -3,6 +3,7 @@ import type { CardDrawContext, ModuleContract, SessionToolCall, ToolCallAbout, T
 import { managerModule } from '../manager/view'
 import { drawJira, jiraModule, refreshJira } from '../modules/jira'
 import { drawFiles, filesModule, filesTool, refreshFiles } from '../modules/files'
+import { drawSchedule, refreshSchedule, scheduleModule, scheduleTaskGone } from '../modules/schedule'
 import { drawSecretary, refreshSecretary, secretaryModule, secretarySessionPrompt, secretarySessionReport, secretarySessionReported, secretarySessionStarted, secretarySessionTool, secretarySessionToolDone, secretaryTool, secretaryTrustOpened } from '../modules/secretary'
 import { drawHandoffKey, drawHandoffNotice, drawHandoffTab, drawRestoreList, drawSnapshotAction, handoffModule, handoffModuleCommand, handoffOwnReport, handoffPaneClosed, handoffTaskGone, handoffTaskStarted, handoffTool, handoffToolNote, handoffTopKeys, refreshHandoffModule } from '../modules/handoff'
 
@@ -18,7 +19,7 @@ import { drawHandoffKey, drawHandoffNotice, drawHandoffTab, drawRestoreList, dra
 
 /** Every module the mod ships, on or off (a function, so nothing is read before every file has loaded). */
 export function boundModules(): ModuleContract[] {
-  return [managerModule(), secretaryModule(), jiraModule(), filesModule(), handoffModule()]
+  return [managerModule(), secretaryModule(), jiraModule(), filesModule(), scheduleModule(), handoffModule()]
 }
 
 export async function boundRefresh($: EngineInterface, id: string, isTick: boolean): Promise<void> {
@@ -27,6 +28,8 @@ export async function boundRefresh($: EngineInterface, id: string, isTick: boole
       return refreshJira($)
     case 'filedrop':
       return refreshFiles($, isTick)
+    case 'schedule':
+      return refreshSchedule($, isTick)
     case 'secretary':
       return refreshSecretary($, isTick)
     case 'handoff':
@@ -40,6 +43,8 @@ export function boundDraw($: EngineInterface, e: RenderInput<'Pane'>, id: string
       return drawJira($, e, room)
     case 'filedrop':
       return drawFiles($, e, room)
+    case 'schedule':
+      return drawSchedule($, e, room)
     case 'secretary':
       return drawSecretary($, e, room)
   }
@@ -121,6 +126,8 @@ export async function boundTaskGone($: EngineInterface, id: string, dir: string)
   switch (id) {
     case 'handoff':
       return handoffTaskGone($, dir)
+    case 'schedule':
+      return scheduleTaskGone($, dir)
   }
 }
 
