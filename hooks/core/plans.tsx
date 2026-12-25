@@ -529,7 +529,7 @@ async function runChecks($: EngineInterface, id: string, readies: readonly Commi
     }
     if (failed !== undefined) break
   }
-  const isLogged = await $.fs.write(logPath, `${checkLogOf(runs, at)}\n`).then(() => true, () => false)
+  const isLogged = await $.fs.write(logPath, `${checkLogOf(runs, at, by)}\n`).then(() => true, () => false)
   const where = isLogged ? `output in ${logPath}` : 'the log could not be written'
   if (failed !== undefined) {
     const why = `check failed${readies.length > 1 ? ` in ${failed.repo}` : ''}: ${failureOf(failed)}; ${where}`

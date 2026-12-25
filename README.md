@@ -246,10 +246,10 @@ There is no position that never stops. While the loop is stopped for a task, the
 - **Push** (the push switch): after the commit, or where only a push plan waits, the same steps as ↑. It is tried with `git push --dry-run` first and never forced. Not for a company repo, and never past a commit plan left waiting.
 - **Archive** (the archive switch): a task whose row says done, that ARCHIVE itself would take (no executor working, no plan waiting, no report held or unsent) and whose brief has a `- Outcome:` line. It is archived as ARCHIVE does it, without the question; the repo is left as it is.
 
-Anything that fails or is refused is left for you: the card says `✗ auto ✓` or `✗ auto ↑`, and a toast says why. The same plan is not tried again until a switch is turned on again; a new plan is.
+Anything that fails or is refused is left for you: the card says `✗ auto ✓` or `✗ auto ↑`, and a toast says why. The same plan is not tried again until a switch is turned on again; a new plan is. A push plan names no commit, so an executor's next push plan often has the very same text: since 0.1.47 the HEAD of each repo it names counts as part of the plan, so new commits under the same text are pushed (before, such a plan sat untried until a switch was turned on again, or ↑ was pressed).
 
 Each action:
-- writes one line to `<manager folder>/.dispatch/proxy.log` (the time, the task, the commit or push, the plan file);
+- writes one line to `<manager folder>/.dispatch/proxy.log` (the time, the task, the commit or push, the plan file): since 0.1.47 a `started` line when a run begins (a commit's checks can take minutes) and the outcome stamped with the time it ended; the check log says `by proxy`;
 - tells the manager, as a press would, ending `(by proxy)`, given at the next look or when the manager's turn ends;
 - shows on the card for a while (`✓ auto ✓`, `✓ auto ↑`).
 

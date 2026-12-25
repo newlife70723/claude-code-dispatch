@@ -8,7 +8,7 @@ import { commitRefusalOf, flipProxy, openProxyPanel, proxyNow, proxyPathProblemO
 const COMMIT = 'proxy-switch-commit'
 const PUSH = 'proxy-switch-push'
 const ARCHIVE = 'proxy-switch-archive'
-import type { CheckStandIn, Files, WorktreeWorld } from './helpers'
+import type { CheckStandIn, Files, WorktreeFolder, WorktreeWorld } from './helpers'
 import { test, RUN, PANE as SMALL_PANE, viewTo, engine, briefFiles, settled, pinsOf, planGit, boxTextOf, worktreeGit } from './helpers'
 
 /** The pane, tall enough that the PROXY panel and every card are drawn. */
@@ -569,4 +569,54 @@ test('0.1.43: a reload names the switches that were on, from a line of the switc
   expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toMatch(/^Proxy mode is off\./)
   // The manager's rules name the switches.
   expect(w.files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('three switches, commit, push and archive, each on or off by itself')
+})
+
+test('0.1.47: a push plan written again with the same text (a push plan names no commit) is pushed again once there are new commits: the sengoku case; the log says when a run starts and stamps its end; the check log says by proxy', async ($, on) => {
+  const base = '/Users/me/claude-code-hand-off'
+  const wt = `${base}/.claude/worktrees/wt1`
+  const start = 'a0'.repeat(20)
+  const trees: WorktreeWorld = {
+    folders: {
+      [base]: { head: start, branch: 'main', changes: [], common: `${base}/.git` },
+      [wt]: { head: start, branch: 'worktree-wt1', changes: ['hooks/register.tsx'], common: `${base}/.git` },
+    },
+    known: start,
+    remote: start,
+  }
+  const PUSH_TEXT = JSON.stringify({ repo: wt, branch: 'worktree-wt1', remote: 'origin', into: 'main' }, null, 1)
+  const plans = (w: World, head: string): void => {
+    w.files.set('/Mgr/tasks/hand-off-repos/commit-plan.json', JSON.stringify({ ...PLAN, repo: wt, branch: 'worktree-wt1', head, files: ['hooks/register.tsx'], hashes: pinsOf(['hooks/register.tsx']), checks: ['bun test'] }))
+    w.files.set('/Mgr/tasks/hand-off-repos/push-plan.json', PUSH_TEXT)
+  }
+  const pushes = (w: World): string[] => w.calls.filter(one => one.argv[1] === 'push' && !one.argv.includes('--dry-run')).map(one => one.argv.slice(2).join(' '))
+  const w = world($, on, { mac: true, worktrees: trees })
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await press($, 'proxy', COMMIT, PUSH)
+  plans(w, start)
+  await w.look()
+  const first = trees.folders[wt]?.head as string
+  expect(pushes(w)).toEqual([`origin ${first}:refs/heads/main`])
+  // The executor moves the done records away and writes the next plans: the push plan's text is the same as before.
+  w.files.set('/Mgr/tasks/hand-off-repos/commit-plan.done-1.json', w.files.get('/Mgr/tasks/hand-off-repos/commit-plan.json') ?? '')
+  const folder = trees.folders[wt] as WorktreeFolder
+  folder.changes = ['hooks/register.tsx']
+  folder.base = first
+  plans(w, first)
+  await w.look()
+  await w.look()
+  const second = trees.folders[wt]?.head as string
+  expect(second).not.toBe(first)
+  expect(pushes(w)).toEqual([`origin ${first}:refs/heads/main`, `origin ${second}:refs/heads/main`])
+  // Nothing new: the same plan text and HEAD are not tried again.
+  w.files.set('/Mgr/tasks/hand-off-repos/push-plan.json', PUSH_TEXT)
+  await w.look()
+  await w.look()
+  expect(pushes(w)).toHaveLength(2)
+  const log = w.files.get('/Mgr/.dispatch/proxy.log') ?? ''
+  expect(log).toContain(' commit hand-off-repos: started (plan /Mgr/tasks/hand-off-repos/commit-plan.json)')
+  expect(log).toContain(' push hand-off-repos: started (plan /Mgr/tasks/hand-off-repos/push-plan.json)')
+  const checkLogs = [...w.files.entries()].filter(([path]) => path.startsWith('/Mgr/tasks/hand-off-repos/checks/')).map(([, text]) => text)
+  expect(checkLogs.length).toBeGreaterThan(0)
+  for (const text of checkLogs) expect(text).toMatch(/^# Checks run by proxy at /)
 })

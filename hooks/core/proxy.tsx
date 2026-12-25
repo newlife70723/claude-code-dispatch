@@ -383,11 +383,15 @@ async function runOne($: EngineInterface, scope: ProxyScope, one: Task, kind: 'c
   const planPath = join(taskFolderOf(one.id), kind === 'commit' ? COMMIT_PLAN_FILE : PUSH_PLAN_FILE)
   const text = (await readText($, planPath)) ?? ''
   // Once per plan and switch-on: a plan left for the person is tried again only after a switch goes on again.
-  const key = `${scope.serial}\n${kind}\n${one.id.toLowerCase()}\n${text}`
+  // A push plan names no commit (the same text each time): the HEAD of each of its repos is part of it (0.1.47), so new commits under an old text are tried.
+  const heads = kind === 'push' ? await headsOf($, text) : ''
+  const key = `${scope.serial}\n${kind}\n${one.id.toLowerCase()}\n${text}\n${heads}`
   if (tried.has(key)) return false
   tried.add(key)
   here.checking.add(name)
   $.ui.invalidate('ui.render')
+  // Said at the start (0.1.47): a commit's checks can take minutes, and the log showed nothing meanwhile.
+  await logLine($, `${kind} ${one.id}: started (plan ${planPath})`)
   const auto = { refusal: (parts: readonly AutoPart[]) => (kind === 'commit' ? commitRefusalOf(parts) : pushRefusalOf(scope, parts)), say: (said: string) => tell(said) }
   const done = await (kind === 'commit' ? commitByPlan($, one.id, repos, auto) : pushByPlan($, one.id, repos, auto)).catch(error => `${one.id}: ${kind} stopped: ${String(error)}`)
   here.checking.delete(name)
@@ -395,11 +399,31 @@ async function runOne($: EngineInterface, scope: ProxyScope, one: Task, kind: 'c
   const isOk = /^[^:]+: (committed|pushed) /.test(done)
   here.gitMarks[one.id.toLowerCase()] = { text: `${isOk ? '✓' : '✗'} auto ${kind === 'commit' ? '✓' : '↑'}`, isOk, at: Date.now(), ...(isOk ? {} : { why: done.replace(`${one.id}: `, '') }) }
   $.ui.toast(`proxy: ${done}`)
+  // The time it ended, not the time the pass began (0.1.47).
+  await nowOf($)
   keepRecent(`${new Date(seenNow || Date.now()).toISOString().slice(11, 16)} ${done}`)
   await logLine($, `${kind} ${one.id}: ${done.replace(`${one.id}: `, '')} (plan ${planPath})`)
   $.ui.invalidate('ui.render')
 
   return isOk
+}
+
+/** Each repo's HEAD named by a push plan's text (one plan or a list), in order; '' where the text names none. */
+export async function headsOf($: EngineInterface, text: string): Promise<string> {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return ''
+  }
+  const repos = (Array.isArray(parsed) ? parsed : [parsed]).map(one => (typeof one === 'object' && one !== null && typeof (one as { repo?: unknown }).repo === 'string' ? (one as { repo: string }).repo : undefined)).filter((one): one is string => one !== undefined)
+  const heads: string[] = []
+  for (const repo of repos) {
+    const ran = await $.process.run(['git', 'rev-parse', 'HEAD'], { cwd: repo }).catch(() => undefined)
+    heads.push(ran !== undefined && ran.exitCode === 0 ? ran.stdout.trim() : '?')
+  }
+
+  return heads.join(' ')
 }
 
 /**

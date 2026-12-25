@@ -122,9 +122,9 @@ export function failureOf(run: CheckRun): string | undefined {
 }
 
 /** The log of a press's checks: each command, its repo, exit, time, and its whole output. */
-export function checkLogOf(runs: readonly CheckRun[], at: Date): string {
+export function checkLogOf(runs: readonly CheckRun[], at: Date, by = 'by ✓'): string {
   return [
-    `# Checks run by ✓ at ${at.toISOString()}`,
+    `# Checks run ${by} at ${at.toISOString()}`,
     '',
     ...runs.flatMap(run => [
       `## ${run.check.command}`,
