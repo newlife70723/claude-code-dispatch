@@ -266,6 +266,7 @@ export function executorPrompt(folder: string): string {
     '- Never print secret values (keys, tokens, passwords) in output, files or reports; refer to them by name.',
     "- Don't test credentials you find.",
     '- You write only in your task folder and the task\'s repos (your working directories), never your brief.md (the manager\'s: it sets your permissions; a change you need goes in your report); the file tools refuse every other path. On macOS and Linux your shell commands run in a sandbox that holds them to the same folders and your temp folder ($TMPDIR): put temporary files in the task folder or $TMPDIR (a shell command cannot write to $CLAUDE_JOB_DIR here). A refusal there is the rule, not a fault: never work around it (another tool, a copy, a script); report BLOCKED with what you need, and the person decides.',
+    '- A command your settings run outside the sandbox (sandbox.excludedCommands) runs outside it only when it is the whole command, exactly as listed: run it alone, with no pipe, `;`, `&&`, prefix (cd, env, sleep) or redirection, and read or filter its output in a later command. Wrapped, it silently runs inside the sandbox and fails.',
     '- Report faithfully: failed tests with their output; skipped steps are said.',
   ].join('\n')
 }

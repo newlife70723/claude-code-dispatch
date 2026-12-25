@@ -1813,6 +1813,8 @@ test('session mode (the default): the manager starts and messages executors thro
   const executor = files.get('C:\\Mgr\\.dispatch\\executor.md') ?? ''
   expect(executor).toContain('You are an executor.')
   expect(executor).toContain('## You run as a Claude session of your own')
+  // 0.1.51: a sandbox-excluded command runs outside the sandbox only alone.
+  expect(executor).toContain('- A command your settings run outside the sandbox (sandbox.excludedCommands) runs outside it only when it is the whole command, exactly as listed: run it alone, with no pipe, `;`, `&&`, prefix (cd, env, sleep) or redirection, and read or filter its output in a later command. Wrapped, it silently runs inside the sandbox and fails.')
   // 0.1.35: the writing rule (0.1.30's, its tables now box tables in chat) in the manager's rules and the executor's, on the files written.
   expect(rules).toContain(`## Writing\n- ${TABLE_RULE} Relay an executor's table the same way: a box table in a code block, or a list where its cells are sentences.`)
   expect(executor).toContain(`Writing: ${TABLE_RULE}`)
