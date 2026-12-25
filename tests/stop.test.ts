@@ -8,7 +8,7 @@ import { expect } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 import type { Pending } from '../hooks/core/types'
 import type { TaskMarks } from '../types'
-import { answeredForYouOf, guardRefusalOf, isGuarded, isUntaggedWords, isWaiting, isWarning, loneWaitingOf, pendingOf, promptTaskOf, questionsOf, stoppingOf } from '../hooks/core/pending'
+import { answeredForYouOf, guardRefusalOf, isGuarded, isUntaggedWords, withoutWarningOf, isWaiting, isWarning, loneWaitingOf, pendingOf, promptTaskOf, questionsOf, stoppingOf } from '../hooks/core/pending'
 import { chooseStop, closeProxyPanel, isHoldingReports, openProxyPanel, proxyStop, proxyStopKeyOf } from '../hooks/core/proxy'
 import { here } from '../hooks/core/constants'
 import { managerRules, executorPrompt } from '../hooks/core/rules'
@@ -390,4 +390,31 @@ test('0.1.46 (pure): the one waiting task, or none where none or two wait; words
   expect(loneWaitingOf('ask', ['A'])).toEqual({ id: 'A', number: 4 })
   here.pending = {}
   expect([isUntaggedWords('yes'), isUntaggedWords(' '), isUntaggedWords('/exit'), isUntaggedWords('! ls'), isUntaggedWords('[A] yes'), isUntaggedWords('[#12] yes')]).toEqual([true, false, false, false, false, true])
+})
+
+test('0.1.48: the person answers a warning: the row\'s Waiting on loses its ⚠ at once; the ✉ stays until the next message goes to the executor', async ($, on) => {
+  const w = world($, on)
+  await w.start()
+  await setStop($, 'flow')
+  w.files.set(REPORTS, row(ASKING))
+  await w.look()
+  expect(w.rowOf()).toContain('| ⚠ ✉ NEEDS_INPUT #5')
+  // Untagged words: not an answer (the mod's question gets No), the ⚠ stays.
+  w.answers.push('No')
+  await $.prompt.submit({ text: 'hmm', origin: { kind: 'composer' }, wait: false } as never)
+  await settled()
+  expect(w.rowOf()).toContain('| ⚠ ✉ NEEDS_INPUT #5')
+  await $.prompt.submit({ text: '[CA-graphmail] seen', origin: { kind: 'composer' }, wait: false } as never)
+  await settled()
+  expect(w.rowOf()).toContain('| ✉ NEEDS_INPUT #5')
+  expect(w.rowOf()).not.toContain('⚠')
+  expect(await w.call('send_executor', { task: 'CA-graphmail', message: '[#9] go on' })).toContain('Delivered')
+  expect(w.rowOf()).not.toContain('✉')
+  await setStop($, 'hold')
+})
+
+test('0.1.48 (pure): only a ⚠ in front of the ✉ part goes', () => {
+  expect(withoutWarningOf('⚠ ✉ NEEDS_INPUT #5 · person: answer 1')).toBe('✉ NEEDS_INPUT #5 · person: answer 1')
+  expect(withoutWarningOf('✉ DONE #3')).toBe('✉ DONE #3')
+  expect(withoutWarningOf('⚠ check the logs')).toBe('⚠ check the logs')
 })

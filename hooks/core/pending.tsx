@@ -1,6 +1,6 @@
 import type { EngineInterface } from 'claude-code'
 import type { Pending } from './types'
-import { nextOf } from './board'
+import { nextOf, setTaskStatus } from './board'
 import { PENDING, here } from './constants'
 import { MANAGER_ID, moduleSettingOf } from '../shell/registry'
 
@@ -139,7 +139,12 @@ export async function answerPending($: EngineInterface, id: string): Promise<voi
   if (one === undefined || one.isAnswered) return
   here.pending = { ...here.pending, [key]: { ...one, isAnswered: true } }
   await keepPending($)
+  // The warning answered: the row's Waiting on loses its ⚠; the ✉ stays until the next message goes to the executor (0.1.48).
+  if (one.warnings.length > 0) await setTaskStatus($, id, undefined, withoutWarningOf).catch(() => undefined)
 }
+
+/** A Waiting on without the ⚠ in front of the mod's ✉ part; anything else unchanged. */
+export const withoutWarningOf = (waiting: string): string => waiting.replace(/^⚠ (?=✉ )/u, '')
 
 /** A message delivered to the task's executor (or the task gone): its report's mark goes. */
 export async function clearPending($: EngineInterface, id: string): Promise<void> {
