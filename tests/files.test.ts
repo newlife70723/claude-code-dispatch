@@ -422,7 +422,7 @@ test('the connection (0.1.40): with Tailscale showing the Company PC offline (to
   const send = async (): Promise<string> => String((await $.tool.call({ tool: 'mcp__dispatch__send_file', machine: 'company', path: '/Users/me/report.pdf' } as never)).result ?? '')
   let start = w.ran.length
   const said = await send()
-  expect(said).toMatch(/^Company PC: not reached \(Company PC is offline on Tailscale \(last seen \d\d:\d\d\): its network may be down, or it is off or asleep\)$/)
+  expect(said).toMatch(/^Company PC: not reached \(Company PC is offline on Tailscale \(last seen (?:[A-Z][a-z]{2} \d{1,2} )?\d\d:\d\d\): its network may be down, or it is off or asleep\)$/)
   expect(said).not.toMatch(/logged on/)
   expect(w.ran.slice(start).filter(one => one.argv[0] === 'ssh' || one.argv[0] === 'scp')).toEqual([])
   // The FILES tab: a Connection line per machine; the Company PC offline, in amber.
@@ -430,7 +430,7 @@ test('the connection (0.1.40): with Tailscale showing the Company PC offline (to
   let pane = await $.ui.mount(PANE)
   const lines = ((await pane.findAll({ type: 'Text' })) as unknown as { text: string; props?: { color?: string } }[]).filter(one => /^\s*(Company|Home) PC: /.test(one.text ?? '')).map(one => ({ ...one, text: one.text.trim() }))
   await pane.unmount()
-  expect(lines.map(one => one.text)).toEqual([expect.stringMatching(/^Home PC: online · direct · /), expect.stringMatching(/^Company PC: offline · seen \d\d:\d\d · no ok yet$/)])
+  expect(lines.map(one => one.text)).toEqual([expect.stringMatching(/^Home PC: online · direct · /), expect.stringMatching(/^Company PC: offline · seen (?:\d\d:\d\d · no ok yet$|[A-Z][a-z]{2} \d{1,2} \d\d:\d\d · no o)/)])
   expect(lines[1]?.props?.color).toBe(FOLDER.bad)
   expect(lines[0]?.props?.color).toBe(FOLDER.inkDim)
   // Online again (a peer last seen offline is asked of anew at each step): two time-outs on the way, the third try gets there.

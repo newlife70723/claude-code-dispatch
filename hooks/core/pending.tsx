@@ -152,8 +152,14 @@ export async function clearPending($: EngineInterface, id: string): Promise<void
   await keepPending($)
 }
 
-/** The task a prompt of the person's is for: its leading "[<id>]" naming a task on the board, else app-look's chosen tab where it names one. */
+/**
+ * The task a prompt of the person's answers: its leading "[<id>]" naming a task on the board, else app-look's chosen
+ * tab where it names one. A prompt with no words after its tags (app-look's sticky "[<id>] " sent alone), or a
+ * command or "!" line behind them, answers nothing (0.1.45): app-look drops those, and this hook may see them first.
+ */
 export function promptTaskOf(text: string, tab: string | undefined, ids: readonly string[]): string | undefined {
+  const words = text.replace(/^\s*(?:\[[^\]\s]+\]\s*)*/, '').trim()
+  if (words === '' || words.startsWith('/') || words.startsWith('!')) return undefined
   // "[<id>] …", or "Commit <id>" / "Push <id>" (the card's ✓ and ↑ fill those in).
   const lead = (/^\s*\[([^\]\s#][^\]\s]*)\]/.exec(text) ?? /^\s*(?:Commit|Push)\s+(\S+?)\s*\.?\s*$/i.exec(text))?.[1]?.toLowerCase()
   const known = (key: string | undefined): string | undefined => (key === undefined ? undefined : ids.find(one => one.toLowerCase() === key))

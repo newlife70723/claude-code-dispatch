@@ -154,8 +154,10 @@ test('0.1.44: ASK: a report is given whole at once, the warning first; the row f
   expect(await w.call('send_executor', { task: 'CA-graphmail', message: '[#6] after the holidays' })).toContain('Not sent: CA-graphmail #5 has a warning and a question for the person not answered yet')
   expect(await w.call('start_executor', { task: 'CA-graphmail', message: '[#6] go' })).toContain('Not sent:')
   expect(w.sends).toEqual([])
-  // A prompt about another task answers nothing.
+  // A prompt about another task answers nothing; nor does the task's tag sent with no words (0.1.45).
   await $.prompt.submit({ text: '[IUW-2011-secrets] how is it?', origin: { kind: 'composer' }, wait: false } as never)
+  await settled()
+  await $.prompt.submit({ text: '[CA-graphmail] ', origin: { kind: 'composer' }, wait: false } as never)
   await settled()
   expect(await w.call('send_executor', { task: 'CA-graphmail', message: '[#7] after the holidays' })).toContain('Not sent:')
   // The person answers the task.
@@ -280,6 +282,12 @@ test('0.1.44 (pure): chooseStop only by its own key with the panel open; questio
   expect(promptTaskOf('[41] yes', 'ca-graphmail', ['CA-graphmail'])).toBe('CA-graphmail')
   expect(promptTaskOf('[other] yes', 'ca-graphmail', ['CA-graphmail'])).toBeUndefined()
   expect(promptTaskOf('yes', 'general', ['CA-graphmail'])).toBeUndefined()
+  // 0.1.45: no words after the tag (the sticky prefix sent alone), or a command or "!" line behind it: no answer.
+  expect(promptTaskOf('[CA-graphmail] ', undefined, ['CA-graphmail'])).toBeUndefined()
+  expect(promptTaskOf('[CA-graphmail][41]', undefined, ['CA-graphmail'])).toBeUndefined()
+  expect(promptTaskOf('[CA-graphmail] /exit', undefined, ['CA-graphmail'])).toBeUndefined()
+  expect(promptTaskOf('[CA-graphmail] ! npm run dev', undefined, ['CA-graphmail'])).toBeUndefined()
+  expect(promptTaskOf('', 'ca-graphmail', ['CA-graphmail'])).toBeUndefined()
 })
 
 test('0.1.44: the rules: the manager learns HOLD / ASK / FLOW and the [person!] / [person] / [manager] marks, sends Commit / Push never on its own; the executor marks each question', () => {
