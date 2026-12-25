@@ -25,7 +25,7 @@ import { errorTextOf } from '../core/refs'
 import { heldCountOf, isHeldWarnedOf, releaseHeld, sessionStateOf } from '../core/reports'
 import { cellsOf, fit, fitCells } from '../core/util'
 import { PENDING } from '../core/constants'
-import { isWaiting, isWarning } from '../core/pending'
+import { askTab, isWaiting, isWarning } from '../core/pending'
 
 /** The stop row's cells not chosen: a dim ground. */
 const STOP_DIM = '#2a2e38'
@@ -304,7 +304,11 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                     </Text>
                   </Button>
                 ) : mailCells > 0 && reportMark !== undefined ? (
-                  <Button key={`mail-${one.id}`} plain label={reportMark.label} onPress={address}>
+                  <Button key={`mail-${one.id}`} plain label={reportMark.label} onPress={() => {
+                    address()
+                    // 0.1.46: and app-look chooses that task's tab (it reads this value at its next look).
+                    void askTab($, one.id).catch(() => undefined)
+                  }}>
                     <Text color={reportMark.color} weight="bold">
                       {reportMark.glyph}
                     </Text>

@@ -27,8 +27,8 @@ import { assign, browseTaskRoot, chooseMode, chooseModel, chooseTaskRoot, listTe
 import { edgeColourOf, publishMarks } from './core/marks'
 import { commitByPlan, pushByPlan } from './core/plans'
 import { readRoles } from './core/roles'
-import { flushTells, isOldCompanyMachine, proxyNow, proxyStop, runProxy, scopeTextOf, stopProxy } from './core/proxy'
-import { answerPending, appLookTabsOf, promptTaskOf } from './core/pending'
+import { flushTells, isHoldingReports, isOldCompanyMachine, proxyNow, proxyStop, runProxy, scopeTextOf, stopProxy } from './core/proxy'
+import { answerPending, appLookTabsOf, isUntaggedWords, loneWaitingOf, promptTaskOf } from './core/pending'
 import { refresh } from './core/refresh'
 import { agentTaskOf, countOf, errorTextOf, keepAgent, keepSent, nextRef, noteReport, refTaskOf, seeRef, sendNote } from './core/refs'
 import { checkSessions, deliverReports, keepSelfCtx, selfNoteOf, selfReport, selfTask, serveTool, sessionStateOf } from './core/reports'
@@ -215,13 +215,29 @@ export const register: Register = on => {
       return next({ ...e, context: [...(e.context ?? []), selfNoteOf(task, taskFolderOf(task))] })
     }
     if (!here.isManager || e.command !== undefined) return next(e)
+    // The prompt as it goes on: tagged by the person's own Yes in the mod's question below (0.1.46), else as typed.
+    let text = e.text
     const note = await (async (): Promise<string | undefined> => {
       if (e.origin.kind !== 'composer' || e.isMeta === true) return undefined
       // The person's prompt for a task ("[<id>] …", or sent on its app-look tab) answers that task's report (stop row ASK or FLOW): the mod lets the manager's messages to it through again.
       const tabs = await appLookTabsOf($).catch(() => ({ tab: '', isOn: false }))
-      const forTask = promptTaskOf(e.text, tabs.isOn ? tabs.tab : undefined, here.board.tasks.map(one => one.id))
+      const ids = here.board.tasks.map(one => one.id)
+      const forTask = promptTaskOf(e.text, tabs.isOn ? tabs.tab : undefined, ids)
       if (forTask !== undefined) await answerPending($, forTask).catch(() => undefined)
-      const number = await nextRef($, 'person', e.text)
+      // 0.1.46: words with no task's tag (and not on a task's tab) while exactly one task waits for the person's answer:
+      // the mod's own question, which only the person answers. Yes tags the prompt and counts it as the answer; No, or
+      // the question dismissed, leaves it as it was. Two or more waiting: nothing is asked or guessed.
+      const tabTask = tabs.isOn ? ids.find(one => one.toLowerCase() === tabs.tab.toLowerCase()) : undefined
+      const lone = forTask === undefined && tabTask === undefined && !isHoldingReports() && isUntaggedWords(e.text) ? loneWaitingOf(proxyStop(), ids) : undefined
+      if (lone !== undefined) {
+        const yes = `Yes, it answers ${lone.id}`
+        const said = await $.ui.ask(`Is this your answer to ${lone.id}${lone.number === undefined ? '' : ` #${lone.number}`}?`, { options: [yes, 'No'], header: 'Answer' }).catch(() => undefined)
+        if (said === yes) {
+          text = `[${lone.id}] ${e.text.trimStart()}`
+          await answerPending($, lone.id).catch(() => undefined)
+        }
+      }
+      const number = await nextRef($, 'person', text)
 
       return [
         `Reference number of this exchange: #${number} (from the dispatch mod). Write it in this reply's tag lines: "── [<id>] #${number} ──", and "── #${number} ──" for text about no task.`,
@@ -229,7 +245,9 @@ export const register: Register = on => {
       ].join(' ')
     })().catch(() => undefined)
 
-    return next(note === undefined ? e : { ...e, context: [...(e.context ?? []), note] })
+    const sent = text === e.text ? e : { ...e, text }
+
+    return next(note === undefined ? sent : { ...sent, context: [...(sent.context ?? []), note] })
   })
 
   // Observe only (the call's input is never changed, so auto mode's review

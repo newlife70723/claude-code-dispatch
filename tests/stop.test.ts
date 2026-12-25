@@ -8,7 +8,7 @@ import { expect } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 import type { Pending } from '../hooks/core/types'
 import type { TaskMarks } from '../types'
-import { answeredForYouOf, guardRefusalOf, isGuarded, isWaiting, isWarning, pendingOf, promptTaskOf, questionsOf, stoppingOf } from '../hooks/core/pending'
+import { answeredForYouOf, guardRefusalOf, isGuarded, isUntaggedWords, isWaiting, isWarning, loneWaitingOf, pendingOf, promptTaskOf, questionsOf, stoppingOf } from '../hooks/core/pending'
 import { chooseStop, closeProxyPanel, isHoldingReports, openProxyPanel, proxyStop, proxyStopKeyOf } from '../hooks/core/proxy'
 import { here } from '../hooks/core/constants'
 import { managerRules, executorPrompt } from '../hooks/core/rules'
@@ -59,7 +59,19 @@ function world($: Engine, on: On, tab?: { tab: string; isOn: boolean }) {
   const toasts: string[] = []
   const store = new Map<string, unknown>()
   const marks: TaskMarks[] = []
-  const engine = sessionEngine(on, 'C:\\Mgr', files, { store, toasts, marks, listed: LISTED.map(one => ({ ...one })) })
+  const sets: { plugin: string; key: string; value: unknown }[] = []
+  // The mod's own question (0.1.46): what it asked, and the answer the test gives ("Other" when none is set).
+  const asked: string[] = []
+  const answers: string[] = []
+  const engine = sessionEngine(on, 'C:\\Mgr', files, { store, toasts, marks, sets, listed: LISTED.map(one => ({ ...one })) })
+  on('tool.call', (_, e) => {
+    const input = e as unknown as { tool: string; questions?: { question: string }[] }
+    if (input.tool !== 'AskUserQuestion') return undefined as never
+    const question = input.questions?.[0]?.question ?? ''
+    asked.push(question)
+
+    return { result: { answers: { [question]: answers.shift() ?? 'something else' } } } as never
+  })
   on('state.get', (_, e) => {
     const asked = e as { plugin?: string; key?: string }
     const value = asked.plugin === 'app-look' ? (asked.key === 'tab' ? tab?.tab : asked.key === 'tabs' ? tab?.isOn : undefined) : undefined
@@ -80,7 +92,7 @@ function world($: Engine, on: On, tab?: { tab: string; isOn: boolean }) {
     await settled()
   }
 
-  return { files, toasts, marks, ...engine, call, look, rowOf, start }
+  return { files, toasts, marks, sets, asked, answers, ...engine, call, look, rowOf, start }
 }
 
 test('0.1.44: the stop row in the PROXY panel: HOLD chosen by default (filled red, dark bold words), ASK and FLOW dim with their dots; a line says what the chosen one does; a press chooses another; the PROXY key carries a yellow (ASK) or green (FLOW) dot; HOLD keeps reports behind ✉', async ($, on) => {
@@ -297,9 +309,85 @@ test('0.1.44: the rules: the manager learns HOLD / ASK / FLOW and the [person!] 
   expect(rules).toContain('"[person!]" (it touches a live or production environment')
   expect(rules).toContain('on FLOW a [person] question that names a recommendation: answer it yourself by that recommendation, and tell the person afterwards')
   expect(rules).toContain('Only the person sends "Commit <id>" or "Push <id>"; you never send them on your own.')
+  expect(rules).toContain('A prompt that reaches you untagged was not confirmed as an answer: never treat it as one.')
   expect(rules).toContain("Proxy mode (the person's switches in the pane's PROXY panel; no time limit)")
   const executor = executorPrompt('C:\\Mgr')
   expect(executor).toContain('each starting with who answers it: "[person!]"')
   expect(executor).toContain('"[manager]" where the manager can answer')
   expect(executor).toContain('A [person!] question or a WARNING always stops the loop for the person')
+})
+
+test('0.1.46: words with no task tag while exactly one task waits for the person: the mod asks "Is this your answer to <id> #<n>?"; only Yes tags the prompt and counts it; No leaves it untagged and the guard on; a tagged prompt, or HOLD, asks nothing', async ($, on) => {
+  const w = world($, on)
+  await w.start()
+  await setStop($, 'ask')
+  w.files.set(REPORTS, row(ASKING))
+  await w.look()
+  const lastPrompt = (): string => w.prompts.filter(one => !one.text.startsWith('[dispatch]')).at(-1)?.text ?? ''
+  // No: untagged, still refused.
+  w.answers.push('No')
+  await $.prompt.submit({ text: 'after the holidays', origin: { kind: 'composer' }, wait: false } as never)
+  await settled()
+  expect(w.asked).toEqual(['Is this your answer to CA-graphmail #5?'])
+  expect(lastPrompt()).toBe('after the holidays')
+  expect(await w.call('send_executor', { task: 'CA-graphmail', message: '[#6] after the holidays' })).toContain('Not sent:')
+  // Dismissed or typed under Other: the same as No.
+  await $.prompt.submit({ text: 'after the holidays', origin: { kind: 'composer' }, wait: false } as never)
+  await settled()
+  expect(w.asked).toHaveLength(2)
+  expect(await w.call('send_executor', { task: 'CA-graphmail', message: '[#7] after the holidays' })).toContain('Not sent:')
+  // A command or a tagged prompt: nothing asked.
+  await $.prompt.submit({ text: '[IUW-2011-secrets] how is it?', origin: { kind: 'composer' }, wait: false } as never)
+  await settled()
+  expect(w.asked).toHaveLength(2)
+  // Yes: tagged, counted.
+  w.answers.push('Yes, it answers CA-graphmail')
+  await $.prompt.submit({ text: 'after the holidays, please', origin: { kind: 'composer' }, wait: false } as never)
+  await settled()
+  expect(w.asked).toHaveLength(3)
+  expect(lastPrompt()).toBe('[CA-graphmail] after the holidays, please')
+  expect(await w.call('send_executor', { task: 'CA-graphmail', message: '[#9] after the holidays' })).toContain('Delivered')
+  // Answered: no more questions.
+  await $.prompt.submit({ text: 'thanks', origin: { kind: 'composer' }, wait: false } as never)
+  await settled()
+  expect(w.asked).toHaveLength(3)
+  await setStop($, 'hold')
+})
+
+test('0.1.46: pressing a card\'s report mark (red !● or amber ●) asks app-look for that task\'s tab (dispatch\'s value tabWanted, a growing number) and puts the tag in the prompt', async ($, on) => {
+  const w = world($, on)
+  await w.start()
+  await setStop($, 'ask')
+  w.files.set(REPORTS, row(ASKING))
+  await w.look()
+  await viewTo($, 'd')
+  const pane = await $.ui.mount(PANE)
+  await pane.press({ key: 'mail-CA-graphmail' })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.press({ key: 'mail-CA-graphmail' })
+  for (let turn = 0; turn < 10; turn++) await settled()
+  await pane.unmount()
+  const asks = w.sets.filter(one => one.plugin === 'dispatch' && one.key === 'tabWanted').map(one => one.value as { id: string; serial: number })
+  expect(asks.map(one => one.id)).toEqual(['CA-graphmail', 'CA-graphmail'])
+  expect((asks[1]?.serial ?? 0) > (asks[0]?.serial ?? 0)).toBe(true)
+  // The task's name does not ask for the tab (only the mark does).
+  await setStop($, 'hold')
+})
+
+test('0.1.46 (pure): the one waiting task, or none where none or two wait; words that could be an answer', () => {
+  const one = pendingOf('STATUS: NEEDS_INPUT #3\nNEXT: person: x\nQuestions:\n1. [person] colour?', 3, 1)
+  const easy = pendingOf('STATUS: NEEDS_INPUT #4\nNEXT: manager: x\nQuestions:\n1. [person] colour? Recommended: blue', 4, 1)
+  here.pending = { a: one }
+  expect(loneWaitingOf('ask', ['A', 'B'])).toEqual({ id: 'A', number: 3 })
+  expect(loneWaitingOf('hold', ['A', 'B'])).toBeUndefined()
+  here.pending = { a: one, b: { ...one, number: 5 } }
+  expect(loneWaitingOf('ask', ['A', 'B'])).toBeUndefined()
+  here.pending = { a: one, b: { ...one, isAnswered: true } }
+  expect(loneWaitingOf('ask', ['A', 'B'])).toEqual({ id: 'A', number: 3 })
+  // On FLOW a [person] question with a recommendation does not wait.
+  here.pending = { a: easy }
+  expect(loneWaitingOf('flow', ['A'])).toBeUndefined()
+  expect(loneWaitingOf('ask', ['A'])).toEqual({ id: 'A', number: 4 })
+  here.pending = {}
+  expect([isUntaggedWords('yes'), isUntaggedWords(' '), isUntaggedWords('/exit'), isUntaggedWords('! ls'), isUntaggedWords('[A] yes'), isUntaggedWords('[#12] yes')]).toEqual([true, false, false, false, false, true])
 })

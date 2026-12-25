@@ -168,6 +168,39 @@ export function promptTaskOf(text: string, tab: string | undefined, ids: readonl
   return known(tab?.toLowerCase())
 }
 
+/**
+ * A press on a task card's report mark (0.1.46): app-look is asked to choose that task's tab. dispatch cannot write
+ * app-look's values, so it writes its own `tabWanted` (the task and a number that grows with each ask, the time),
+ * which app-look 0.3.10 reads at each look.
+ */
+export async function askTab($: EngineInterface, id: string): Promise<void> {
+  const now = await $.clock.now().catch(() => Date.now())
+  const serial = Math.max(typeof now === 'number' && Number.isFinite(now) ? now : Date.now(), lastAsk + 1)
+  lastAsk = serial
+  await $.state.set({ plugin: 'dispatch', key: 'tabWanted' }, { id, serial })
+}
+let lastAsk = 0
+
+/**
+ * The tagless prompt (0.1.46): the one task whose newest report stops for the person and is not answered yet, when
+ * there is exactly one (stop row ASK or FLOW); undefined where none or two or more wait.
+ */
+export function loneWaitingOf(stop: ProxyStop, ids: readonly string[]): { id: string; number?: number } | undefined {
+  const waiting = ids.filter(id => isGuarded(here.pending[id.toLowerCase()], stop))
+  if (waiting.length !== 1) return undefined
+  const id = waiting[0] as string
+  const number = here.pending[id.toLowerCase()]?.number
+
+  return number === undefined ? { id } : { id, number }
+}
+
+/** Whether a prompt has words that could be an answer (not empty, not a command or a "!" line, no task tag in front). */
+export const isUntaggedWords = (text: string): boolean => {
+  const words = text.trim()
+
+  return words !== '' && !words.startsWith('/') && !words.startsWith('!') && !/^\[[^\]\s#][^\]\s]*\]/.test(words)
+}
+
 /** app-look's chosen tab and whether its tab strip is on, as its state says now (none: '' and false). */
 export async function appLookTabsOf($: EngineInterface): Promise<{ tab: string; isOn: boolean }> {
   const tab = await $.state.get({ plugin: 'app-look', key: 'tab' }).catch(() => undefined)

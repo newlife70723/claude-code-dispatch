@@ -35,6 +35,8 @@ declare module 'claude-code' {
   interface PluginState {
     dispatch: {
       marks: TaskMarks
+      /** 0.1.46: the task whose tab the person asked for by pressing its card's report mark, and a number that grows with each ask; app-look 0.3.10 chooses that tab. */
+      tabWanted: { id: string; serial: number }
     }
     // app-look's own values, read here only: its chosen tab ('' ALL, 'general', or a task id in lower case) and whether its tab strip is on.
     'app-look': {
