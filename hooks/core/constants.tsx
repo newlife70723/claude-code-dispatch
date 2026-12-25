@@ -44,6 +44,8 @@ export const MODE_CHOICE = 'executor-mode'
 
 /** The $.store keys of the reference numbers: the last number given; executors' agent ids to their tasks, as the Agent results gave them. */
 export const REF_COUNTER = 'ref-counter'
+/** The person's PROXY setting kept over a reload (0.1.50): written only after their presses in the PROXY panel. */
+export const PROXY_KEPT = 'proxy-kept'
 export const REF_AGENTS = 'ref-agents'
 
 /** What `/dispatch model` takes: the Agent tool's aliases, or `inherit` (the manager's own model). */

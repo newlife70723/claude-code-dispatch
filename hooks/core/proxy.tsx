@@ -2,7 +2,7 @@ import type { EngineInterface, UiPressArgument } from 'claude-code'
 import type { Task } from './types'
 import { isGitReady } from './board'
 import { readConfig, readText, writeConfig } from './config'
-import { COMMIT_PLAN_FILE, PUSH_PLAN_FILE, here } from './constants'
+import { COMMIT_PLAN_FILE, PROXY_KEPT, PUSH_PLAN_FILE, here } from './constants'
 import { commitByPlan, pushByPlan, remoteOwnerOf } from './plans'
 import type { AutoPart } from './plans'
 import { heldCountOf } from './reports'
@@ -28,13 +28,21 @@ import { isGuarded } from './pending'
  * it too is set only by its own press, kept only here, HOLD after a reload.
  *
  * Why a Claude session cannot turn one on: the state is this module's own
- * variable (`active`), set in one place, flipProxy, which a switch's press
- * calls with its `ui.press` argument (its element must be that switch). It is never written to or read
- * from a file, $.store or $.state, so nothing a session writes (dispatch.json,
- * a task folder, a report, the store) can set it; no command, tool or prompt
- * text sets it either (/dispatch proxy off only turns it off). A reload of
- * the mod or a restart of Claude Code starts it over: off. Files may only make
- * it stricter (a repo marked as company). Its limits: README, Proxy mode.
+ * variable (`active`), set by flipProxy, which a switch's press calls with
+ * its `ui.press` argument (its element must be that switch), and at a reload
+ * by restoreKept. It is never read from a file or $.state; no command, tool
+ * or prompt text sets it (/dispatch proxy off only turns it off). Files may
+ * only make it stricter (a repo marked as company). Its limits: README, Proxy mode.
+ *
+ * Kept over a reload (0.1.50, the person's own confirmation in the executor's
+ * session, 2026-12-25): after each press (a switch, the stop row, ALL OFF)
+ * the whole setting is written to the mod's store under PROXY_KEPT (keepSetting,
+ * called only from those presses and /dispatch proxy off); at the mod's start
+ * restoreKept sets it again and says so in proxy.log and a toast. The store is
+ * the engine's, for this mod: no tool, command or file of the manager folder
+ * reaches it. A value missing, of another shape, or on the company PC is not
+ * used: every switch off, the stop row HOLD (as before 0.1.50). ALL OFF and
+ * /dispatch proxy off forget it. The company PC never keeps one.
  */
 
 /** The switches, in the panel's order. */
@@ -127,6 +135,7 @@ export async function chooseStop($: EngineInterface, press: UiPressArgument | un
   await nowOf($)
   stop = which
   await logLine($, `stop: ${which.toUpperCase()}`)
+  await keepSetting($)
 
   return stop
 }
@@ -219,7 +228,8 @@ export async function flipProxy($: EngineInterface, press: UiPressArgument | und
     isArchiving: which === 'archive' ? isOn : (was?.isArchiving ?? false),
   }
   if (!flags.isCommitting && !flags.isPushing && !flags.isArchiving) {
-    if (was !== undefined) await stopProxy($, `${which} switched off, no switch on`)
+    if (was !== undefined) await stopProxy($, `${which} switched off, no switch on`, false)
+    await keepSetting($)
 
     return undefined
   }
@@ -235,17 +245,131 @@ export async function flipProxy($: EngineInterface, press: UiPressArgument | und
     }
   } else active = { ...was, ...flags, serial: isOn ? ++starts : was.serial }
   await logLine($, `on: ${scopeTextOf(active)}`)
+  await keepSetting($)
 
   return active
 }
 
-/** ALL OFF in the pane, the last switch off, or /dispatch proxy off: always allowed (it only takes power away). */
-export async function stopProxy($: EngineInterface, why: string): Promise<boolean> {
+/**
+ * ALL OFF in the pane, the last switch off, or /dispatch proxy off: always
+ * allowed (it only takes power away). ALL OFF and /dispatch proxy off
+ * (`isForgetting`) also forget the kept setting (0.1.50); the stop row on
+ * screen stays as it is until its own press.
+ */
+export async function stopProxy($: EngineInterface, why: string, isForgetting = true): Promise<boolean> {
+  if (isForgetting) await forgetSetting($)
   if (active === undefined) return false
   active = undefined
   await logLine($, `off: ${why}`)
 
   return true
+}
+
+/** What is kept over a reload (0.1.50): the switches, the stop row, the repos counted as own, and when. */
+export type ProxyKept = { version: 1; commit: boolean; push: boolean; archive: boolean; stop: ProxyStop; own: string[]; at: number }
+
+/** The kept setting as the pane shows it ("commit, push, ASK"); undefined where nothing is kept. */
+let keptNow: ProxyKept | undefined
+
+/** What the panel's "kept" line names; undefined: nothing kept. */
+export const proxyKept = (): ProxyKept | undefined => keptNow
+
+/** A kept value read back: only the shape keepSetting writes; anything else is no setting (its reason). */
+export function keptOf(value: unknown): { kept?: ProxyKept; problem?: string } {
+  if (value === undefined || value === null) return {}
+  if (typeof value !== 'object' || Array.isArray(value)) return { problem: 'not a setting the mod wrote' }
+  const one = value as Record<string, unknown>
+  const isBool = (x: unknown): x is boolean => typeof x === 'boolean'
+  const isStop = (x: unknown): x is ProxyStop => x === 'hold' || x === 'ask' || x === 'flow'
+  const own = one.own
+  const keys = Object.keys(one).sort().join(',')
+  if (keys !== 'archive,at,commit,own,push,stop,version' || one.version !== 1 || !isBool(one.commit) || !isBool(one.push) || !isBool(one.archive) || !isStop(one.stop) || typeof one.at !== 'number' || !Number.isFinite(one.at) || !Array.isArray(own) || !own.every(x => typeof x === 'string')) {
+    return { problem: 'not a setting the mod wrote' }
+  }
+
+  return { kept: { version: 1, commit: one.commit, push: one.push, archive: one.archive, stop: one.stop, own: [...(own as string[])], at: one.at } }
+}
+
+/** The kept setting in words: "commit, push on; stop ASK". */
+export function keptTextOf(kept: ProxyKept): string {
+  const on = PROXY_SWITCHES.filter(which => kept[which])
+
+  return `${on.length === 0 ? 'every switch off' : `${on.join(', ')} on`}; stop ${kept.stop.toUpperCase()}`
+}
+
+/**
+ * Writes the whole setting after a press of the person's (a switch, the stop
+ * row): the only writer of PROXY_KEPT besides forgetSetting. Nothing on the
+ * company PC; nothing kept where every switch is off and the stop row on HOLD.
+ */
+async function keepSetting($: EngineInterface): Promise<void> {
+  if (isCompanyMachine()) return
+  const scope = active
+  const kept: ProxyKept = { version: 1, commit: scope?.isCommitting ?? false, push: scope?.isPushing ?? false, archive: scope?.isArchiving ?? false, stop, own: [...(scope?.own ?? draft?.own ?? [])], at: seenNow || Date.now() }
+  if (!kept.commit && !kept.push && !kept.archive && kept.stop === 'hold') {
+    await forgetSetting($)
+
+    return
+  }
+  keptNow = kept
+  await storeKept($, kept)
+}
+
+/** ALL OFF, /dispatch proxy off, or nothing left on: no setting kept. */
+async function forgetSetting($: EngineInterface): Promise<void> {
+  keptNow = undefined
+  await storeKept($, null)
+}
+
+/** The one write of PROXY_KEPT (a $ with no store, as in a pure test, writes nothing). */
+async function storeKept($: EngineInterface, value: ProxyKept | null): Promise<void> {
+  try {
+    await $.store.set(PROXY_KEPT, value)
+  } catch {
+    // no store: nothing kept
+  }
+}
+
+/**
+ * At the mod's start in the manager (0.1.50): the person's kept setting is set
+ * again, and said in proxy.log and a toast. Not on the company PC, and not a
+ * value of another shape (an edit, another version): every switch off and
+ * HOLD, said the same way. Answers what was said; undefined: nothing kept.
+ */
+export async function restoreKept($: EngineInterface): Promise<string | undefined> {
+  if (!here.isManager || here.folder === undefined || active !== undefined) return undefined
+  const read = keptOf(await $.store.get(PROXY_KEPT).catch(() => undefined))
+  if (read.kept === undefined && read.problem === undefined) return undefined
+  const now = await nowOf($)
+  const why = read.problem ?? (isCompanyMachine() ? 'this is the company PC' : undefined)
+  if (why !== undefined || read.kept === undefined) {
+    await forgetSetting($)
+    const said = `off: your kept setting was not used (${why ?? 'not a setting the mod wrote'}); every switch off, stop HOLD`
+    await logLine($, said)
+    $.ui.toast(`proxy: your kept setting was not used (${why ?? 'not a setting the mod wrote'}); every switch off, stop HOLD`)
+
+    return said
+  }
+  const kept = read.kept
+  keptNow = kept
+  stop = kept.stop
+  if (kept.commit || kept.push || kept.archive) {
+    active = {
+      isCommitting: kept.commit,
+      isPushing: kept.push,
+      isArchiving: kept.archive,
+      company: boardReposOf().filter(isCompanyByDefault).map(keyOf).filter(one => !kept.own.includes(one)),
+      own: [...kept.own],
+      startedAt: now,
+      serial: ++starts,
+    }
+  }
+  const set = new Date(kept.at).toISOString()
+  const said = `${active === undefined ? 'stop' : 'on'}: restored from your last setting (${keptTextOf(kept)}; set ${set})`
+  await logLine($, active === undefined ? `stop: ${kept.stop.toUpperCase()} (restored from your last setting, set ${set})` : `on: ${scopeTextOf(active)} (restored from your last setting: ${keptTextOf(kept)}; set ${set})`)
+  $.ui.toast(`proxy: restored from your last setting: ${keptTextOf(kept)}. ALL OFF in PROXY turns them off.`)
+
+  return said
 }
 
 /** The switches that are on, in words ("commit push"), for the PROXY key. */
@@ -322,6 +446,9 @@ export function pushRefusalOf(scope: ProxyScope, parts: readonly AutoPart[]): st
  */
 export async function noticeReload($: EngineInterface): Promise<string | undefined> {
   if (!here.isManager || here.folder === undefined || active !== undefined) return undefined
+  // 0.1.50: the person's kept setting comes first; the old notice only where none is kept (the company PC, a first start after 0.1.49).
+  const restored = await restoreKept($)
+  if (restored !== undefined) return restored
   const lines = ((await readText($, join(here.folder, ...PROXY_LOG_FILE))) ?? '').split(/\r?\n/)
   const last = lines.filter(line => /^\S+ (on|off): /.test(line)).at(-1)
   const on = last === undefined ? null : /^\S+ on: (.*?)(?:; until (\S+))?\s*$/.exec(last)

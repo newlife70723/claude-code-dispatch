@@ -40,10 +40,10 @@ type World = {
 }
 
 /** The manager of briefFiles (Windows) or of a macOS folder, git with changes to commit, a clock the test moves. */
-function world($: Parameters<Parameters<typeof test>[1]>[0], on: Parameters<Parameters<typeof test>[1]>[1], options: { mac?: boolean; check?: CheckStandIn; worktrees?: WorktreeWorld; dispatch?: string } = {}): World {
+function world($: Parameters<Parameters<typeof test>[1]>[0], on: Parameters<Parameters<typeof test>[1]>[1], options: { mac?: boolean; check?: CheckStandIn; worktrees?: WorktreeWorld; dispatch?: string; kept?: unknown } = {}): World {
   const files = options.mac === true ? macFiles() : briefFiles()
   if (options.dispatch !== undefined) files.set('/Users/me/.claude/dispatch.json', options.dispatch)
-  const store = new Map<string, unknown>()
+  const store = new Map<string, unknown>(options.kept === undefined ? [] : [['proxy-kept', options.kept]])
   const toasts: string[] = []
   const asked: string[] = []
   const submitted: string[] = []
@@ -215,7 +215,7 @@ test('0.1.44: no time limit: the panel has no time row; a switch stays on a week
   {
     const pane = await $.ui.mount(PANE)
     expect(await pane.findAll({ type: 'Box', key: 'proxy-time' })).toHaveLength(0)
-    expect(((await pane.find({ type: 'Box', key: 'proxy-no-time' })) as { text?: string } | undefined)?.text).toBe('No time limit: a switch stays on until you turn it off, press ALL OFF, or the mod reloads.')
+    expect(((await pane.find({ type: 'Box', key: 'proxy-no-time' })) as { text?: string } | undefined)?.text).toBe('No time limit: a switch stays on until you turn it off or press ALL OFF; a restart sets your last setting again.')
     await pane.unmount()
   }
   await press($, COMMIT)
@@ -544,7 +544,7 @@ test('0.1.42: proxy mode on when the mod reloads is said, in proxy.log and a toa
   // Only told: still off.
   expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toMatch(/^Proxy mode is off\./)
   // The manager's rules say so.
-  expect(w.files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('a reload of the mod (an update, /reload, a restart) turns every switch off and the stop row back to HOLD; the mod says so in proxy.log and a toast, and only the person sets them again.')
+  expect(w.files.get('C:\\Mgr\\.dispatch\\manager.md')).toContain('(not on the company PC, where a reload turns every switch off and the stop row back to HOLD)')
 })
 
 test('0.1.42: no reload notice where proxy.log ends with an "off" line or its "on" is past its time', async ($, on) => {
@@ -619,4 +619,101 @@ test('0.1.47: a push plan written again with the same text (a push plan names no
   const checkLogs = [...w.files.entries()].filter(([path]) => path.startsWith('/Mgr/tasks/hand-off-repos/checks/')).map(([, text]) => text)
   expect(checkLogs.length).toBeGreaterThan(0)
   for (const text of checkLogs) expect(text).toMatch(/^# Checks run by proxy at /)
+})
+
+/** A setting as the mod keeps it after the person's presses (0.1.50). */
+const KEPT = { version: 1, commit: true, push: false, archive: false, stop: 'ask', own: [], at: Date.parse('2026-12-25T20:00:00Z') }
+
+test('0.1.50: the person\'s presses keep the whole setting in the store (switches, stop row); the panel says it is kept; the last switch off keeps only the stop row; ALL OFF and /dispatch proxy off forget it; a command alone writes nothing', async ($, on) => {
+  const w = world($, on, { mac: true })
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  // /dispatch proxy on only says how: nothing kept.
+  await $.command.run({ command: 'dispatch', args: 'proxy on', ...RUN })
+  expect(w.store.get('proxy-kept') ?? null).toBeNull()
+  await press($, 'proxy', COMMIT, 'proxy-stop-ask')
+  expect(w.store.get('proxy-kept')).toMatchObject({ version: 1, commit: true, push: false, archive: false, stop: 'ask', own: [] })
+  {
+    const pane = await $.ui.mount(PANE)
+    expect((((await pane.find({ type: 'Box', key: 'proxy-kept' })) as { text?: string } | undefined)?.text ?? '')).toContain('over a restart: commit on; stop ASK')
+    await pane.unmount()
+  }
+  // The last switch off: the stop row is still kept.
+  await press($, COMMIT)
+  expect(w.store.get('proxy-kept')).toMatchObject({ commit: false, push: false, archive: false, stop: 'ask' })
+  await press($, PUSH)
+  expect(w.store.get('proxy-kept')).toMatchObject({ push: true, stop: 'ask' })
+  // ALL OFF forgets it all.
+  await press($, 'proxy-all-off')
+  expect(w.store.get('proxy-kept')).toBeNull()
+  {
+    const pane = await $.ui.mount(PANE)
+    expect(await pane.findAll({ type: 'Box', key: 'proxy-kept' })).toHaveLength(0)
+    await pane.unmount()
+  }
+  // /dispatch proxy off forgets it too.
+  await press($, 'proxy-stop-flow')
+  expect(w.store.get('proxy-kept')).toMatchObject({ stop: 'flow' })
+  await $.command.run({ command: 'dispatch', args: 'proxy off', ...RUN })
+  expect(w.store.get('proxy-kept')).toBeNull()
+})
+
+test('0.1.50: at a reload the kept setting is set again and said (proxy.log, a toast): a waiting commit plan is committed by proxy; the stop row is ASK; the rules say so', async ($, on) => {
+  const w = world($, on, { mac: true, kept: KEPT })
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await w.look()
+  const log = w.files.get('/Mgr/.dispatch/proxy.log') ?? ''
+  expect(log).toContain(' on: commit · every task, also new ones (restored from your last setting: commit on; stop ASK; set 2026-12-25T20:00:00.000Z)')
+  expect(log).not.toContain('the mod reloaded')
+  expect(w.toasts).toContain('proxy: restored from your last setting: commit on; stop ASK. ALL OFF in PROXY turns them off.')
+  expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toMatch(/^Proxy mode is on: commit/)
+  w.files.set('/Mgr/tasks/hand-off-repos/commit-plan.json', JSON.stringify({ ...PLAN, repo: '/Users/me/claude-code-hand-off' }))
+  await w.look()
+  expect(w.calls.filter(one => one.argv.includes('commit'))).toHaveLength(1)
+  {
+    const pane = await $.ui.mount(PANE)
+    expect(await pane.findAll({ type: 'Box', key: 'proxy-kept' })).toHaveLength(0)
+    await pane.unmount()
+  }
+  // While on, the amber bar opens the panel; ALL OFF there works on the restored setting.
+  await press($, 'proxy-on-bar')
+  {
+    const pane = await $.ui.mount(PANE)
+    expect((((await pane.find({ type: 'Box', key: 'proxy-kept' })) as { text?: string } | undefined)?.text ?? '')).toContain('over a restart: commit on; stop ASK')
+    expect(await pane.findAll({ type: 'Text', text: ' ● ASK ' })).toHaveLength(1)
+    await pane.unmount()
+  }
+  await press($, 'proxy-all-off')
+  expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toMatch(/^Proxy mode is off\./)
+  expect(w.store.get('proxy-kept')).toBeNull()
+  expect(w.files.get('/Mgr/.dispatch/manager.md')).toContain("The mod keeps the person's last setting (the switches and the stop row) over a reload of the mod")
+  expect(w.files.get('/Mgr/.dispatch/manager.md')).toContain('You have no way to set it: never try')
+})
+
+test('0.1.50: a kept value of another shape (edited, another version) is not used: every switch off, stop HOLD, said in the log and a toast, and forgotten', async ($, on) => {
+  const w = world($, on, { mac: true, kept: { ...KEPT, push: true, extra: 'x' } })
+  await $.session.start({ cwd: '/Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await w.look()
+  expect(w.files.get('/Mgr/.dispatch/proxy.log')).toContain(' off: your kept setting was not used (not a setting the mod wrote); every switch off, stop HOLD')
+  expect(w.toasts).toContain('proxy: your kept setting was not used (not a setting the mod wrote); every switch off, stop HOLD')
+  expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toMatch(/^Proxy mode is off\./)
+  expect(w.store.get('proxy-kept')).toBeNull()
+})
+
+test('0.1.50: on the company PC nothing is kept: a kept value is not used (said), and presses write nothing', async ($, on) => {
+  const w = world($, on, { kept: KEPT })
+  await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+  await settled()
+  await w.look()
+  expect(w.files.get('C:\\Mgr\\.dispatch\\proxy.log')).toContain(' off: your kept setting was not used (this is the company PC); every switch off, stop HOLD')
+  expect((await $.command.run({ command: 'dispatch', args: 'proxy', ...RUN }))?.text).toMatch(/^Proxy mode is off\./)
+  await press($, 'proxy', COMMIT, 'proxy-stop-ask')
+  expect(w.store.get('proxy-kept') ?? null).toBeNull()
+  {
+    const pane = await $.ui.mount(PANE)
+    expect((((await pane.find({ type: 'Box', key: 'proxy-no-time' })) as { text?: string } | undefined)?.text ?? '')).toContain('this is the company PC: nothing is kept over a restart')
+    await pane.unmount()
+  }
 })

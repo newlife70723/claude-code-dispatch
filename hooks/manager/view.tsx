@@ -1,7 +1,7 @@
 import type { EngineInterface, RenderChildren, RenderElement, RenderInput } from 'claude-code'
 import type { Look, Note } from '../core/types'
 import { commitText, isDone, isGitReady, lookOf, needsPerson, pushText, rankOf, readBoard, taskPrefix } from '../core/board'
-import { AMBER, DELIVERED, DISMISSED, GREEN, HELD, MAIL_GLYPH, MODEL_CHOICE, MODE_CHOICE, MUTED, PIN_GLYPH, REF_AGENTS, REF_COUNTER, REF_SENT, REPO_MD_CHOICE, RETRY_MS, here } from '../core/constants'
+import { AMBER, DELIVERED, DISMISSED, GREEN, HELD, MAIL_GLYPH, MODEL_CHOICE, MODE_CHOICE, MUTED, PIN_GLYPH, PROXY_KEPT, REF_AGENTS, REF_COUNTER, REF_SENT, REPO_MD_CHOICE, RETRY_MS, here } from '../core/constants'
 import { archiveRefusalOf, archiveTask, deleteRefusalOf, deleteTask } from '../core/delete'
 import { keyRowsOf } from '../core/draw'
 import { readGit } from '../core/git'
@@ -11,7 +11,7 @@ import { shell } from '../shell/state'
 import { EXECUTOR_MODELS } from '../core/constants'
 import { edgeColourOf } from '../core/marks'
 import { commitByPlan, pushByPlan } from '../core/plans'
-import { PROXY_STOPS, PROXY_SWITCHES, boardReposOf, changeDraft, chooseStop, closeProxyPanel, flipProxy, isCompanyByDefault, isCompanyIn, isCompanyMachine, isSwitchOn, markCompany, openProxyPanel, proxyCovers, proxyDraft, proxyNow, proxyRecent, proxyStop, proxyStopKeyOf, proxySwitchKeyOf, scopeTextOf, stopProxy, switchesTextOf } from '../core/proxy'
+import { PROXY_STOPS, PROXY_SWITCHES, boardReposOf, changeDraft, chooseStop, closeProxyPanel, flipProxy, isCompanyByDefault, isCompanyIn, isCompanyMachine, isSwitchOn, markCompany, openProxyPanel, proxyCovers, keptTextOf, proxyDraft, proxyKept, proxyNow, proxyRecent, proxyStop, proxyStopKeyOf, proxySwitchKeyOf, scopeTextOf, stopProxy, switchesTextOf } from '../core/proxy'
 import type { ProxySwitch } from '../core/proxy'
 import { shortPathOf } from '../core/draw'
 import { keyOf as pathKeyOf } from '../core/util'
@@ -917,10 +917,25 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
               </Box>,
               ...PROXY_SWITCHES.map(switchRow),
               <Box key="proxy-no-time">
-                <Text color={MUTED} wrap="wrap">{'No time limit: a switch stays on until you turn it off, press ALL OFF, or the mod reloads.'}</Text>
+                <Text color={MUTED} wrap="wrap">{isCompanyMachine() ? 'No time limit: a switch stays on until you turn it off, press ALL OFF, or the mod reloads (this is the company PC: nothing is kept over a restart).' : 'No time limit: a switch stays on until you turn it off or press ALL OFF; a restart sets your last setting again.'}</Text>
               </Box>,
               <Box key="proxy-stop-gap" height={1} />,
               stopRow,
+              // 0.1.50: what a restart sets again (the person's last setting); none on the company PC or after ALL OFF.
+              ...(() => {
+                const kept = proxyKept()
+                if (kept === undefined || isCompanyMachine()) return []
+
+                return [
+                  <Box key="proxy-kept" flexDirection="column" paddingBottom={1}>
+                    <Text>
+                      <Text color={MUTED}>{'kept'.padEnd(9)}</Text>
+                      <Text color={AMBER} weight="bold">{`over a restart: ${keptTextOf(kept)}`}</Text>
+                    </Text>
+                    <Text color={MUTED} wrap="wrap">{`${' '.repeat(9)}ALL OFF forgets it; this machine only`}</Text>
+                  </Box>,
+                ]
+              })(),
               <Box key="proxy-company" flexDirection="column" paddingTop={1}>
                 <Text color={MUTED} wrap="wrap">{`company repos: push never runs there${isCompanyMachine() ? ' (this machine counts as the company PC: every repo is company)' : ''}`}</Text>
                 <Text color={MUTED} wrap="wrap">{rolesPathNow() === undefined ? 'roles: no network.json in the manager folder (NETWORK view): a Windows manager folder counts as the company PC' : `roles: ${shortPathOf(rolesPathNow() ?? '', Math.max(12, pathCells - 2))} (NETWORK view)`}</Text>
@@ -1177,7 +1192,7 @@ export const MANAGER_RAISED: PixelIcon = {
 
 /** The Manager's tab in the tab strip (its view: managerViewOf, drawn by the shell). */
 /** The $.store keys the Manager keeps (its manifest's `state`). */
-const MANAGER_STORE_KEYS: readonly string[] = [MODEL_CHOICE, MODE_CHOICE, DISMISSED, REF_SENT, REF_COUNTER, REF_AGENTS, DELIVERED, HELD, PENDING, REPO_MD_CHOICE, ROLES_KEPT]
+const MANAGER_STORE_KEYS: readonly string[] = [MODEL_CHOICE, MODE_CHOICE, DISMISSED, REF_SENT, REF_COUNTER, PROXY_KEPT, REF_AGENTS, DELIVERED, HELD, PENDING, REPO_MD_CHOICE, ROLES_KEPT]
 
 /**
  * The Manager's own card key (step B3), drawn by its view: ✉, the report
