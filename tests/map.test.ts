@@ -739,7 +739,7 @@ test('0.1.24: no switch bar; NETWORK opens from the MAP block\'s [⤢ Expand] (a
   expect(lastOpen).toMatchObject({ id: 'dispatch', title: 'NETWORK', placement: 'full' })
   await pane.unmount()
   // NETWORK: the figure row (the modules' and the gear), none lit, the rule naming network, then the map.
-  expect(await allFigureKeysOf($, MAP)).toEqual(['tab-manager', 'tab-secretary', 'tab-filedrop', 'tab-schedule', 'tab-settings'])
+  expect(await allFigureKeysOf($, MAP)).toEqual(['tab-manager', 'tab-secretary', 'tab-filedrop', 'tab-schedule', 'tab-linkedin', 'tab-settings'])
   pane = await $.ui.mount(MAP)
   expect(await texts(pane)).toMatch(/── network ─/)
   expect(await clientsOf(pane)).not.toContain('view-switch')

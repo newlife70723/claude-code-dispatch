@@ -232,6 +232,22 @@ The SCHEDULE module (`hooks/modules/schedule.tsx`, its pure parts in `hooks/modu
 - **A task that leaves the board** (DELETE, ARCHIVE) pauses its entries with a note; only you remove them.
 - **One schedule per machine**, in `<manager folder>/modules/schedule/schedule.json`, with `schedule.log` beside it (added, sent, skipped, missed, run now, removed, loaded). **No SCHEDULE on the company PC**: no tab, no rules section, nothing runs there.
 
+## Your LinkedIn posts (LINKEDIN)
+
+The LINKEDIN module (`hooks/modules/linkedin.tsx`; the reader in `hooks/modules/linkedin/reader.tsx`, its pure parts in `hooks/modules/linkedin/logic.tsx`; 0.1.52) shows your own posts and basic information from the export LinkedIn gives you. It is read only and never touches linkedin.com.
+
+- **The source:** on LinkedIn (a computer, not the app): Me → Settings & Privacy → Data Privacy → Download your data. Choose the larger download and press Request archive. Your posts (Shares.csv) and Connections are in LinkedIn's "within 48 hours" group, and LinkedIn e-mails a link (it says within 24 hours) that works for 72 hours. Put the ZIP, or the folder it unzips to, in `<manager folder>/modules/linkedin/export/`. LinkedIn's official API cannot read a member's posts, and fetching linkedin.com by program is against its terms, so neither is used.
+- **IMPORT / REFRESH** reads the newest export there: by the date in its name, else by its time. It opens `Profile.csv`, `Connections.csv` and `Shares.csv` only. From a ZIP only those three are taken out (`unzip -p` on a Mac, `tar -xOf` on Windows), straight into memory. Messages and every other file stay unread.
+- **What is kept** (`<manager folder>/modules/linkedin/linkedin.json`, on this machine only):
+  - the export's name and date;
+  - your name, headline, industry and place;
+  - the number of connections (no names or addresses);
+  - your posts, newest first, at most 500, each cut at 600 characters, with a link only when it is LinkedIn's own `https://` address.
+- **A post's open ↗** is a plain link: your terminal opens it in your browser.
+- **FORGET** (asked once) deletes `linkedin.json`. The export is your file: it stays where you put it.
+- **On and off:** the switch in SETTINGS turns the tab off. On the company PC there is no tab and nothing is read.
+- **Format assumptions** A1–A5 are marked in `logic.tsx` until a real export has been checked against them. A file that does not match is named in the tab.
+
 ## Reference numbers
 
 In the manager session the mod numbers each message you send and each message the manager sends an executor, from one count kept in the mod's own store (it goes on across sessions). The manager counts nothing: it reads the number in a line beside your message that you do not see ("Reference number of this exchange: #41"), and writes it in its tag lines, `── [<id>] #41 ──` (`── #41 ──` for text about no task). The manager writes the numbers for its own messages to executors: the line beside your message also says which numbers this turn's messages to executors take (#42 for the first, then one more each), and after each such message the tool result names the next one. The mod never changes a tool call: a changed call would be sent back by auto mode's review and cost a second round. It only reads the `[#42] ` at the start of the Agent prompt or SendMessage, keeps which number went to which task, and tells the manager when a message to an executor carried none. The executor ends its STATUS line with that number (`STATUS: DONE #42`), and that line is where the number comes back: the mod adds nothing beside a report, since in this build a hand-back or a background task's notification reaches the manager as a queued delivery that no hook can attach a line to. So a report names the message it answers, even when the conversation has gone past that number: the numbers name messages, they are not an order. You can refer to a part by `[<id>][41]` (or `[41]`); with [claude-code-app-look](https://github.com/newlife70723/claude-code-app-look) a click on a tag line puts that in front of your prompt. Each number gets one line in the manager folder's `refs.md` (number, date and time, who, the first 40 characters), and each executor report one more when the executor's turn ends (`from <id> · report DONE`, with the number on its STATUS line, else the number last sent to that task), so the manager can still find a number after the conversation was compacted or restarted. Other sessions number nothing.

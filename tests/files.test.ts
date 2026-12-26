@@ -303,30 +303,35 @@ test('the figure row with Jira and FILES on (0.1.38): at most three figures at a
   }
   await click(53, '›')
   const second = await rowAt(53)
-  expect(second.map(one => one.id)).toEqual(['‹', 'filedrop', 'schedule', 'settings', '›'])
-  // The second page (FILES, SCHEDULE, the gear since 0.1.49): spread the same way.
-  expect(second.map(one => one.from)).toEqual([0, 6, 20, 33, 48])
+  expect(second.map(one => one.id)).toEqual(['‹', 'filedrop', 'schedule', 'linkedin', '›'])
+  // The second page (FILES, SCHEDULE, LINKEDIN since 0.1.52): spread the same way; the gear on a third page.
   const gaps = gapsOf(second)
   expect(Math.max(...gaps) - Math.min(...gaps)).toBeLessThanOrEqual(1)
+  await click(53, '›')
+  expect(await ids(53)).toEqual(['‹', 'settings', '›'])
   // › past the last page: the first again; ‹ on the first: the last.
   await click(53, '›')
   expect(await ids(53)).toEqual(['‹', 'manager', 'secretary', 'jira', '›'])
   await click(53, '‹')
-  expect(await ids(53)).toEqual(['‹', 'filedrop', 'schedule', 'settings', '›'])
-  // FILES chosen on page 2: the page stays as it is (FILES, SCHEDULE and the gear); › turns to page 1 without FILES (nothing pinned).
+  expect(await ids(53)).toEqual(['‹', 'settings', '›'])
+  await click(53, '‹')
+  // FILES chosen on page 2: the page stays as it is (FILES, SCHEDULE, LINKEDIN); › turns to page 3 without FILES (nothing pinned).
   await click(53, 'filedrop')
-  expect(await ids(53)).toEqual(['‹', 'filedrop', 'schedule', 'settings', '›'])
+  expect(await ids(53)).toEqual(['‹', 'filedrop', 'schedule', 'linkedin', '›'])
   await click(53, '›')
-  expect(await ids(53)).toEqual(['‹', 'manager', 'secretary', 'jira', '›'])
+  expect(await ids(53)).toEqual(['‹', 'settings', '›'])
+  await click(53, '›')
   // The Secretary chosen on page 1: still page 1, in the same order.
   await click(53, 'secretary')
   expect(await ids(53)).toEqual(['‹', 'manager', 'secretary', 'jira', '›'])
-  // 40 columns: three do not fit beside the arrows: pages of two (M S, Jira FILES, SCHEDULE and the gear).
+  // 40 columns: three do not fit beside the arrows: pages of two (M S, Jira FILES, SCHEDULE LINKEDIN, the gear).
   expect(await ids(40)).toEqual(['‹', 'manager', 'secretary', '›'])
   await click(40, '›')
   expect(await ids(40)).toEqual(['‹', 'jira', 'filedrop', '›'])
   await click(40, '›')
-  expect(await ids(40)).toEqual(['‹', 'schedule', 'settings', '›'])
+  expect(await ids(40)).toEqual(['‹', 'schedule', 'linkedin', '›'])
+  await click(40, '›')
+  expect(await ids(40)).toEqual(['‹', 'settings', '›'])
   await click(40, '›')
   expect(await ids(40)).toEqual(['‹', 'manager', 'secretary', '›'])
   // 29 columns: one at a time, in tab order.
@@ -335,8 +340,8 @@ test('the figure row with Jira and FILES on (0.1.38): at most three figures at a
   expect(await ids(29)).toEqual(['‹', 'secretary', '›'])
   await click(29, '‹')
   expect(await ids(29)).toEqual(['‹', 'manager', '›'])
-  // Jira, FILES and SCHEDULE off: the Manager, the Secretary and the gear: three that fit: no arrows.
-  w.files.set('/Users/me/.claude/dispatch.json', JSON.stringify({ folder: '/Mgr', modules: { jira: false, filedrop: false, schedule: false } }))
+  // Jira, FILES, SCHEDULE and LINKEDIN off: the Manager, the Secretary and the gear: three that fit: no arrows.
+  w.files.set('/Users/me/.claude/dispatch.json', JSON.stringify({ folder: '/Mgr', modules: { jira: false, filedrop: false, schedule: false, linkedin: false } }))
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
   for (let turn = 0; turn < 20; turn++) await settled()
   expect(await ids(53)).toEqual(['manager', 'secretary', 'settings'])
@@ -353,7 +358,7 @@ test('the figure row with Jira and FILES on (0.1.38): at most three figures at a
   }
   expect([await rowWidthAt(53), await rowWidthAt(80)]).toEqual([49, 76])
   // Two (the Secretary off too): the Manager and the gear.
-  w.files.set('/Users/me/.claude/dispatch.json', JSON.stringify({ folder: '/Mgr', modules: { jira: false, filedrop: false, schedule: false, secretary: false } }))
+  w.files.set('/Users/me/.claude/dispatch.json', JSON.stringify({ folder: '/Mgr', modules: { jira: false, filedrop: false, schedule: false, secretary: false, linkedin: false } }))
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
   for (let turn = 0; turn < 20; turn++) await settled()
   expect(await ids(53)).toEqual(['manager', 'settings'])
