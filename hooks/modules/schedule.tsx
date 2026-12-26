@@ -1,6 +1,6 @@
 import type { EngineInterface, RenderChildren, RenderElement, RenderInput } from 'claude-code'
 import type { PixelIcon } from '../core/draw'
-import type { ModuleContract } from '../shell/registry'
+import type { ModuleContract, StatusMark } from '../shell/registry'
 import type { Book, Entry, Form, When } from './schedule/logic'
 import { AMBER, CALM, GREEN, MUTED, TRACK, INK, here } from '../core/constants'
 import { readText } from '../core/config'
@@ -9,7 +9,7 @@ import { isCompanyMachine, isOldCompanyMachine } from '../core/proxy'
 import { isSelfCompany } from '../core/roles'
 import { join } from '../core/util'
 import { shell } from '../shell/state'
-import { GAP_MS, WHENS, bookOf, formProblemOf, messageOf, nextSlotAfter, reportAfterOf, stampOf, stepOf, whenTextOf } from './schedule/logic'
+import { DATE_HINT, GAP_MS, TIME_HINT, WHENS, bookOf, normalDateOf, normalTimeOf, formProblemOf, messageOf, nextSlotAfter, reportAfterOf, stampOf, stepOf, whenTextOf } from './schedule/logic'
 
 // ---- the SCHEDULE tab (0.1.49) -----------------------------------------------------
 //
@@ -41,6 +41,9 @@ export const SCHEDULE_ICON: PixelIcon = {
   rows: ['....rr....', '.r......r.', '.....h....', '.....h....', 'r....h...r', 'r....chh.r', '..........', '.r......r.', '..........', '....rr....'],
   palette: { r: '#9aa3b5', h: AMBER, c: AMBER },
 }
+
+/** The clock in one cell, as the tab's narrow icon and the cards' mark use it. */
+export const SCHEDULE_GLYPH = '◷'
 
 const RED = '#E5534B'
 const DIM = '#5d6270'
@@ -204,8 +207,25 @@ export async function scheduleTaskGone($: EngineInterface, dir: string): Promise
   await log($, await nowOf($), `${id}: task gone; its entries are paused`)
 }
 
-/** The tasks an entry may name: in tasks.md, not done. */
-const openTasks = (): string[] => here.board.tasks.filter(one => !/^done/i.test(one.status.trim())).map(one => one.id)
+/** Whether a tasks.md row is finished. */
+const isDoneTask = (id: string): boolean => here.board.tasks.some(one => one.id.toLowerCase() === id.toLowerCase() && /^done/i.test(one.status.trim()))
+
+/** The tasks an entry may name (0.1.53): every row in tasks.md, the open ones first, the finished ones after, marked "(done)" in the picker. */
+const openTasks = (): string[] => [...here.board.tasks.filter(one => !/^done/i.test(one.status.trim())), ...here.board.tasks.filter(one => /^done/i.test(one.status.trim()))].map(one => one.id)
+
+/**
+ * The clock after a task card's status word (0.1.53, the person's choice: "在block後面放個時鐘"): shown while the task has
+ * at least one live entry, one that will still fire by itself: not paused, and with a time still to come (daily and
+ * weekdays always; once only before its time). A paused entry, a once entry that has run or passed, and a missed time
+ * waiting for RUN NOW or SKIP do not count. No clock on the company PC (no SCHEDULE there).
+ */
+export function scheduleStatusMark(taskId: string, now = Date.now()): StatusMark | undefined {
+  if (!isHere()) return undefined
+  const live = state.book.entries.filter(one => one.task.toLowerCase() === taskId.toLowerCase() && !one.isPaused && nextSlotAfter(one, Math.max(now, one.since)) !== undefined)
+  if (live.length === 0) return undefined
+
+  return { glyph: SCHEDULE_GLYPH, color: AMBER, label: `scheduled: ${live.map(one => whenTextOf(one)).join(', ')}` }
+}
 
 /** The badge on the clock: missed runs waiting for the person. */
 export const scheduleBadge = (): number => (isHere() ? state.book.entries.filter(one => one.missed !== undefined).length : 0)
@@ -255,7 +275,7 @@ export async function saveForm($: EngineInterface): Promise<void> {
   }
   const book = await readBook($)
   const task = tasks.find(one => one.toLowerCase() === form.task.toLowerCase()) ?? form.task
-  const fields = { task, when: form.when, time: form.time.trim(), ...(form.when === 'once' ? { date: form.date.trim() } : {}), text: form.text.trim() }
+  const fields = { task, when: form.when, time: normalTimeOf(form.time), ...(form.when === 'once' ? { date: normalDateOf(form.date) } : {}), text: form.text.trim() }
   if (form.editing !== undefined) {
     // An edit starts its times afresh: nothing before it is run or offered.
     await writeBook($, withEntry(book, form.editing, one => {
@@ -313,8 +333,9 @@ export function drawSchedule($: EngineInterface, e: RenderInput<'Pane'>, room: n
         <Text color={MUTED}>{'task  '}</Text>
         {key('schedule-task-prev', '‹', 'The task before', () => turn(-1))}
         {form.task === '' ? <Text color={MUTED}>{' (no task) '}</Text> : chip(form.task)}
+        {form.task !== '' && isDoneTask(form.task) ? <Text color={DIM}>{' (done)'}</Text> : null}
         {key('schedule-task-next', '›', 'The next task', () => turn(1))}
-        <Text color={DIM}>{'  tasks.md, not done'}</Text>
+        <Text color={DIM}>{'  tasks.md, open first'}</Text>
       </Box>,
       <Box key="form-when" flexDirection="row">
         <Text color={MUTED}>{'when  '}</Text>
@@ -326,13 +347,13 @@ export function drawSchedule($: EngineInterface, e: RenderInput<'Pane'>, room: n
       </Box>,
       <Box key="form-time" flexDirection="row">
         <Text color={MUTED}>{'time  '}</Text>
-        <Input key="schedule-time" value={form.time} placeholder="21:00" onInput={(value: string) => { form.time = value }} onSubmit={(value: string) => { form.time = value; void saveForm($) }} />
+        <Input key="schedule-time" value={form.time} placeholder={TIME_HINT} onInput={(value: string) => { form.time = value }} onSubmit={(value: string) => { form.time = value; void saveForm($) }} />
       </Box>,
       ...(form.when === 'once'
         ? [
             <Box key="form-date" flexDirection="row">
               <Text color={MUTED}>{'date  '}</Text>
-              <Input key="schedule-date" value={form.date} placeholder="2026-12-27" onInput={(value: string) => { form.date = value }} onSubmit={(value: string) => { form.date = value; void saveForm($) }} />
+              <Input key="schedule-date" value={form.date} placeholder={DATE_HINT} onInput={(value: string) => { form.date = value }} onSubmit={(value: string) => { form.date = value; void saveForm($) }} />
             </Box>,
           ]
         : []),
@@ -452,7 +473,7 @@ function scheduleRuleSections(): string[] {
 export function scheduleModule(): ModuleContract {
   return {
     id: SCHEDULE_ID,
-    icon: '◷',
+    icon: SCHEDULE_GLYPH,
     title: 'schedule',
     label: 'Schedule',
     pixels: SCHEDULE_ICON,
@@ -464,6 +485,7 @@ export function scheduleModule(): ModuleContract {
     requires: ['manager'],
     hooks: ['refresh', 'draw', 'taskGone'],
     badge: scheduleBadge,
+    statusMark: taskId => scheduleStatusMark(taskId),
     ruleSections: () => scheduleRuleSections(),
     words: ['schedule tab', 'SCHEDULED_PLANS_BY_PROXY'],
   }

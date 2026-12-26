@@ -37,7 +37,7 @@ import { CALM, CHOOSE, CHOOSING, COMMIT_GLYPH, FRAME_CELLS, NEW_TASK, NEW_TASK_T
 import { changeNote } from './notes'
 import type { PixelIcon } from '../core/draw'
 import type { CardKey, ModuleContract } from '../shell/registry'
-import { MANAGER_ID, allModules, moduleStatesOf, cardKeysOf, cardTabsOf, drawCardActions, drawCardKey, drawCardTab, drawModuleNotices, drawModuleTopLists, moduleCardActionLabels, moduleTopKeys } from '../shell/registry'
+import { MANAGER_ID, allModules, moduleStatesOf, cardKeysOf, cardTabsOf, drawCardActions, drawCardKey, drawCardTab, drawModuleNotices, drawModuleTopLists, moduleCardActionLabels, moduleTopKeys, statusMarkOf } from '../shell/registry'
 import { ARCHIVE_GLYPH, ARCHIVE_KEY, DELETE_GLYPH, DELETE_KEY } from '../core/constants'
 import { archivePathOf, trashPathOf } from '../core/delete'
 import { join } from '../core/util'
@@ -127,7 +127,9 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
         const isDoneCard = look.kind === 'done'
         const age = ageOf(movedAtOf(one.updated, here.board.lastCtxAt?.[one.id]), Date.now())
 
-        return gaugeBoxOf({ word: status.word, wordColor: status.color, isWordBold: status.isBold, age, fill, isLive: live !== undefined, bar: barColourOf(edgeColourOf(one.id), fill, isDoneCard), cells: boxCells })
+        const statusMark = statusMarkOf(one.id)
+
+        return gaugeBoxOf({ word: status.word, wordColor: status.color, isWordBold: status.isBold, age, fill, isLive: live !== undefined, bar: barColourOf(edgeColourOf(one.id), fill, isDoneCard), cells: boxCells, ...(statusMark === undefined ? {} : { mark: statusMark }) })
       }
       /** The ground of an open card's panels: the faint ground of its gauge box (README, Design: a card's panels). */
       const groundOf = (one: (typeof tasks)[number], look: Look): string => faintOf(barColourOf(edgeColourOf(one.id), here.ctx[one.id] ?? here.board.lastCtx[one.id], look.kind === 'done'))

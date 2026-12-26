@@ -163,6 +163,8 @@ export type BoxInput = {
   isLive: boolean
   /** The bar's colour (barColourOf). */
   bar: string
+  /** A module's mark right after the status word (0.1.53: SCHEDULE's clock): one glyph, one cell, a space before it. */
+  mark?: { glyph: string; color: string }
   cells: number
 }
 
@@ -187,13 +189,23 @@ export function gaugeBoxOf(input: BoxInput): Run[] {
   const hasAge = cells >= BOX_WITH_AGE && input.age !== ''
   const percent = (input.fill === undefined ? '–' : `${input.fill}%`).padStart(4)
   const wordCells = Math.max(1, Math.min(WORD_CELLS, cells - 1 - 4 - 1))
-  const word = fitCells(input.word, wordCells)
-  const left: Run[] = [
-    { text: ' ' },
-    { text: `${word}${' '.repeat(wordCells - cellsOf(word))}`, color: input.wordColor, ...(input.isWordBold ? { isBold: true } : {}) },
-    ...(hasAge ? [{ text: ' ' }, { text: input.age.padStart(3), color: KEPT }] : []),
-  ]
   const right: Run[] = [{ text: percent, color: input.fill !== undefined && input.fill >= 80 ? RED : input.isLive ? MUTED : KEPT }, { text: ' ' }]
+  const ageCells = hasAge ? 4 : 0
+  // The mark takes two cells after the word (a space, the glyph): from the word's own padding first, then from the gap
+  // before the %; where there is no room left the word is cut shorter, so the box keeps its width.
+  const markCells = input.mark === undefined ? 0 : 2
+  const room = Math.max(1, Math.min(cellsOf(input.word), wordCells, cells - 1 - ageCells - runsCells(right) - markCells))
+  const word = input.mark === undefined ? fitCells(input.word, wordCells) : fitCells(input.word, room)
+  const wordRuns: Run[] =
+    input.mark === undefined
+      ? [{ text: `${word}${' '.repeat(wordCells - cellsOf(word))}`, color: input.wordColor, ...(input.isWordBold ? { isBold: true } : {}) }]
+      : [
+          { text: word, color: input.wordColor, ...(input.isWordBold ? { isBold: true } : {}) },
+          { text: ' ' },
+          { text: input.mark.glyph, color: input.mark.color, isBold: true },
+          { text: ' '.repeat(Math.max(0, wordCells - cellsOf(word) - markCells)) },
+        ]
+  const left: Run[] = [{ text: ' ' }, ...wordRuns, ...(hasAge ? [{ text: ' ' }, { text: input.age.padStart(3), color: KEPT }] : [])]
   const runs = [...left, { text: ' '.repeat(Math.max(0, cells - runsCells(left) - runsCells(right))) }, ...right]
   const exact = ((input.fill ?? 0) / 100) * cells
   const full = Math.min(cells, Math.floor(exact))

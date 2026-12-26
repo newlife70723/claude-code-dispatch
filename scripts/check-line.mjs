@@ -35,7 +35,7 @@ import { fileURLToPath } from 'node:url'
 const hooks = join(dirname(fileURLToPath(import.meta.url)), '..', 'hooks')
 const MANAGER_LOGIC = ['board', 'delete', 'git', 'manager', 'marks', 'plans', 'refresh', 'reports', 'sessions', 'rules', 'context', 'permissions'].map(one => `../core/${one}`)
 const FROM_MANAGER = { 'shell/pane.tsx': ['managerViewOf'], 'shell/registry.tsx': [], 'shell/bindings.tsx': ['managerModule'], 'shell/contract.tsx': [], 'shell/kit.tsx': [] }
-const VIEW_FROM_SHELL = ['DesignKit', 'ModuleContract', 'CardKey', 'CardTab', 'MANAGER_ID', 'cardKeysOf', 'cardTabsOf', 'drawCardKey', 'drawCardTab', 'drawModuleNotices', 'drawCardActions', 'moduleTopKeys', 'drawModuleTopLists', 'moduleCardActionLabels']
+const VIEW_FROM_SHELL = ['DesignKit', 'ModuleContract', 'CardKey', 'CardTab', 'MANAGER_ID', 'cardKeysOf', 'cardTabsOf', 'drawCardKey', 'drawCardTab', 'drawModuleNotices', 'drawCardActions', 'moduleTopKeys', 'drawModuleTopLists', 'moduleCardActionLabels', 'statusMarkOf']
 /** The Manager's tool specs are its own (manager/tools.tsx): the core's tool code names none. (Every other module's tools are kept in it by the contract check below.) */
 const MODULE_TOOLS = { 'core/reports.tsx': ['start_executor', 'send_executor', 'stop_executor', 'open_trust_window'].map(name => `name: '${name}'`) }
 

@@ -1,11 +1,11 @@
 import type { EngineInterface, RenderChildren, RenderElement, RenderInput } from 'claude-code'
-import type { CardContext, CardDrawContext, CardKey, CardTab, ModuleContract, ModuleHook, ModuleSession, ReportStatus, SessionToolCall, ToolCallAbout, TopKey } from './contract'
+import type { CardContext, CardDrawContext, CardKey, CardTab, ModuleContract, ModuleHook, ModuleSession, ReportStatus, SessionToolCall, StatusMark, ToolCallAbout, TopKey } from './contract'
 import { shell } from './state'
 import { AMBER } from '../core/constants'
 import { errorTextOf } from '../core/refs'
 import { boundCardActions, boundCardKey, boundCardTab, boundCommand, boundDraw, boundModules, boundNotices, boundOwnReport, boundPaneClosed, boundRefresh, boundSessionPrompt, boundSessionReport, boundSessionReported, boundSessionStarted, boundSessionTool, boundSessionToolDone, boundTaskGone, boundTaskStarted, boundTool, boundToolNote, boundTopKeys, boundTopLists, boundTrustOpened } from './bindings'
 
-export type { CardContext, CardDrawContext, CardKey, CardTab, ModuleCommand, ModuleContract, ModuleFeature, ModuleHook, ModuleSession, ModuleTool, ReportStatus, SessionToolCall, ToolCallAbout, TopKey } from './contract'
+export type { CardContext, CardDrawContext, CardKey, CardTab, ModuleCommand, ModuleContract, ModuleFeature, ModuleHook, ModuleSession, ModuleTool, ReportStatus, SessionToolCall, StatusMark, ToolCallAbout, TopKey } from './contract'
 
 // ---- the registry: which modules are on, and asking them --------------------------
 //
@@ -32,7 +32,7 @@ const hasHook = (one: ModuleContract, hook: ModuleHook): boolean => one.hooks?.i
 const withHook = (hook: ModuleHook): ModuleContract[] => paneModules().filter(one => hasHook(one, hook))
 
 /** A hook that threw or rejected: kept (the newest 20), its part left out; nothing else stops. */
-export function noteModuleError(id: string, hook: ModuleHook, error: unknown): void {
+export function noteModuleError(id: string, hook: ModuleHook | 'statusMark', error: unknown): void {
   shell.moduleErrors.push({ module: id, hook, error: errorTextOf(error), at: new Date().toISOString() })
   if (shell.moduleErrors.length > 20) shell.moduleErrors.splice(0, shell.moduleErrors.length - 20)
 }
@@ -147,6 +147,21 @@ export function cardTabsOf(card: CardContext, modules: readonly ModuleContract[]
     .flatMap(one => (one.cardTabs ?? []).map(tab => ({ module: one.id, tab })))
     .filter(one => one.tab.isShown(card))
     .sort((a, b) => a.tab.order - b.tab.order)
+}
+
+/** The mark after a task card's status word: the first module on that gives one (0.1.53: SCHEDULE's clock); one that throws is left out and noted. */
+export function statusMarkOf(taskId: string, modules: readonly ModuleContract[] = paneModules()): StatusMark | undefined {
+  for (const one of modules) {
+    if (one.statusMark === undefined) continue
+    try {
+      const mark = one.statusMark(taskId)
+      if (mark !== undefined) return mark
+    } catch (error) {
+      noteModuleError(one.id, 'statusMark', error)
+    }
+  }
+
+  return undefined
 }
 
 /** A module's card key (the Manager draws its own in its view). */

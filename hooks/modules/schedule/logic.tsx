@@ -167,17 +167,34 @@ export function messageOf(entry: Entry, ref: number): string {
   ].join('\n')
 }
 
+/** The time field's hint (0.1.53): something that can never be taken for a value typed. */
+export const TIME_HINT = 'HH:MM (e.g. 21:00)'
+export const DATE_HINT = 'YYYY-MM-DD (e.g. 2026-12-27)'
+
+/** A time as typed, folded (0.1.53): full-width digits and colon (２１：００) as 21:00, a one-digit hour (9:00) as 09:00. */
+export function normalTimeOf(text: string): string {
+  const folded = text.normalize('NFKC').trim()
+  const m = /^(\d):(\d\d)$/.exec(folded)
+
+  return m === null ? folded : `0${m[1]}:${m[2]}`
+}
+
+/** A date as typed, folded: full-width digits and dashes (２０２６－１２－２７) as 2026-12-27. */
+export const normalDateOf = (text: string): string => text.normalize('NFKC').replace(/[\u2010-\u2015\u2212]/g, '-').trim()
+
 /** The form's fields as typed; why they cannot be saved, or undefined. */
 export type Form = { task: string; when: When; time: string; date: string; text: string }
 export function formProblemOf(form: Form, tasks: readonly string[], now: number): string | undefined {
-  if (!tasks.some(one => one.toLowerCase() === form.task.toLowerCase())) return 'Choose a task (one in tasks.md, not done).'
-  if (!TIME.test(form.time.trim())) return 'The time is HH:MM, 24-hour (21:00).'
+  if (!tasks.some(one => one.toLowerCase() === form.task.toLowerCase())) return 'Choose a task (one in tasks.md).'
+  const time = normalTimeOf(form.time)
+  if (time === '') return 'Type a time: the grey text in the field is only an example.'
+  if (!TIME.test(time)) return 'The time is HH:MM, 24-hour (21:00).'
   if (form.when === 'once') {
-    const m = DATE.exec(form.date.trim())
+    const m = DATE.exec(normalDateOf(form.date))
     if (m === null) return 'A once entry needs its date as YYYY-MM-DD.'
     const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
     if (d.getMonth() !== Number(m[2]) - 1 || d.getDate() !== Number(m[3])) return 'That date does not exist.'
-    const [h, mi] = form.time.trim().split(':').map(Number)
+    const [h, mi] = time.split(':').map(Number)
     if (new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), h ?? 0, mi ?? 0).getTime() <= now) return 'That time has passed.'
   }
   if (form.text.trim() === '') return 'Write what the manager should start.'

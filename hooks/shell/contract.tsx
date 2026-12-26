@@ -34,6 +34,9 @@ import type { ExecutorMode } from '../core/types'
 // - Between modules: a module never imports another module's files; a part
 //   that needs another module is a `feature` that `requires` it.
 
+/** A module's mark after a card's status word: one glyph, its colour, and what it means (kept for a reader of the card; not drawn). */
+export type StatusMark = { glyph: string; color: string; label: string }
+
 /** A part of a module that needs another module (a feature with an empty `requires` needs nothing). */
 export type ModuleFeature = { id: string; title: string; requires: string[] }
 
@@ -163,6 +166,8 @@ export type ModuleContract = {
   executorSessionLines?: () => string[]
   /** How many things wait for the person in this tab: a badge on the icon's top-right corner (none at 0). */
   badge?: () => number
+  /** A mark it puts right after a task card's status word (one glyph; `label`: what it means), or undefined: none on that card. The first module on with one wins its card. */
+  statusMark?: (taskId: string) => StatusMark | undefined
   /** The icon's outline as pixels (x, y) in order round it: a lit "snake" runs along it while busy() says the tab's work runs. */
   outline?: readonly (readonly [number, number])[]
   busy?: () => boolean

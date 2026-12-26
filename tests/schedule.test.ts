@@ -7,11 +7,12 @@
 import { expect } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 import type { Entry } from '../hooks/modules/schedule/logic'
-import { bookOf, formProblemOf, messageOf, nextSlotAfter, reportAfterOf, slotAtOrBefore, stampOf, stepOf, whenTextOf } from '../hooks/modules/schedule/logic'
+import { DATE_HINT, TIME_HINT, bookOf, formProblemOf, messageOf, normalDateOf, normalTimeOf, nextSlotAfter, reportAfterOf, slotAtOrBefore, stampOf, stepOf, whenTextOf } from '../hooks/modules/schedule/logic'
 import { SCHEDULED_PLANS_BY_PROXY, SCHEDULE_ICON, scheduleModule } from '../hooks/modules/schedule'
 import { allModules } from '../hooks/shell/registry'
+import { gaugeBoxOf, runsCells } from '../hooks/manager/cardrow'
 import type { Files } from './helpers'
-import { test, RUN, PANE as SMALL_PANE, engine, settled, pressFigureOn, showFigure, figurePartsOf, allFigureKeysOf, planGit, pinsOf, viewTo } from './helpers'
+import { boxTextOf, test, RUN, PANE as SMALL_PANE, engine, settled, pressFigureOn, showFigure, figurePartsOf, allFigureKeysOf, planGit, pinsOf, viewTo } from './helpers'
 
 const PANE = { ...SMALL_PANE, viewport: { columns: 160, rows: 200 }, props: { ...SMALL_PANE.props, scroll: { offset: 0, bodyRows: 200 } } }
 type Engine = Parameters<TestBody>[0]
@@ -61,7 +62,16 @@ test('0.1.49 (pure): the form says what is wrong; the message is a request, neve
   const now = T(23, 12, 0)
   expect(formProblemOf(form, ['devlog-site'], now)).toBeUndefined()
   expect(formProblemOf({ ...form, task: 'gone' }, ['devlog-site'], now)).toContain('Choose a task')
-  expect(formProblemOf({ ...form, time: '9:00' }, ['devlog-site'], now)).toContain('HH:MM')
+  // 0.1.53: full-width digits and colon, and a one-digit hour, are taken as typed in half-width; an empty time says the hint is not a value.
+  expect([normalTimeOf('２１：００'), normalTimeOf(' 9:05 '), normalTimeOf('９：３０'), normalTimeOf('21:00')]).toEqual(['21:00', '09:05', '09:30', '21:00'])
+  expect(normalDateOf('２０２６－１２－２７')).toBe('2026-12-27')
+  expect(formProblemOf({ ...form, time: '２１：００' }, ['devlog-site'], now)).toBeUndefined()
+  expect(formProblemOf({ ...form, time: '9:00' }, ['devlog-site'], now)).toBeUndefined()
+  expect(formProblemOf({ ...form, when: 'once', date: '２０２６－１２－２７', time: '１０：００' }, ['devlog-site'], now)).toBeUndefined()
+  expect(formProblemOf({ ...form, time: '' }, ['devlog-site'], now)).toBe('Type a time: the grey text in the field is only an example.')
+  expect(formProblemOf({ ...form, time: '9:0' }, ['devlog-site'], now)).toContain('HH:MM')
+  expect(TIME_HINT).toBe('HH:MM (e.g. 21:00)')
+  expect(DATE_HINT).toBe('YYYY-MM-DD (e.g. 2026-12-27)')
   expect(formProblemOf({ ...form, time: '24:00' }, ['devlog-site'], now)).toContain('HH:MM')
   expect(formProblemOf({ ...form, text: '  ' }, ['devlog-site'], now)).toContain('Write what')
   expect(formProblemOf({ ...form, when: 'once', date: '26-12-27' }, ['devlog-site'], now)).toContain('YYYY-MM-DD')
@@ -354,4 +364,85 @@ test('0.1.49: a task DELETEd from the board pauses its entries and says so; only
   expect(w.book().entries[0]).toMatchObject({ isPaused: true })
   expect(w.book().entries[0]?.note).toContain('task gone')
   expect(w.files.get(LOG)).toContain('devlog-site: task gone; its entries are paused')
+})
+
+test('0.1.53: the picker lists finished tasks too, after the open ones, marked (done); a time typed in full-width is saved as 21:00; the hint cannot pass for a value', async ($, on) => {
+  const w = world($, on)
+  w.files.set('/Mgr/tasks.md', ['# Tasks', '', '| Id | Status | Where | Waiting on | Updated |', '|---|---|---|---|---|', '| devlog-site | needs you | /Users/me/devlog-site | - | 2026-12-23 |', '| devlog-2 | done | /Users/me/devlog-site | - | 2026-12-26 |'].join('\n'))
+  w.files.set('/Mgr/tasks/devlog-2/brief.md', '# devlog-2\n\n- Repo / worktree: /Users/me/devlog-site\n- Branch: main\n')
+  await w.start()
+  await w.look()
+  await pressFigureOn($, 'schedule', PANE)
+  await w.press('schedule-add')
+  const pane = await $.ui.mount(PANE)
+  const hints = ((await pane.findAll({ type: 'Input' })) as { props?: { placeholder?: string } }[]).map(one => one.props?.placeholder)
+  const first = ((await pane.findAll({ type: 'Text' })) as { text?: string }[]).map(one => one.text ?? '').join('\n')
+  await pane.unmount()
+  expect(hints).toContain('HH:MM (e.g. 21:00)')
+  expect(first).not.toContain('(done)')
+  // An empty time: the grey hint is said to be only an example; nothing saved.
+  await w.type('schedule-text', 'write the devlog')
+  await w.press('schedule-task-next')
+  const view = await $.ui.mount(PANE)
+  const second = ((await view.findAll({ type: 'Text' })) as { text?: string }[]).map(one => one.text ?? '').join('\n')
+  await view.unmount()
+  expect(second).toContain('devlog-2')
+  expect(second).toContain(' (done)')
+  await w.press('schedule-save')
+  expect(w.book().entries).toEqual([])
+  const said = await $.ui.mount(PANE)
+  expect(((await said.findAll({ type: 'Text' })) as { text?: string }[]).map(one => one.text ?? '').join('\n')).toContain('Type a time: the grey text in the field is only an example.')
+  await said.unmount()
+  await w.type('schedule-time', '２１：００')
+  await w.press('schedule-save')
+  expect(w.book().entries.map(one => [one.task, one.time, one.text])).toEqual([['devlog-2', '21:00', 'write the devlog']])
+})
+
+test('0.1.53 (pure): the clock goes right after the status word, a space before it; the box keeps its width; where there is no room the word is cut shorter', () => {
+  const box = (word: string, cells: number, isMarked: boolean) => gaugeBoxOf({ word, wordColor: '#8b93a5', isWordBold: false, age: '5m', fill: 40, isLive: true, bar: '#bb9af7', cells, ...(isMarked ? { mark: { glyph: '◷', color: '#e0af4f' } } : {}) })
+  const text = (runs: ReturnType<typeof box>) => runs.map(one => one.text).join('')
+  for (const [word, cells] of [['blocked', 30], ['needs you', 30], ['blocked', 16], ['needs you', 14], ['waiting', 11]] as const) {
+    expect(runsCells(box(word, cells, true))).toBe(runsCells(box(word, cells, false)))
+  }
+  expect(text(box('blocked', 30, true)).startsWith(' blocked ◷')).toBe(true)
+  expect(text(box('needs you', 30, true)).startsWith(' needs you ◷')).toBe(true)
+  // A narrow box: the word gives way, the clock stays.
+  expect(text(box('needs you', 14, true))).toContain(' ◷')
+  expect(text(box('needs you', 14, true))).not.toContain('needs you')
+  expect(text(box('blocked', 30, false))).not.toContain('◷')
+})
+
+test('0.1.53: a task with a live SCHEDULE entry shows the clock after its status on its card; paused, or a once entry whose time has passed, shows none; the label says when', async ($, on) => {
+  const daily = entry()
+  const w = world($, on, undefined, { seq: 3, entries: [daily, entry({ id: 's2', task: 'devlog-site', when: 'once', date: '2026-12-22', time: '10:00', since: T(21, 9, 0) })] })
+  await w.start()
+  await w.look()
+  const card = async (): Promise<string> => {
+    await viewTo($, 'd', PANE)
+    const pane = await $.ui.mount(PANE)
+    const text = (await boxTextOf(pane, 'devlog-site')) ?? ''
+    await pane.unmount()
+
+    return text
+  }
+  expect(await card()).toMatch(/^ needs you ◷/)
+  // Pausing the daily entry: the once entry has passed, so nothing is live: no clock.
+  await pressFigureOn($, 'schedule', PANE)
+  await w.press('schedule-pause-s1')
+  expect(await card()).not.toContain('◷')
+  await pressFigureOn($, 'schedule', PANE)
+  await w.press('schedule-pause-s1')
+  expect(await card()).toContain('◷')
+})
+
+test('0.1.53: no clock on a card on the company PC (no SCHEDULE there)', async ($, on) => {
+  const w = world($, on, { manager: { companyMachine: true } }, { seq: 1, entries: [entry()] })
+  await w.start()
+  await w.look()
+  await viewTo($, 'd', PANE)
+  const pane = await $.ui.mount(PANE)
+  const text = (await boxTextOf(pane, 'devlog-site')) ?? ''
+  await pane.unmount()
+  expect(text).not.toBe('')
+  expect(text).not.toContain('◷')
 })
