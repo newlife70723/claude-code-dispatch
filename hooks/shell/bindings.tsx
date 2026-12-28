@@ -32,7 +32,7 @@ export async function boundRefresh($: EngineInterface, id: string, isTick: boole
     case 'schedule':
       return refreshSchedule($, isTick)
     case 'linkedin':
-      return isTick ? undefined : refreshLinkedin($)
+      return refreshLinkedin($, isTick)
     case 'secretary':
       return refreshSecretary($, isTick)
     case 'handoff':

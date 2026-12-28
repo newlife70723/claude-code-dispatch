@@ -248,14 +248,13 @@ function paneWorld($: Engine, on: On, settings?: Record<string, unknown>) {
   return { files, toasts, runs, start, press, view }
 }
 
-test('0.1.52: the LINKEDIN tab: nothing imported says how; IMPORT reads the export and shows the status, the source date and the posts with their links; REFRESH reads it again', async ($, on) => {
+test('0.1.52/0.1.55: the LINKEDIN tab\'s extra part: no export says it is not needed; IMPORT reads the export and shows the status, the source date and the posts with their links; REFRESH reads it again', async ($, on) => {
   const w = paneWorld($, on)
   await w.start()
   await pressFigureOn($, 'linkedin', PANE)
   let seen = await w.view()
-  expect(seen.text).toContain('Nothing imported yet.')
-  expect(seen.text).toContain(`Put the ZIP (or its folder) in ${DROP}, then IMPORT.`)
-  expect(seen.text).toContain('messages and the rest of the export stay unread')
+  expect(seen.text).toContain(`Not needed: a LinkedIn data export (Download your data) put in ${DROP} adds your profile`)
+  expect(seen.text).toContain('the export is read for Profile, Connections and Shares only')
   expect(seen.keys).toContain('linkedin-import')
   expect(seen.keys).not.toContain('linkedin-forget')
   // Opening the tab reads nothing of the export.
@@ -267,7 +266,7 @@ test('0.1.52: the LINKEDIN tab: nothing imported says how; IMPORT reads the expo
   expect(seen.text).toContain('Alex Lin')
   expect(seen.text).toContain('  ·  Engineer, games')
   expect(seen.text).toContain('Computer Games · Taipei, Taiwan')
-  expect(seen.text).toContain('from your export of 12-26-2026')
+  expect(seen.text).toContain('your export of 12-26-2026')
   expect(seen.text).toContain(' 3  connections')
   expect(seen.text).toContain(' 3  posts')
   expect(seen.text).toContain(' 12-20  last post')
@@ -294,13 +293,13 @@ test('0.1.52: FORGET asks once; KEEP keeps; FORGET deletes linkedin.json only, t
   expect((await w.view()).text).toContain(' –  connections')
   expect(w.runs).toEqual([])
   await w.press('linkedin-forget')
-  expect((await w.view()).text).toContain('Forget what was imported? Your export file stays.')
+  expect((await w.view()).text).toContain('Forget what was imported from the export? Your export file stays.')
   await w.press('linkedin-forget-no')
   expect(w.files.has(keptPathOf(MGR))).toBe(true)
   await w.press('linkedin-forget', 'linkedin-forget-yes')
   expect(w.files.has(keptPathOf(MGR))).toBe(false)
   expect(w.files.has(ZIP)).toBe(true)
-  expect((await w.view()).text).toContain('Nothing imported yet.')
+  expect((await w.view()).text).toContain('Not needed: a LinkedIn data export')
 })
 
 test('0.1.52: on the company PC there is no LINKEDIN tab and nothing is read', async ($, on) => {
@@ -308,4 +307,16 @@ test('0.1.52: on the company PC there is no LINKEDIN tab and nothing is read', a
   await w.start()
   expect(await showFigure($, 'linkedin', PANE)).toBe(false)
   expect(w.runs).toEqual([])
+})
+
+test('0.1.55: the export\'s posts are drawn in light text on the pane, not INK (0.1.52 drew them dark on dark)', async ($, on) => {
+  const w = paneWorld($, on)
+  await w.start()
+  await pressFigureOn($, 'linkedin', PANE)
+  await w.press('linkedin-import')
+  const pane = await $.ui.mount(PANE)
+  const nodes = (await pane.findAll({ type: 'Text' })) as { text?: string; props?: { color?: string; backgroundColor?: string } }[]
+  await pane.unmount()
+  expect(nodes.find(one => (one.text ?? '').startsWith('Shipped the devlog site.') && one.props?.color !== undefined)?.props?.color).toBe('#E6E1D6')
+  expect(nodes.filter(one => one.props?.color === '#1b1f27' && one.props.backgroundColor === undefined).map(one => one.text)).toEqual([])
 })
