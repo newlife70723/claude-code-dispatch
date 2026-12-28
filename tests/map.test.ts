@@ -3,8 +3,11 @@
 
 import { expect } from 'claude-code/testing'
 import { HEAD_LABEL, NODE_LABEL, freedOf, layoutOf, listLinesOf, machineLineOf, mapCellsOf, networkOf, rolesOf } from '../hooks/core/network'
-import { CHECK_BUDGET_S, PIECE_CHARS, REMOVE_WATCHDOG_S, SWITCH_WATCHDOG_S, scriptCommandsOf, switchLogOf, watchdogPs, attachScriptOf, encodedOf, installScriptOf, prepareScriptOf, removeScriptOf, uninstallScriptOf, wakeScriptOf } from '../hooks/core/desktop'
+import { CHECK_BUDGET_S, PIECE_CHARS, REMOVE_WATCHDOG_S, SWITCH_WATCHDOG_S, scriptCommandsOf, switchLogOf, watchdogPs, attachScriptOf, encodedOf, installScriptOf, prepareScriptOf, removeScriptOf, uninstallScriptOf, wakeScriptOf, wakeStepOf } from '../hooks/core/desktop'
 import { SWITCH_CHECK_MS } from '../hooks/core/switch'
+import { liveOf } from '../hooks/core/sessions'
+import { sessionStateOf } from '../hooks/core/reports'
+import { secretaryAmong } from '../hooks/modules/secretary/logic'
 import { attachArgvOf, isManagerName, preparedOf, removeKeyOf, scriptArgvsOf, switchKeyOf, switchTo, switchableNow, windowArgvsOf } from '../hooks/core/switch'
 import { SWITCH_LABEL } from '../hooks/core/network'
 import { ACCEPT_KEY, SYNC_KEY, forgetHost, acceptRoles, base64Of, encodedCommandOf, isSelfCompany, readRoles, syncArgvOf, syncRoles } from '../hooks/core/roles'
@@ -606,7 +609,11 @@ test('the desktop session (pure): nothing reached over SSH starts a session; the
   // 0.1.33: never a resume of a session that runs (that starts a copy, as four did on 2026-12-23): the service's list
   // and claude agents (asked in the desktop session) both say none of that name runs; then the manager's own
   // conversation (the largest transcript, else the oldest), never simply the newest entry.
-  expect(wake).toContain("$live = @(try { claude agents --json 2>$null | Out-String | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_.name -eq 'company-manager' } } catch { })")
+  // 0.1.54: claude agents counts only with a live pid (a session the service retired is listed without one).
+  expect(wake).toContain("function DispatchListed { @(try { claude agents --json 2>$null | Out-String | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_.name -eq 'company-manager' } } catch { }) }")
+  expect(wake).toContain("function DispatchAlive($l) { @($l | Where-Object { $_.pid -and (Get-Process -Id ([int]$_.pid) -ErrorAction SilentlyContinue) }) }")
+  expect(wake).toContain('$live = @(DispatchAlive $all)')
+  expect(wake).toContain("WakeLog ('listed without a running process (retired by the service): ' + ($gone -join ','))")
   expect(wake).toContain("if ($live.Count -gt 0) { WakeLog ('left: claude agents names it running (' + (@($live | ForEach-Object { [string]$_.id }) -join ',') + ') but the service roster does not'); exit }")
   expect(wake.indexOf('if ($live.Count -gt 0) {')).toBeLessThan(wake.indexOf('claude --bg --resume'))
   expect(wake).toContain('$e = DispatchPick $m')
@@ -1269,4 +1276,76 @@ test('0.1.28: the figure row takes no keys, so a figure clicked from the full wi
   pane = await $.ui.mount(TALL)
   expect((await figuresOf(pane)).find(one => one.id === 'secretary')).toBeDefined()
   await pane.unmount()
+})
+
+// ---- 0.1.54: a manager the service retired is woken again, the same conversation, never a copy ----------------------
+// The shapes as read on the company PC (2026-12-24, Claude Code 2.1.347, masked): daemon.log "bg retire 094ee936:
+// idle-prompt, idle 61m", then "bg settled 094ee936 (done)"; roster.json with one worker, 945f5d1f (another session);
+// `claude agents --json` listing 094ee936 with state "blocked" and neither pid nor status, and 945f5d1f with both.
+
+const MANAGER_ENTRY = { id: '094ee936', sessionId: '094ee936-1111-4222-8333-944455556666', names: ['094ee936', 'company-manager', '094ee936-1111-4222-8333-944455556666'], cwd: 'C:\\Mgr', size: 2_400_000, createdAt: '2026-12-20T09:00:00Z' }
+const COPY_ENTRY = { id: '5c5c5c5c', sessionId: '5c5c5c5c-aaaa-4bbb-8ccc-ddddeeeeffff', names: ['5c5c5c5c', 'company-manager', '5c5c5c5c-aaaa-4bbb-8ccc-ddddeeeeffff'], cwd: 'C:\\Mgr', size: 9_000, createdAt: '2026-12-23T10:00:00Z' }
+const RETIRED = { id: '094ee936', name: 'company-manager', state: 'blocked', sessionId: MANAGER_ENTRY.sessionId }
+const RUNNING = { id: '094ee936', name: 'company-manager', state: 'idle', status: 'idle', pid: 4242, sessionId: MANAGER_ENTRY.sessionId }
+
+test('0.1.54 (pure, the shapes from the PC): listed without a pid (retired by the service) is not running: the wake resumes the same conversation; listed with a live pid is left alone', () => {
+  const seen = { service: 1, roster: ['945f5d1f', '945f5d1f-0000-4000-8000-000000000000', 'secretary'], entries: [MANAGER_ENTRY], listed: [RETIRED], alive: new Set([7777]) }
+  expect(wakeStepOf('company-manager', seen)).toEqual({ kind: 'resume', sessionId: MANAGER_ENTRY.sessionId, cwd: 'C:\\Mgr', retired: ['094ee936'] })
+  // Listed with a pid whose process is alive: it runs; a resume would start a copy.
+  expect(wakeStepOf('company-manager', { ...seen, listed: [RUNNING], alive: new Set([4242]) })).toEqual({ kind: 'left', why: 'claude agents names it running (094ee936) but the service roster does not' })
+  // A pid that is no process any more: not running.
+  expect(wakeStepOf('company-manager', { ...seen, listed: [RUNNING], alive: new Set() }).kind).toBe('resume')
+})
+
+test('0.1.54 (pure): the roster and the list disagreeing, both ways; several entries of the name; no service, session 0', () => {
+  const base = { service: 1, roster: [] as string[], entries: [MANAGER_ENTRY], listed: [] as { id?: string; pid?: number }[], alive: new Set<number>() }
+  // The roster runs it, the list does not (or lists it retired): left, never a second one.
+  expect(wakeStepOf('company-manager', { ...base, roster: ['094ee936'], listed: [RETIRED] })).toEqual({ kind: 'left', why: 'the service already runs it' })
+  // The list runs it (a live pid), the roster does not: left.
+  expect(wakeStepOf('company-manager', { ...base, listed: [RUNNING], alive: new Set([4242]) }).kind).toBe('left')
+  // Neither: resumed.
+  expect(wakeStepOf('company-manager', base).kind).toBe('resume')
+  // Several entries of the name, all retired: the manager's own conversation (the largest), never the newer copy.
+  const several = wakeStepOf('company-manager', { ...base, entries: [COPY_ENTRY, MANAGER_ENTRY], listed: [RETIRED, { id: '5c5c5c5c' }] })
+  expect(several).toEqual({ kind: 'resume', sessionId: MANAGER_ENTRY.sessionId, cwd: 'C:\\Mgr', retired: ['094ee936', '5c5c5c5c'] })
+  // Several, one of them running (a live pid): left, so no copy of the running one.
+  expect(wakeStepOf('company-manager', { ...base, entries: [COPY_ENTRY, MANAGER_ENTRY], listed: [RETIRED, { id: '5c5c5c5c', pid: 9 }], alive: new Set([9]) }).kind).toBe('left')
+  // The service in session 0: left; none runs: only the list decides.
+  expect(wakeStepOf('company-manager', { ...base, service: 0 })).toEqual({ kind: 'left', why: 'the background service runs in session 0' })
+  expect(wakeStepOf('company-manager', { ...base, service: undefined, roster: ['094ee936'] }).kind).toBe('resume')
+  expect(wakeStepOf('company-manager', { ...base, entries: [] })).toEqual({ kind: 'left', why: 'no background session named company-manager' })
+})
+
+test('0.1.54: the wake script takes the same steps in the same order as wakeStepOf; one resume, after every check; the at-logon task and the one-off task carry the new script', () => {
+  const wake = wakeScriptOf('company-manager')
+  const at = (text: string): number => {
+    const found = wake.indexOf(text)
+    expect(found).toBeGreaterThan(-1)
+
+    return found
+  }
+  const order = [
+    "if ($d -and $d.s -eq 0) { WakeLog 'left: the background service runs in session 0'; exit }",
+    "if ($m.Count -eq 0) { WakeLog 'left: no background session named company-manager'; exit }",
+    "if (@(DispatchRunning $d $m).Count -gt 0) { WakeLog 'left: the service already runs it'; exit }",
+    '$live = @(DispatchAlive $all)',
+    'if ($live.Count -gt 0) {',
+    '$e = DispatchPick $m',
+    'claude --bg --resume $e.sessionId',
+  ].map(at)
+  expect([...order].sort((a, b) => a - b)).toEqual(order)
+  // No other test of the list as running is left: every claude agents read goes through DispatchAlive.
+  expect(wake.match(/claude agents --json/g)).toHaveLength(1)
+  expect(wake).not.toContain('$live = @(try {')
+  expect(installScriptOf('company-manager')).toContain(encodedOf(wake))
+  expect(prepareScriptOf('company-manager')).toContain(encodedOf(wake))
+})
+
+test('0.1.54 (pure): on the mod\'s own side a listed session counts as running only with a pid, everywhere: an executor the service retired is "stopped" and is woken (send_executor), the secretary likewise', () => {
+  const retired = { id: '0a0a0a0a', name: 'dispatch-devlog-2', state: 'blocked', sessionId: '0a0a0a0a-1111-4222-8333-944455556666' }
+  const running = { ...retired, id: '0b0b0b0b', pid: 31, status: 'idle', state: 'idle' }
+  expect(liveOf([retired], 'devlog-2')).toBeUndefined()
+  expect(sessionStateOf(liveOf([retired], 'devlog-2'))).toBe('stopped')
+  expect(liveOf([retired, running], 'devlog-2')?.id).toBe('0b0b0b0b')
+  expect(secretaryAmong([{ ...retired, name: 'dispatch-secretary' }], '/Mgr', retired.sessionId)).toBeUndefined()
 })

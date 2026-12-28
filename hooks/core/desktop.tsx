@@ -47,6 +47,42 @@ const RUNNING_PS =
 const PICK_PS =
   "function DispatchSize($e) { $f = @(Get-ChildItem (Join-Path $env:USERPROFILE '.claude\\projects') -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName ($e.sessionId + '.jsonl') } | Where-Object { Test-Path -LiteralPath $_ }); if ($f.Count -gt 0) { (Get-Item -LiteralPath $f[0]).Length } else { 0 } }; function DispatchPick($list) { if (@($list).Count -le 1) { return @($list)[0] }; @(@($list) | Sort-Object @{ Expression = { DispatchSize $_ }; Descending = $true }, @{ Expression = { $_.createdAt }; Descending = $false })[0] }"
 
+/**
+ * Which sessions of that name `claude agents --json` lists as running (0.1.54), as PowerShell: only those with a pid
+ * whose process is alive. The list also keeps a session the background service retired (idle about an hour: the
+ * daemon's "bg retire <id>: idle-prompt"), with no pid and no status; taken as running before 0.1.54, it stopped every
+ * later wake (2026-12-24, company-manager 094ee936: "claude agents names it running … but the service roster does not").
+ * DispatchListed gives every entry of that name, running or not, for the log.
+ */
+const listedPs = (manager: string): string =>
+  `function DispatchListed { @(try { claude agents --json 2>$null | Out-String | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_.name -eq '${manager}' } } catch { }) }; function DispatchAlive($l) { @($l | Where-Object { $_.pid -and (Get-Process -Id ([int]$_.pid) -ErrorAction SilentlyContinue) }) }`
+
+/** What the wake decides from what it saw (0.1.54): the same steps as wakeScriptOf, in TypeScript, for the tests and the README. */
+export type WakeSeen = {
+  /** The service's Windows session, or undefined where none runs. */
+  service?: number
+  /** The names the service's roster runs (DispatchService's w). */
+  roster: readonly string[]
+  /** The jobs-folder entries of that name (DispatchEntries): each with every name it goes by. */
+  entries: readonly { id: string; sessionId: string; names: readonly string[]; cwd: string; size: number; createdAt: string }[]
+  /** `claude agents --json`'s entries of that name. */
+  listed: readonly { id?: string; pid?: number }[]
+  /** The pids that are alive processes. */
+  alive: ReadonlySet<number>
+}
+export type WakeStep = { kind: 'left'; why: string } | { kind: 'resume'; sessionId: string; cwd: string; retired: string[] }
+export function wakeStepOf(manager: string, seen: WakeSeen): WakeStep {
+  if (seen.service === 0) return { kind: 'left', why: 'the background service runs in session 0' }
+  if (seen.entries.length === 0) return { kind: 'left', why: `no background session named ${manager}` }
+  if (seen.service !== undefined && seen.entries.some(one => one.names.some(name => seen.roster.includes(name)))) return { kind: 'left', why: 'the service already runs it' }
+  const running = seen.listed.filter(one => one.pid !== undefined && seen.alive.has(one.pid))
+  if (running.length > 0) return { kind: 'left', why: `claude agents names it running (${running.map(one => one.id ?? '').join(',')}) but the service roster does not` }
+  const picked = [...seen.entries].sort((a, b) => b.size - a.size || a.createdAt.localeCompare(b.createdAt))[0]
+  if (picked === undefined) return { kind: 'left', why: `no background session named ${manager}` }
+
+  return { kind: 'resume', sessionId: picked.sessionId, cwd: picked.cwd, retired: seen.listed.filter(one => !running.includes(one)).map(one => one.id ?? '') }
+}
+
 /** The at-logon task's name for a manager. */
 export const wakeTaskOf = (manager: string): string => `dispatch-wake-${manager}`
 
@@ -54,7 +90,8 @@ export const wakeTaskOf = (manager: string): string => `dispatch-wake-${manager}
  * What the wake task runs, in the desktop session: the manager's own conversation (DispatchPick) is resumed where it
  * ran, unless one of that name runs already, by the service's list or by `claude agents` (asked here, in the desktop
  * session, where it starts nothing in session 0), or the service runs in session 0 (left alone: stopping it would
- * end its sessions). Both are asked because a resume of a session that runs starts a copy of it.
+ * end its sessions). Both are asked because a resume of a session that runs starts a copy of it. `claude agents` counts
+ * only with a live pid (0.1.54): one the service retired after an idle hour is listed without one, and is resumed.
  */
 export function wakeScriptOf(manager: string): string {
   return [
@@ -65,14 +102,18 @@ export function wakeScriptOf(manager: string): string {
     entriesPs(manager),
     RUNNING_PS,
     PICK_PS,
+    listedPs(manager),
     '$d = DispatchService',
     "if ($d -and $d.s -eq 0) { WakeLog 'left: the background service runs in session 0'; exit }",
     '$m = @(DispatchEntries)',
     `if ($m.Count -eq 0) { WakeLog 'left: no background session named ${manager}'; exit }`,
     "if (@(DispatchRunning $d $m).Count -gt 0) { WakeLog 'left: the service already runs it'; exit }",
     "if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { WakeLog 'left: claude was not found in the desktop session'; exit }",
-    `$live = @(try { claude agents --json 2>$null | Out-String | ConvertFrom-Json | ForEach-Object { $_ } | Where-Object { $_.name -eq '${manager}' } } catch { })`,
+    // 0.1.54: running only with a live pid; a session the service retired is listed with none, and is resumed (the same conversation).
+    '$all = @(DispatchListed)',
+    '$live = @(DispatchAlive $all)',
     "if ($live.Count -gt 0) { WakeLog ('left: claude agents names it running (' + (@($live | ForEach-Object { [string]$_.id }) -join ',') + ') but the service roster does not'); exit }",
+    "$gone = @($all | Where-Object { $live -notcontains $_ } | ForEach-Object { [string]$_.id }); if ($gone.Count -gt 0) { WakeLog ('listed without a running process (retired by the service): ' + ($gone -join ',')) }",
     '$e = DispatchPick $m',
     'Set-Location -LiteralPath $e.cwd',
     "WakeLog ('resume ' + $e.id + ' in ' + $e.cwd)",
