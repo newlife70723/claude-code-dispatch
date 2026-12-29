@@ -26,28 +26,82 @@ export type Question = { text: string; isRed: boolean; isRecommended: boolean; i
 
 const HEAD_FIELD = /^\s*(?:STATUS|WARNING|NEXT|Do|Result|Questions|Details):/i
 
-/** The questions of a report's head: the numbered lines under (or after) its "Questions:" line, up to the next field. */
+const ITEM = /^(\s*)(?:\d{1,2}[.)]|[-*+])\s+(.+?)\s*$/
+const FENCE = /^\s*(?:```|~~~)/
+const PERSON_MARK = /\[person!?\]/i
+
+/** A line's indent in cells, a tab as 4. */
+const indentOf = (line: string): number => (/^\s*/.exec(line)?.[0] ?? '').replace(/\t/g, '    ').length
+
+/**
+ * The questions of a report's head: the items under (or after) its "Questions:" line, up to the next field.
+ * 0.1.57: a question is a top-level item (the section's least indent, give or take a cell); an item indented two cells
+ * or more deeper, a line inside a code block, and a continuation line belong to the item above: their words join its
+ * text, but its marks ([manager], [person!], a recommendation) are read from its own line and its plain continuation
+ * lines only. A deeper line that itself carries [person] or [person!] is a question of its own, so nothing for the
+ * person is hidden under another item. An unmarked top-level item is the person's, as before.
+ */
 export function questionsOf(answer: string): Question[] {
   const lines = answer.split(/\r?\n/)
   const at = lines.findIndex(line => /^\s*Questions:/i.test(line))
   if (at < 0) return []
   const first = (lines[at] ?? '').replace(/^\s*Questions:\s*/i, '').trim()
-  const texts: string[] = []
-  const take = (line: string): void => {
-    const item = /^\s*(?:\d{1,2}[.)]|[-*])\s+(.+?)\s*$/.exec(line)
-    if (item !== null) texts.push(item[1] ?? '')
-    else if (texts.length > 0 && line.trim() !== '') texts[texts.length - 1] = `${texts[texts.length - 1]} ${line.trim()}`
+  const end = lines.findIndex((line, index) => index > at && HEAD_FIELD.test(line))
+  const body = lines.slice(at + 1, end < 0 ? undefined : end)
+  // The top level: the least indent of the items outside code blocks.
+  let isFenced = false
+  let top = Number.POSITIVE_INFINITY
+  for (const line of body) {
+    if (FENCE.test(line)) isFenced = !isFenced
+    else if (!isFenced && ITEM.test(line)) top = Math.min(top, indentOf(line))
   }
-  if (first !== '' && !/^\(?none\)?\.?$/i.test(first)) {
-    if (/^\d{1,2}[.)]\s/.test(first)) take(first)
-    else texts.push(first)
+  const found: { text: string; marks: string }[] = []
+  // Whether plain continuation lines still go on the last question's own words (not after a sub-point or a code block).
+  let isOwn = false
+  const add = (text: string): void => {
+    found.push({ text, marks: text })
+    isOwn = true
   }
-  for (const line of lines.slice(at + 1)) {
-    if (HEAD_FIELD.test(line)) break
-    take(line)
+  const join = (text: string, isMarked: boolean): void => {
+    const last = found[found.length - 1]
+    if (last === undefined) return
+    last.text = `${last.text} ${text}`
+    if (isMarked) last.marks = `${last.marks} ${text}`
+  }
+  if (first !== '' && !/^\(?none\)?\.?$/i.test(first)) add(ITEM.exec(first)?.[2] ?? first)
+  isFenced = false
+  for (const line of body) {
+    if (line.trim() === '') continue
+    if (FENCE.test(line)) {
+      isFenced = !isFenced
+      if (found.length > 0) isOwn = false
+      continue
+    }
+    const item = isFenced ? null : ITEM.exec(line)
+    if (item !== null && indentOf(line) <= top + 1) {
+      add(item[2] ?? '')
+      continue
+    }
+    const text = (item?.[2] ?? line).trim()
+    if (PERSON_MARK.test(text)) {
+      add(text)
+      continue
+    }
+    if (found.length === 0) {
+      // Before any question: plain text and a code block, as before, are no question.
+      if (item !== null) add(text)
+      continue
+    }
+    if (item !== null || isFenced || !isOwn) {
+      // A sub-point, a line of a code block, or what follows one: words of the item above, never its marks.
+      join(text, false)
+      isOwn = false
+      continue
+    }
+    join(text, true)
   }
 
-  return texts.filter(text => text !== '').map(text => ({ text, isRed: /\[person!\]/i.test(text), isRecommended: /recommend/i.test(text), isManager: /\[manager\]/i.test(text) }))
+  return found.filter(one => one.text !== '').map(({ text, marks }) => ({ text, isRed: /\[person!\]/i.test(marks), isRecommended: /recommend/i.test(marks), isManager: /\[manager\]/i.test(marks) }))
 }
 
 /** The warnings of a report (its "WARNING: <one line>" lines). */

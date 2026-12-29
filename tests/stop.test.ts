@@ -418,3 +418,56 @@ test('0.1.48 (pure): only a ⚠ in front of the ✉ part goes', () => {
   expect(withoutWarningOf('✉ DONE #3')).toBe('✉ DONE #3')
   expect(withoutWarningOf('⚠ check the logs')).toBe('⚠ check the logs')
 })
+
+// 0.1.57: a question is a top-level item of the Questions section; indented sub-points, code blocks and continuation
+// lines belong to the item above and take its mark; a deeper line marked [person] or [person!] still counts on its own.
+test('0.1.57 (pure): sub-points under a [manager] question are not questions of their own', () => {
+  // A [manager] question with three indented commands, then a [person] one with a recommendation.
+  const first = [
+    'STATUS: NEEDS_INPUT #10',
+    'NEXT: manager: run the checks',
+    'Questions:',
+    '1. [manager] Which of these checks should run before the plan?',
+    '   - `npm run lint`',
+    '   - `npm run test`',
+    '   - `npm run build`',
+    '2. [person] Keep the old layout as an option? Recommended: no',
+    'Details: x',
+  ].join('\n')
+  const one = questionsOf(first)
+  expect(one.map(each => [each.isManager, each.isRed, each.isRecommended])).toEqual([[true, false, false], [false, false, true]])
+  expect(one[0]?.text).toBe('[manager] Which of these checks should run before the plan? `npm run lint` `npm run test` `npm run build`')
+  const pending = pendingOf(first, 10, 1)
+  expect([pending.red, pending.yellow, pending.recommended.length]).toEqual([[], [], 1])
+  expect(stoppingOf(pending, 'flow')).toEqual([])
+  expect(stoppingOf(pending, 'ask')).toHaveLength(1)
+  // Only a [manager] question with three indented commands: nothing for the person.
+  const second = ['STATUS: NEEDS_INPUT #11', 'Questions:', '1. [manager] Run these, each about 40 s?', '   - `make one` (about 40 s)', '   - `make two` (about 40 s)', '   - `make three` (about 40 s)'].join('\n')
+  expect(questionsOf(second)).toHaveLength(1)
+  expect(stoppingOf(pendingOf(second, 11, 1), 'ask')).toEqual([])
+  expect(isGuarded(pendingOf(second, 11, 1), 'ask')).toBe(false)
+})
+
+test('0.1.57 (pure): the neighbours: dashes, blank lines, tabs, code blocks; a marked sub-point still counts; unmarked top-level items still the person\'s', () => {
+  const marks = (answer: string) => questionsOf(answer).map(one => (one.isManager ? 'm' : one.isRed ? 'r' : one.isRecommended ? 'rec' : 'p'))
+  // Dashes instead of numbers, sub-points as "*".
+  expect(marks('Questions:\n- [manager] Which log?\n  * the short one\n  * the long one\n- Which colour?')).toEqual(['m', 'p'])
+  // A blank line between items, and between an item and its sub-points.
+  expect(marks('Questions:\n1. [manager] Which log?\n\n   - the short one\n\n2. Which colour?')).toEqual(['m', 'p'])
+  // Tabs as the indent.
+  expect(marks('Questions:\n1. [manager] Which log?\n\t- the short one\n\t- the long one')).toEqual(['m'])
+  // A code block under a question: its lines, list-like or not, are words of that question.
+  expect(marks('Questions:\n1. [manager] Run this?\n   ```\n   - step one\n   1. step two\n   recommended\n   ```\n2. [person] Name?')).toEqual(['m', 'p'])
+  // A sub-point marked [person] or [person!] is a question of its own; its own mark counts.
+  expect(marks('Questions:\n1. [manager] Which check?\n   - [person!] or deploy first?\n   - [person] or rename it?')).toEqual(['m', 'r', 'p'])
+  // A sub-point's words never change the mark of the item above: no [manager], no recommendation from below.
+  expect(marks('Questions:\n1. Which colour?\n   - [manager] said blue\n   - recommended by the old notes')).toEqual(['p'])
+  // Unmarked top-level items: the person's, as before; a plain continuation line still carries a recommendation.
+  expect(marks('Questions:\n1. Colour?\n   Recommended: blue\n2. Size?')).toEqual(['rec', 'p'])
+  // An item one cell off the others is still top level.
+  expect(marks('Questions:\n1. [manager] One?\n 2. Two?')).toEqual(['m', 'p'])
+  // Numbered sub-points.
+  expect(marks('Questions:\n1. [manager] Order?\n   1. first\n   2. second')).toEqual(['m'])
+  // Nested a level further.
+  expect(marks('Questions:\n- [manager] Which?\n  - one\n    - one a')).toEqual(['m'])
+})
