@@ -195,3 +195,42 @@ export function trimRunsOf(runs: readonly IconRun[], cells: number): IconRun[] {
 
   return kept
 }
+
+// ---- label + value rows (0.1.56) --------------------------------------------------
+//
+// Every "label  value" row of the pane (the TASK tab's facts, a module's settings rows, the FOLDER panel, PROXY, SETTINGS)
+// takes its label column from here: one width for all rows of a block, that of its widest label (at least the
+// block's usual width), so no label wraps and every value starts in the same column; a value too long for its
+// column wraps at that column (hanging indent), never under the label.
+
+/** The least a value column keeps: below it the labels give way (cut with …), never the values. */
+export const VALUE_LEAST = 16
+/** The least a label column keeps, cut or not (a cell, three of the name and …, a cell). */
+export const LABEL_LEAST = 6
+
+/**
+ * The label column for a block's rows: `pad` cells beside the widest label (`least` at the least), within
+ * `cells` so that the values keep VALUE_LEAST; on a pane too narrow for both, the labels give way to LABEL_LEAST.
+ */
+export function labelColumnOf(names: readonly string[], cells: number, least: number, pad = 2): number {
+  const widest = Math.max(least, ...names.map(name => cellsOf(name) + pad))
+
+  return Math.max(Math.min(LABEL_LEAST, widest), Math.min(widest, cells - VALUE_LEAST))
+}
+
+/** A label in its column: `lead` cells before it, cut with … where it is wider than the column allows, padded by cells. */
+export function labelTextOf(name: string, column: number, lead = 1): string {
+  const room = Math.max(1, column - lead - 1)
+  let text = name
+  if (cellsOf(name) > room) {
+    text = ''
+    for (const char of name) {
+      if (cellsOf(`${text}${char}…`) > room) break
+      text += char
+    }
+    text += '…'
+  }
+  const line = `${' '.repeat(lead)}${text}`
+
+  return `${line}${' '.repeat(Math.max(0, column - cellsOf(line)))}`
+}

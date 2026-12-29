@@ -11,6 +11,7 @@ import { taskFolderOf } from '../core/sessions'
 import { folderNameOf, join } from '../core/util'
 import { BASE, PANEL_MUTED, mix } from '../manager/cardrow'
 import { designKitOf } from '../shell/kit'
+import { labelColumnOf } from '../core/draw'
 
 // ---- the Hand-off module (no tab of its own) -----------------------------------------
 //
@@ -62,14 +63,16 @@ export function drawHandoffTab($: EngineInterface, e: RenderInput<'Pane'>, card:
   // A task folder's entry made by the mod at the start counts as not set up yet: the person sets each task's own.
   const parts = isHandoffSetFor(handoffState.places, place) ? settingsPartsOf(handoffState.places, target) : undefined
   const edit = (row: string) => ({ key: row === 'notes' ? `handoff-setup-${card.id}` : `handoff-setup-${card.id}-${row}`, label: `${parts === undefined ? 'Set up' : 'Change'} hand-off settings for ${target}`, press: () => void changeHandoffSettings($, card.id, target).catch(() => undefined) })
+  // 0.1.56: one label column for these rows (the widest label), the values beside it.
+  const labels = labelColumnOf(parts === undefined ? ['settings'] : ['notes', 'steps', 'commits', 'auto'], card.cells - 4, 9, 1)
   const settingsRows =
     parts === undefined
-      ? [panelLine('settings', 'not set up yet', card.cells, edit('notes'), AMBER)]
+      ? [panelLine('settings', 'not set up yet', card.cells, edit('notes'), AMBER, true, labels)]
       : [
-          panelLine('notes', parts.folder, card.cells, edit('notes'), PANEL_MUTED),
-          panelLine('steps', parts.steps, card.cells, edit('steps'), PANEL_MUTED),
-          panelLine('commits', parts.commits, card.cells, edit('commits'), PANEL_MUTED),
-          panelLine('auto', parts.auto === undefined ? 'off' : `${parts.auto}%`, card.cells, edit('auto'), PANEL_MUTED),
+          panelLine('notes', parts.folder, card.cells, edit('notes'), PANEL_MUTED, true, labels),
+          panelLine('steps', parts.steps, card.cells, edit('steps'), PANEL_MUTED, true, labels),
+          panelLine('commits', parts.commits, card.cells, edit('commits'), PANEL_MUTED, true, labels),
+          panelLine('auto', parts.auto === undefined ? 'off' : `${parts.auto}%`, card.cells, edit('auto'), PANEL_MUTED, true, labels),
         ]
   const press = card.hasExecutor && !card.isLocked ? () => void pressHandoff($, card.id).catch(() => undefined) : undefined
   const play = actionRowOf({

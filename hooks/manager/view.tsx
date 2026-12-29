@@ -13,7 +13,7 @@ import { edgeColourOf } from '../core/marks'
 import { commitByPlan, pushByPlan } from '../core/plans'
 import { PROXY_STOPS, PROXY_SWITCHES, boardReposOf, changeDraft, chooseStop, closeProxyPanel, flipProxy, isCompanyByDefault, isCompanyIn, isCompanyMachine, isSwitchOn, markCompany, openProxyPanel, proxyCovers, keptTextOf, proxyDraft, proxyKept, proxyNow, proxyRecent, proxyStop, proxyStopKeyOf, proxySwitchKeyOf, scopeTextOf, stopProxy, switchesTextOf } from '../core/proxy'
 import type { ProxySwitch } from '../core/proxy'
-import { shortPathOf } from '../core/draw'
+import { labelColumnOf, shortPathOf } from '../core/draw'
 import { keyOf as pathKeyOf } from '../core/util'
 import { INK as INK_ON_KEY } from '../core/constants'
 import { refresh } from '../core/refresh'
@@ -60,7 +60,7 @@ export type ManagerView = { gate: RenderElement } | { body: () => RenderChildren
 
 export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: DesignKit, room: number): ManagerView {
     const { Box, Text, Button } = $.ui.resolve(e)
-    const { chip, keyButton, blockKeyOf, keyCellsOf, labelIn, keyOf, panelOf, groundPanelOf, actionRowOf, infoTableOf, panelLine } = kit
+    const { chip, keyButton, blockKeyOf, keyCellsOf, labelIn, keyOf, panelOf, groundPanelOf, actionRowOf, infoTableOf, panelLine, labelRowOf } = kit
     /** The work: tiles, the strip, then `between` (NEW TASK and the modules' top keys), the tasks, the one chosen. */
     const workView = (width = room, between?: ReturnType<typeof keyButton>) => {
       const { chosen, detail } = here.board
@@ -646,7 +646,8 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
       $.ui.invalidate('ui.render')
     }
     /** One line of the FOLDER panel: its name, the path shortened to fit, its ✎ key. */
-    const folderLine = (name: string, path: string, key: string, label: string, press: () => void, ink: string = MUTED) => panelLine(name, path, room - FRAME_CELLS, { key, label, press }, ink)
+    const folderLine = (name: string, path: string, key: string, label: string, press: () => void, ink: string = MUTED) =>
+      panelLine(name, path, room - FRAME_CELLS, { key, label, press }, ink, true, labelColumnOf(['manager', 'tasks'], room - FRAME_CELLS - 4, 9, 1))
 
 
     // NEW TASK and the modules' top keys (RESTORE is the hand-off module's): one width (the longest label and a cell each side), labels left-aligned one cell in, solid blocks with no frame (README, Design: main keys).
@@ -820,12 +821,8 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
           <Text color={isChosen ? AMBER : MUTED} weight={isChosen ? 'bold' : 'regular'}>{` ${isChosen ? '●' : '○'} ${label} `}</Text>
         </Button>
       )
-      const line = (key: string, name: string, parts: unknown[]) => (
-        <Box key={key} flexDirection="row">
-          <Text color={MUTED}>{name.padEnd(9)}</Text>
-          {parts as never}
-        </Box>
-      )
+      // 0.1.56: one label column for the PROXY rows (the widest label), values and their wrapped lines at its edge.
+      const proxyCells = labelColumnOf([...PROXY_SWITCHES, 'stop', 'kept'], room - FRAME_CELLS - 4, 9, 1)
       // A switch: amber with its knob at the right when on, grey with its knob at the left when off.
       const switchRow = (which: ProxySwitch) => {
         const isOn = isSwitchOn(scope, which)
@@ -833,8 +830,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
 
         return (
           <Box key={`proxy-row-${which}`} flexDirection="column" paddingBottom={1}>
-            <Box flexDirection="row">
-              <Text color={isOn ? AMBER : MUTED} weight="bold">{which.padEnd(9)}</Text>
+            {labelRowOf(`proxy-row-${which}-line`, which, proxyCells, [
               <Button key={proxySwitchKeyOf(which)} plain label={`${which}: ${isOn ? 'on; press to turn it off' : 'off; press to turn it on'}`} onPress={press => {
                 void flipProxy($, press, which).then(() => {
                   redraw()
@@ -842,10 +838,12 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                 })
               }}>
                 {isOn ? <Text backgroundColor={AMBER} color={INK_ON_KEY} weight="bold">{' on  ● '}</Text> : <Text backgroundColor={TRACK} color={INK_ON_KEY} weight="bold">{' ●  off '}</Text>}
-              </Button>
-              <Text color={isOn ? AMBER : MUTED} wrap="wrap">{`  ${what}`}</Text>
-            </Box>
-            <Text color={MUTED} wrap="wrap">{`${' '.repeat(9)}${limits}`}</Text>
+              </Button>,
+              <Box key={`proxy-row-${which}-what`} flexGrow={1} flexShrink={1}>
+                <Text color={isOn ? AMBER : MUTED} wrap="wrap">{`  ${what}`}</Text>
+              </Box>,
+            ], isOn ? AMBER : MUTED, 'bold')}
+            {labelRowOf(`proxy-row-${which}-limits`, '', proxyCells, <Text color={MUTED} wrap="wrap">{limits}</Text>)}
           </Box>
         )
       }
@@ -882,8 +880,7 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
       const chosenStop = PROXY_STOPS.find(one => one.stop === stopNow) ?? PROXY_STOPS[0]
       const stopRow = (
         <Box key="proxy-stop" flexDirection="column" paddingBottom={1}>
-          <Box flexDirection="row" columnGap={1}>
-            <Text color={MUTED}>{'stop'.padEnd(8)}</Text>
+          {labelRowOf('proxy-stop-line', 'stop', proxyCells, <Box flexDirection="row" columnGap={1}>
             {PROXY_STOPS.map(one => (
               <Button key={proxyStopKeyOf(one.stop)} plain label={`${one.word}: ${one.says}`} onPress={press => {
                 void chooseStop($, press, one.stop).then(() => {
@@ -902,8 +899,8 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
                 )}
               </Button>
             ))}
-          </Box>
-          <Text color={MUTED} wrap="wrap">{`${' '.repeat(9)}${chosenStop?.says ?? ''}`}</Text>
+          </Box>)}
+          {labelRowOf('proxy-stop-says', '', proxyCells, <Text color={MUTED} wrap="wrap">{chosenStop?.says ?? ''}</Text>)}
         </Box>
       )
 
@@ -930,11 +927,8 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
 
                 return [
                   <Box key="proxy-kept" flexDirection="column" paddingBottom={1}>
-                    <Text>
-                      <Text color={MUTED}>{'kept'.padEnd(9)}</Text>
-                      <Text color={AMBER} weight="bold">{`over a restart: ${keptTextOf(kept)}`}</Text>
-                    </Text>
-                    <Text color={MUTED} wrap="wrap">{`${' '.repeat(9)}ALL OFF forgets it; this machine only`}</Text>
+                    {labelRowOf('proxy-kept-line', 'kept', proxyCells, <Text color={AMBER} weight="bold" wrap="wrap">{`over a restart: ${keptTextOf(kept)}`}</Text>)}
+                    {labelRowOf('proxy-kept-note', '', proxyCells, <Text color={MUTED} wrap="wrap">{'ALL OFF forgets it; this machine only'}</Text>)}
                   </Box>,
                 ]
               })(),
@@ -1081,12 +1075,9 @@ export function managerViewOf($: EngineInterface, e: RenderInput<'Pane'>, kit: D
         <Text color={isChosen ? AMBER : MUTED} weight={isChosen ? 'bold' : 'regular'}>{` ${isChosen ? '●' : '○'} ${label} `}</Text>
       </Button>
     )
-    const settingLine = (key: string, name: string, parts: unknown[]) => (
-      <Box key={key} flexDirection="row">
-        <Text color={MUTED}>{name.padEnd(10)}</Text>
-        {parts as never}
-      </Box>
-    )
+    // 0.1.56: one label column for SETTINGS' rows: the widest of 'model' and the modules' labels (10 at the least).
+    const settingCells = labelColumnOf(['model', ...allModules().map(one => one.label)], room - FRAME_CELLS - 4, 10, 1)
+    const settingLine = (key: string, name: string, parts: unknown[]) => labelRowOf(key, name, settingCells, parts as never)
     const chooseModelHere = (word: string): void => {
       void chooseModel($, word)
         .then(said => $.ui.toast(said.text))

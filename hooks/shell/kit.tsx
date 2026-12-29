@@ -1,6 +1,6 @@
-import type { EngineInterface } from 'claude-code'
+import type { EngineInterface, RenderChildren } from 'claude-code'
 import { MUTED } from '../core/constants'
-import { centredOf, shortPathOf, wrapCellsOf } from '../core/draw'
+import { centredOf, labelColumnOf, labelTextOf, shortPathOf, wrapCellsOf } from '../core/draw'
 import { cellsOf, fit } from '../core/util'
 import { CALM, INK, TRACK } from '../core/constants'
 
@@ -165,7 +165,10 @@ export function designKitOf(ui: Ui) {
      * `cells`: the table's width.
      */
     const infoTableOf = (key: string, rows: { name: string; value: string; isPath?: boolean; ink?: string }[], cells: number, look: { labels: readonly string[]; labelInk: string; bands: readonly string[]; ink: string; labelCells: number }) => {
-      const valueCells = Math.max(4, cells - look.labelCells)
+      // 0.1.56: one label column for all rows, as wide as the widest label (never less than the look's), so no label
+      // wraps and every value starts in one column, its band ending at the table's edge.
+      const labelCells = labelColumnOf(rows.map(row => row.name), cells, look.labelCells)
+      const valueCells = Math.max(4, cells - labelCells)
 
       return (
         <Box key={key} flexDirection="column">
@@ -179,7 +182,7 @@ export function designKitOf(ui: Ui) {
               <Box key={`${key}-${row.name}`} flexDirection="column">
                 {lines.map((line, n) => (
                   <Box key={`${key}-${row.name}-${n}`} flexDirection="row">
-                    <Text backgroundColor={labelGround} color={look.labelInk}>{(n === 0 ? ` ${row.name}` : '').padEnd(look.labelCells)}</Text>
+                    <Text backgroundColor={labelGround} color={look.labelInk}>{n === 0 ? labelTextOf(row.name, labelCells) : ' '.repeat(labelCells)}</Text>
                     <Text backgroundColor={ground} color={row.ink ?? look.ink}>{` ${line}${' '.repeat(Math.max(0, valueCells - 1 - cellsOf(line)))}`}</Text>
                   </Box>
                 ))}
@@ -194,10 +197,19 @@ export function designKitOf(ui: Ui) {
      * end), and ✎ at the right end where it can be changed. `outer`: the cells
      * the panel itself has.
      */
-    const panelLine = (name: string, value: string, outer: number, edit?: { key: string; label: string; press: () => void }, ink: string = MUTED, isPath = true) => (
+    const panelLine = (name: string, value: string, outer: number, edit?: { key: string; label: string; press: () => void }, ink: string = MUTED, isPath = true, labelCells = 9) => (
       <Box key={`${edit?.key ?? `${name}-${value}`}-line`} flexDirection="row" justifyContent="space-between">
-        {/* A path is cut to fit, its end kept; any other value wraps. */}
-        <Text color={ink} wrap={isPath ? 'truncate-end' : 'wrap'}>{`${name.padEnd(9)}${isPath ? shortPathOf(value, Math.max(8, outer - 4 - 9 - 4)) : value}`}</Text>
+        {/* The label in its column (0.1.56: the block's widest); a path is cut to fit, its end kept; any other value wraps at its own column. */}
+        {isPath ? (
+          <Text color={ink} wrap="truncate-end">{`${labelTextOf(name, labelCells, 0)}${shortPathOf(value, Math.max(8, outer - 4 - labelCells - 4))}`}</Text>
+        ) : (
+          <Box flexDirection="row" flexGrow={1} flexShrink={1}>
+            <Text color={ink}>{labelTextOf(name, labelCells, 0)}</Text>
+            <Box flexGrow={1} flexShrink={1}>
+              <Text color={ink} wrap="wrap">{value}</Text>
+            </Box>
+          </Box>
+        )}
         {edit !== undefined && (
           <Button key={edit.key} plain label={edit.label} onPress={edit.press}>
             <Text color={CALM} weight="bold">
@@ -208,7 +220,22 @@ export function designKitOf(ui: Ui) {
       </Box>
     )
 
-    return { chip, keyButton, blockKeyOf, keyCellsOf, labelIn, keyOf, panelOf, groundPanelOf, actionRowOf, infoTableOf, panelLine }
+    /**
+     * A label and its value (0.1.56): the label in its column (`labelCells`, from labelColumnOf over the block's
+     * names), the value beside it in its own column, so a value that wraps goes on at that column, never under
+     * the label. `value` is any element(s): a Text (give it wrap="wrap"), keys, a row of them. '' as the name: a
+     * line that goes on under the value column.
+     */
+    const labelRowOf = (key: string, name: string, labelCells: number, value: RenderChildren, labelInk: string = MUTED, labelWeight?: 'bold') => (
+      <Box key={key} flexDirection="row">
+        <Text color={labelInk} weight={labelWeight}>{labelTextOf(name, labelCells, 0)}</Text>
+        <Box flexDirection="row" flexGrow={1} flexShrink={1}>
+          {value}
+        </Box>
+      </Box>
+    )
+
+    return { chip, keyButton, blockKeyOf, keyCellsOf, labelIn, keyOf, panelOf, groundPanelOf, actionRowOf, infoTableOf, panelLine, labelRowOf }
 }
 
 /** What designKitOf gives. */

@@ -200,18 +200,19 @@ export function mergedTextsOf(all: readonly { text?: string | null }[]): string[
   const out: string[] = []
   for (let at = 0; at < all.length; at++) {
     const label = all[at]?.text ?? ''
-    const name = /^ (waiting|where|updated|agent|session) *$/.exec(label)?.[1]
-    if (name === undefined || label.length !== 9) {
+    // 0.1.56: the label column is the block's widest label (9 at the least); its wrapped lines' label cells as wide, blank.
+    const name = /^ (waiting|where|updated|agent|session|permissions|worktree) *$/.exec(label)?.[1]
+    if (name === undefined || label.length < 9) {
       out.push(label)
       continue
     }
     const parts = [(all[at + 1]?.text ?? '').trim()]
     at++
-    while ((all[at + 1]?.text ?? 'x') === ' '.repeat(9)) {
+    while ((all[at + 1]?.text ?? 'x') === ' '.repeat(label.length)) {
       parts.push((all[at + 2]?.text ?? '').trim())
       at += 2
     }
-    out.push(`${name.padEnd(9)}${parts.join(' ')}`)
+    out.push(`${name.padEnd(Math.max(9, name.length + 1))}${parts.join(' ')}`)
   }
 
   return out
