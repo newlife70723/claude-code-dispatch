@@ -31,7 +31,7 @@ import { flushTells, isHoldingReports, isOldCompanyMachine, proxyNow, proxyStop,
 import { answerPending, appLookTabsOf, isUntaggedWords, loneWaitingOf, promptTaskOf } from './core/pending'
 import { refresh } from './core/refresh'
 import { agentTaskOf, countOf, errorTextOf, keepAgent, keepSent, nextRef, noteReport, refTaskOf, seeRef, sendNote } from './core/refs'
-import { checkSessions, deliverReports, keepSelfCtx, selfNoteOf, selfReport, selfTask, serveTool, sessionStateOf } from './core/reports'
+import { checkSessions, deliverReports, keepSelfCtx, selfNoteOf, selfReport, selfTask, serveTool, sessionStateOf, untoldNoteOf } from './core/reports'
 import { keepExecutorFiles } from './core/rules'
 import { taskFolderOf } from './core/sessions'
 import { moduleCommand, moduleCommandHelps, modulePaneClosed, moduleSessionOf, moduleSessionPrompt, moduleSessionStarted, moduleSessionTool, moduleSessionToolDone, moduleToolNotes } from './shell/registry'
@@ -246,8 +246,13 @@ export const register: Register = on => {
     })().catch(() => undefined)
 
     const sent = text === e.text ? e : { ...e, text }
+    // 0.1.58: the person's own prompt carries the held reports the manager was not told of (no prompt came for them), once.
+    const untold = e.origin.kind === 'composer' && e.isMeta !== true ? await untoldNoteOf($).catch(() => undefined) : undefined
+    const context = [...(sent.context ?? []), ...(note === undefined ? [] : [note]), ...(untold === undefined ? [] : [untold.text])]
+    const result = await next(context.length === (sent.context ?? []).length ? sent : { ...sent, context })
+    if (untold !== undefined && result.drop === undefined) await untold.told().catch(() => undefined)
 
-    return next(note === undefined ? sent : { ...sent, context: [...(sent.context ?? []), note] })
+    return result
   })
 
   // Observe only (the call's input is never changed, so auto mode's review

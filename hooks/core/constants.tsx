@@ -32,6 +32,10 @@ export const HELD_CAP = 3
 
 /** The $.store key: per task (id in lower case), the line numbers of reports.jsonl held for the ✉ key, oldest first. */
 export const HELD = 'held-reports'
+/** 0.1.58: the store's key for the held-report lines the manager has not been told yet (the hidden context of the person's next prompt). */
+export const UNTOLD = 'untold-held-reports'
+/** 0.1.58: how long warnings gather before one prompt gives them all: the next 5-second look after the first (a second's slack). */
+export const WARN_GATHER_MS = 4_000
 
 /** The $.store key: per task (id in lower case), what its newest report given at once still asks of the person (core/pending.tsx). */
 export const PENDING = 'pending-reports'
@@ -112,6 +116,14 @@ export const here = {
   held: {} as Record<string, number[]>,
   /** The tasks whose held reports hold a WARNING line (their ✉ is red, with a "!"), by id in lower case, as the last pass read them. */
   heldWarned: {} as Record<string, boolean>,
+  /** 0.1.58, HOLD: held reports with a WARNING not given yet ("<task>:<line>"): when this run first saw each, and which were toasted. */
+  warnSeenAt: {} as Record<string, number>,
+  warnToasted: new Set<string>(),
+  /** 0.1.58: tasks whose warned report waits to be given (gathering): their card and messages are locked as if held. */
+  gathering: {} as Record<string, boolean>,
+  /** 0.1.58: the held-report lines not told to the manager yet (kept in the store under UNTOLD too). */
+  untold: [] as { key: string; line: number; text: string }[],
+  isUntoldRead: false,
   /** Per task (id in lower case): what its newest report given at once still asks of the person (core/pending.tsx). */
   pending: {} as Record<string, Pending>,
   /** The kept pending reports were read from the store in this run. */

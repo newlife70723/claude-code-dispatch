@@ -2,7 +2,7 @@ import type { EngineInterface } from 'claude-code'
 import type { Growth, Listed, Task } from './types'
 import { dirOf, isRunningRow, nextOf, personNamesOf, rowOfNext, setTaskStatus, STALE_MS, withMailOf, withoutMailOf } from './board'
 import { readText } from './config'
-import { CTX_FILE, DELIVERED, GIVEN_FILE, HELD, HELD_CAP, MAIL_GLYPH, RETRY_MS, SENT_REF_NUMBER, here } from './constants'
+import { CTX_FILE, DELIVERED, GIVEN_FILE, HELD, HELD_CAP, MAIL_GLYPH, RETRY_MS, SENT_REF_NUMBER, UNTOLD, WARN_GATHER_MS, here } from './constants'
 import { openTrustWindow } from './delete'
 import { publishMarks } from './marks'
 import { firstLineOf } from './plans'
@@ -197,8 +197,11 @@ export function heldFileOf(text: string | undefined): number[] | undefined {
 /** The task's reports held for its card's ✉ key, as the last pass read them (0: none; the card is then not locked). */
 export const heldCountOf = (id: string): number => here.held[id.toLowerCase()]?.length ?? 0
 
+/** 0.1.58: whether a task's warned report waits to be given (the few seconds warnings gather): locked as if held. */
+export const isGatheringOf = (id: string): boolean => here.gathering[id.toLowerCase()] === true
+
 /** Why a task's executor may not be messaged, or its card keys pressed: reports are held for it. */
-export const heldRefusalOf = (id: string): string | undefined => (heldCountOf(id) > 0 ? `reports held for ${id}: press ${MAIL_GLYPH} first` : undefined)
+export const heldRefusalOf = (id: string): string | undefined => (heldCountOf(id) > 0 || isGatheringOf(id) ? `reports held for ${id}: press ${MAIL_GLYPH} first` : undefined)
 
 /** How long the warning part of a held line may be. */
 const WARNING_CHARS = 300
@@ -214,6 +217,52 @@ export function warningsOf(answer: string): string[] {
 
 /** Whether a task's held reports hold a warning (its ✉ is red with a "!"). */
 export const isHeldWarnedOf = (id: string): boolean => here.heldWarned[id.toLowerCase()] === true
+
+/** The toast for a held report with no warning (0.1.58: no prompt; the card's ✉, the row and this toast show it). */
+export const heldToastOf = (id: string, answer: string, number: number | undefined): string => `${id}${number === undefined ? '' : ` #${number}`} ${/^\s*STATUS:\s*([A-Z_]+)/m.exec(answer)?.[1] ?? 'report'}: report held (${MAIL_GLYPH})`
+
+/** The prompt for warnings gathered (0.1.58): one held line each, its task and number first, its warnings word for word; one line per report. */
+export const warningsPromptOf = (lines: readonly string[]): string => lines.join('\n')
+
+/** The hidden context the person's next prompt carries for held reports the manager was not told of (0.1.58). */
+export const untoldContextOf = (lines: readonly string[]): string =>
+  [`[dispatch] Reports held since you were last told (no prompt came for them; ${MAIL_GLYPH} on the card gives each). Say at most one line to the person about them; nothing else:`, ...lines].join('\n')
+
+/** Reads the untold lines kept in the store into here.untold, once per run. */
+export async function readUntold($: EngineInterface): Promise<void> {
+  if (here.isUntoldRead) return
+  const value = await $.store.get(UNTOLD).catch(() => undefined)
+  if (Array.isArray(value)) {
+    const kept = value.filter((one): one is { key: string; line: number; text: string } => typeof one === 'object' && one !== null && typeof (one as { key?: unknown }).key === 'string' && typeof (one as { line?: unknown }).line === 'number' && typeof (one as { text?: unknown }).text === 'string')
+    const seen = new Set(here.untold.map(one => `${one.key}:${one.line}`))
+    here.untold = [...kept.filter(one => !seen.has(`${one.key}:${one.line}`)), ...here.untold]
+  }
+  here.isUntoldRead = true
+}
+
+/** Keeps here.untold in the store. */
+async function keepUntold($: EngineInterface): Promise<void> {
+  await $.store.set(UNTOLD, here.untold).catch(() => undefined)
+}
+
+/**
+ * The person's prompt in the manager (0.1.58): the held lines not told yet, as one hidden context entry, and what
+ * to call once the prompt entered (they are then told, once). None: undefined.
+ */
+export async function untoldNoteOf($: EngineInterface): Promise<{ text: string; told: () => Promise<void> } | undefined> {
+  await readUntold($)
+  const lines = here.untold
+  if (lines.length === 0) return undefined
+  const marks = new Set(lines.map(one => `${one.key}:${one.line}`))
+
+  return {
+    text: untoldContextOf(lines.map(one => one.text)),
+    told: async () => {
+      here.untold = here.untold.filter(one => !marks.has(`${one.key}:${one.line}`))
+      await keepUntold($)
+    },
+  }
+}
 
 /** The file a report names for its full detail ("Details: <path>"), as written (backticks or quotes round it dropped). */
 export function detailsPathOf(answer: string): string | undefined {
@@ -306,6 +355,11 @@ export async function deliverReports($: EngineInterface): Promise<void> {
     const now = typeof told === 'number' && Number.isFinite(told) ? told : Date.now()
     let isStopped = now < here.retryAt
     let isAllGiven = true
+    await readUntold($)
+    // 0.1.58, HOLD: the held reports with a WARNING, gathered over the tasks: one prompt gives them all (below).
+    const gathered: { key: string; mark: string; text: string; after: () => Promise<void> }[] = []
+    const gatheringNow: Record<string, boolean> = {}
+    let isUntoldChanged = false
     // The tasks, and the sessions the modules on run of their own (no task, a folder of their own).
     const sessions = moduleSessionsOf(here.folder)
     for (const task of [...here.board.tasks, ...sessions]) {
@@ -377,6 +431,39 @@ export async function deliverReports($: EngineInterface): Promise<void> {
         const isGivenAtOnce = session === undefined && isDirect && kind?.isQuiet !== true
         // Routed by its owner: a task's report as below; a module session's goes to the module that owns it, which gives what the manager reads.
         const missing = session === undefined ? await detailsProblemOf($, task.id, report.answer) : undefined
+        // 0.1.58, HOLD: a task's held report (no module's STATUS word) submits no prompt of its own. Without a warning the
+        // card, the row and a toast show it, and the manager is told with the person's next prompt (hidden context); with
+        // one it is toasted at once and waits, not counted, until one prompt gives every warning gathered (so a reload, a
+        // /clear or a failed submit loses none); what follows it in this task waits behind it (the order stays).
+        const isPlainHeld = isHeld && kind === undefined
+        const warnings = isPlainHeld ? warningsOf(report.answer) : []
+        if (warnings.length > 0) {
+          const mark = `${key}:${at}`
+          if (here.warnSeenAt[mark] === undefined) here.warnSeenAt[mark] = now
+          if (!here.warnToasted.has(mark)) {
+            here.warnToasted.add(mark)
+            for (const warning of warnings) $.ui.toast(`${task.id}: WARNING: ${warning}`)
+          }
+          gatheringNow[key] = true
+          gathered.push({
+            key,
+            mark,
+            text: heldNoticeOf(task.id, report.answer, number, missing),
+            after: async () => {
+              count += 1
+              held = [...held, at].slice(-HELD_CAP)
+              await setTaskStatus($, task.id, 'needs you', heldWaitingOf(report.answer, status, number)).catch(() => undefined)
+              await keep()
+              if (status !== undefined && number !== undefined) await inRefTurn(() => writeRefLine($, refLineOf(number, new Date(), `from ${task.id}`, `report ${status}`))).catch(() => undefined)
+              heldNow[key] = held
+              warnedNow[key] = true
+              delete gatheringNow[key]
+              if (reports.length > count) unsent[key] = reports.length - count
+              else delete unsent[key]
+            },
+          })
+          break
+        }
         const text =
           session !== undefined
             ? await moduleSessionReport($, session, report.answer)
@@ -385,7 +472,7 @@ export async function deliverReports($: EngineInterface): Promise<void> {
               : isGivenAtOnce
                 ? directReportTextOf(task.id, report.answer, (await sentRefs($))[key], missing)
                 : reportTextOf(task.id, report.answer, (await sentRefs($))[key], missing)
-        const problem = await handOver($, text)
+        const problem = isPlainHeld ? undefined : await handOver($, text)
         if (problem !== undefined) {
           // Not given: not counted. Nothing more this pass (the order stays); the next pass after RETRY_MS tries this report again.
           here.deliveryProblem = problem
@@ -398,6 +485,12 @@ export async function deliverReports($: EngineInterface): Promise<void> {
         if (isHeld) held = [...held, at].slice(-HELD_CAP)
         // A held report: the mod sets the row to needs you, "✉ <STATUS> #<n>" ("⚠ ✉ …" with a warning) in front of Waiting on: the NEXT line's text, else what the row said.
         if (isHeld) await setTaskStatus($, task.id, 'needs you', heldWaitingOf(report.answer, status, number)).catch(() => undefined)
+        // 0.1.58: a plain held report: a toast, and its line kept to tell the manager with the person's next prompt.
+        if (isPlainHeld) {
+          $.ui.toast(heldToastOf(task.id, report.answer, number))
+          here.untold = [...here.untold.filter(one => !(one.key === key && one.line === at)), { key, line: at, text }]
+          isUntoldChanged = true
+        }
         // Given at once: the row its NEXT line asks for ("⚠ ✉ …" in front of Waiting on while it has a warning), what it asks of the person kept, each warning a toast word for word.
         if (isGivenAtOnce) {
           const [rowStatus, waiting] = rowAfterRelease(report.answer)
@@ -418,8 +511,34 @@ export async function deliverReports($: EngineInterface): Promise<void> {
         isAllGiven = false
       }
       if (held.length > 0) heldNow[key] = held
-      if (held.some(line => warningsOf(reports[line]?.answer ?? '').length > 0)) warnedNow[key] = true
+      if (held.some(line => warningsOf(reports[line]?.answer ?? '').length > 0) || gatheringNow[key] === true) warnedNow[key] = true
     }
+    // 0.1.58: the warnings gathered, given in one prompt once the first has waited WARN_GATHER_MS (a reload starts the wait again; none is lost).
+    if (gathered.length > 0 && !isStopped) {
+      const oldest = Math.min(...gathered.map(one => here.warnSeenAt[one.mark] ?? now))
+      if (now - oldest >= WARN_GATHER_MS) {
+        const problem = await handOver($, warningsPromptOf(gathered.map(one => one.text)))
+        if (problem === undefined) {
+          for (const one of gathered) {
+            await one.after()
+            delete here.warnSeenAt[one.mark]
+            here.warnToasted.delete(one.mark)
+          }
+        } else {
+          here.deliveryProblem = problem
+          here.retryAt = now + RETRY_MS
+          isAllGiven = false
+        }
+      }
+    }
+    // The untold lines of reports no longer held (✉ pressed, the task deleted) are dropped: the manager has the report, or nothing to know.
+    const stillHeld = here.untold.filter(one => (heldNow[one.key] ?? []).includes(one.line))
+    if (stillHeld.length !== here.untold.length) {
+      here.untold = stillHeld
+      isUntoldChanged = true
+    }
+    if (isUntoldChanged) await keepUntold($)
+    here.gathering = gatheringNow
     if (isAllGiven) here.deliveryProblem = undefined
     if (JSON.stringify(unsent) !== JSON.stringify(here.unsent) || JSON.stringify(heldNow) !== JSON.stringify(here.held) || JSON.stringify(warnedNow) !== JSON.stringify(here.heldWarned)) {
       here.unsent = unsent

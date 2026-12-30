@@ -64,6 +64,12 @@ function world($: Engine, on: On, tab?: { tab: string; isOn: boolean }) {
   const asked: string[] = []
   const answers: string[] = []
   const engine = sessionEngine(on, 'C:\\Mgr', files, { store, toasts, marks, sets, listed: LISTED.map(one => ({ ...one })) })
+  // The engine's clock, moved by later() (0.1.58: on HOLD a warned report's prompt comes at the look 5 s after it was seen).
+  let tick = Date.now()
+  on('clock.now', () => ({ value: tick }))
+  const later = (): void => {
+    tick += 5_000
+  }
   on('tool.call', (_, e) => {
     const input = e as unknown as { tool: string; questions?: { question: string }[] }
     if (input.tool !== 'AskUserQuestion') return undefined as never
@@ -92,7 +98,7 @@ function world($: Engine, on: On, tab?: { tab: string; isOn: boolean }) {
     await settled()
   }
 
-  return { files, toasts, marks, sets, asked, answers, ...engine, call, look, rowOf, start }
+  return { files, toasts, marks, sets, asked, answers, ...engine, call, look, rowOf, start, later }
 }
 
 test('0.1.44: the stop row in the PROXY panel: HOLD chosen by default (filled red, dark bold words), ASK and FLOW dim with their dots; a line says what the chosen one does; a press chooses another; the PROXY key carries a yellow (ASK) or green (FLOW) dot; HOLD keeps reports behind ✉', async ($, on) => {
@@ -134,6 +140,8 @@ test('0.1.44: the stop row in the PROXY panel: HOLD chosen by default (filled re
   // Back to HOLD: no dot, and a report waits behind ✉ as before.
   await setStop($, 'hold')
   w.files.set(REPORTS, row(ASKING))
+  await w.look()
+  w.later()
   await w.look()
   expect(w.prompts.map(one => one.text)).toContain('[dispatch] CA-graphmail #5 NEEDS_INPUT — report held (✉) — WARNING: the deploy job must wait for the 14:00 check')
   expect(w.prompts.filter(one => one.text.startsWith('[dispatch] Report from'))).toEqual([])
@@ -233,7 +241,9 @@ test('0.1.44: reports held behind ✉ on HOLD are given at once when the stop ro
   const w = world($, on)
   w.files.set(REPORTS, row('STATUS: DONE #15\nNEXT: none\nResult: done.\nDetails: reports\\2026-12-25-1300-r5.md'))
   await w.start()
-  expect(w.prompts.map(one => one.text)).toContain('[dispatch] CA-graphmail #15 DONE — report held (✉)')
+  // 0.1.58: held with no warning: a toast, no prompt.
+  expect(w.toasts).toContain('CA-graphmail #15 DONE: report held (✉)')
+  expect(w.prompts.filter(one => one.text.includes('report held (✉)'))).toEqual([])
   await setStop($, 'ask')
   await w.look()
   expect(w.prompts.filter(one => one.text.startsWith('[dispatch] Report from CA-graphmail'))).toHaveLength(1)
@@ -470,4 +480,22 @@ test('0.1.57 (pure): the neighbours: dashes, blank lines, tabs, code blocks; a m
   expect(marks('Questions:\n1. [manager] Order?\n   1. first\n   2. second')).toEqual(['m'])
   // Nested a level further.
   expect(marks('Questions:\n- [manager] Which?\n  - one\n    - one a')).toEqual(['m'])
+})
+
+test('0.1.58: ASK and FLOW unchanged by the HOLD change: each report given whole at once (a warning first and its toast), no held line, nothing kept untold', async ($, on) => {
+  const w = world($, on)
+  await w.start()
+  let text = ''
+  for (const [at, which] of (['ask', 'flow'] as const).entries()) {
+    await setStop($, which)
+    text += row(`STATUS: NEEDS_INPUT #${70 + at}\nWARNING: wait for check ${at}\nNEXT: person: look\nQuestions:\n1. [person] Go?\nResult: half.`)
+    w.files.set(REPORTS, text)
+    await w.look()
+    expect(w.prompts.filter(one => one.text.startsWith(`[dispatch] WARNING from CA-graphmail: tell the person first, word for word: wait for check ${at}`))).toHaveLength(1)
+    expect(w.prompts.filter(one => one.text.includes('report held (✉)'))).toEqual([])
+    expect(w.toasts).toContain(`CA-graphmail: WARNING: wait for check ${at}`)
+    expect(w.store.get('untold-held-reports') ?? []).toEqual([])
+    // The person answers on the task's tab, so the next report is not held back by this one's warning.
+    await $.prompt.submit({ text: '[CA-graphmail] noted', origin: { kind: 'composer' }, wait: false } as never)
+  }
 })

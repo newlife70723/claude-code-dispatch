@@ -110,7 +110,8 @@ export function marksOf(board: Board, live: readonly { id: string; name?: string
     const held = here.held[key]?.length ?? 0
     // And the newest report given at once (stop row ASK or FLOW): it waits for the person, or has a warning not answered.
     const pending = here.pending[key]
-    const isWarned = (held > 0 && here.heldWarned[key] === true) || isWarning(pending)
+    // 0.1.58: a warned report still gathering (its prompt a few seconds away) marks the tab at once too.
+    const isWarned = ((held > 0 || here.gathering[key] === true) && here.heldWarned[key] === true) || isWarning(pending)
     tasks[key] = { id: task.id, colour: edgeColourOf(task.id), light: look.color, status: STATUS_WORD[look.kind], ...(held > 0 ? { held } : {}), ...(isWarned ? { warning: true } : {}), ...(isWaiting(pending, proxyStop()) ? { waits: true } : {}) }
     for (const agentId of board.agentIds[task.id] ?? []) agents[agentId] = key
   }

@@ -5,7 +5,7 @@ import { readConfig, readText, writeConfig } from './config'
 import { COMMIT_PLAN_FILE, PROXY_KEPT, PUSH_PLAN_FILE, here } from './constants'
 import { commitByPlan, pushByPlan, remoteOwnerOf } from './plans'
 import type { AutoPart } from './plans'
-import { heldCountOf } from './reports'
+import { heldCountOf, isGatheringOf } from './reports'
 import { archiveRefusalOf, archiveTask, briefValueOf } from './delete'
 import { taskFolderOf } from './sessions'
 import { isWindowsPath, join, keyOf } from './util'
@@ -592,7 +592,7 @@ async function passOf($: EngineInterface): Promise<void> {
       const scope = await isOn()
       if (scope === undefined) return
       // Not while reports wait behind ✉, nor while the newest report given at once stops for the person (a warning or a question not answered).
-      if (!isGitReady(one) || heldCountOf(one.id) > 0 || isGuarded(here.pending[one.id.toLowerCase()], stop)) continue
+      if (!isGitReady(one) || heldCountOf(one.id) > 0 || isGatheringOf(one.id) || isGuarded(here.pending[one.id.toLowerCase()], stop)) continue
       // A module leaves this task's plans to the person (0.1.49): said once in the log, then skipped.
       const leave = here.proxyLeaves[one.id.toLowerCase()]
       if (leave !== undefined) {

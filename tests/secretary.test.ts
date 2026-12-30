@@ -569,7 +569,8 @@ test('secretary off: nothing of it in the rules; its session\'s reports wait (no
     files.set('C:\\Home\\.claude\\dispatch.json', JSON.stringify({ folder: 'C:\\Mgr', modules: { secretary: isOn } }))
   }
   config(false)
-  const { prompts } = sessionEngine(on, 'C:\\Mgr', files, { store: new Map() })
+  const toasts: string[] = []
+  const { prompts } = sessionEngine(on, 'C:\\Mgr', files, { store: new Map(), toasts })
   const look = async (): Promise<void> => {
     await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
     await settled()
@@ -582,8 +583,9 @@ test('secretary off: nothing of it in the rules; its session\'s reports wait (no
   expect(fromSecretary()).toEqual([])
   expect(files.has('C:\\Mgr\\secretary\\reports-given.json')).toBe(false)
   expect(files.get('C:\\Mgr\\secretary\\log.jsonl') ?? '').not.toContain('"reported"')
-  // A task's report: held behind its ✉, as always.
-  expect(prompts.filter(one => one.text.startsWith('[dispatch] CA-graphmail #4 DONE')).length).toBe(1)
+  // A task's report: held behind its ✉, as always (0.1.58: a toast, no prompt).
+  expect(toasts.filter(one => one.startsWith('CA-graphmail #4 DONE: report held')).length).toBe(1)
+  expect(prompts.filter(one => one.text.startsWith('[dispatch] CA-graphmail #4 DONE')).length).toBe(0)
   const rules = (files.get('C:\\Mgr\\.dispatch\\manager.md') ?? '').toLowerCase()
   expect(rules).not.toContain('secretary')
   expect(rules).not.toContain('propose_capability')

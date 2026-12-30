@@ -9,7 +9,7 @@ import { here, TABLE_RULE } from '../hooks/core/constants'
 import { pixelLinesOf } from '../hooks/core/draw'
 import { MANAGER_ICON } from '../hooks/manager/view'
 import type { CheckStandIn, Files, Repo, TwoRepo, WorktreeWorld } from './helpers'
-import { figurePartsOf } from './helpers'
+import { figurePartsOf, heldToastsOf, untoldOf } from './helpers'
 import { executorPrompt } from '../hooks/core/rules'
 import { ENV_TEMPLATES, engineRefusalOf, envTemplateProblemOf, gitFailureOf, planFileProblemOf, readCommitPlan, readPushPlan, statusEntriesOf, worktreeBaseOf } from '../hooks/core/plans'
 import { isNotFound } from '../hooks/core/checks'
@@ -2535,24 +2535,28 @@ test('the manager is given one line for each new report of an executor session o
   const row = (answer: string): string => JSON.stringify({ at: '2026-12-08T01:00:00Z', session: CA_SESSION, answer })
   files.set('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl', `${row('STATUS: NEEDS_INPUT #5\nQuestions: 1. Friday?')}\n`)
   const store = new Map<string, unknown>()
-  const { prompts } = sessionEngine(on, 'C:\\Mgr', files, { store, listed: [{ id: '1a2b3c4d', name: 'dispatch-CA-graphmail', sessionId: CA_SESSION, pid: 9, status: 'busy' }] })
+  const toasts: string[] = []
+  const { prompts } = sessionEngine(on, 'C:\\Mgr', files, { store, toasts, listed: [{ id: '1a2b3c4d', name: 'dispatch-CA-graphmail', sessionId: CA_SESSION, pid: 9, status: 'busy' }] })
   files.set('C:\\Mgr\\tasks\\CA-graphmail\\ctx.json', '{"ctx":41}')
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
 
   const reports = () => prompts.filter(one => one.text.startsWith('[dispatch] Report from'))
-  const notices = () => prompts.filter(one => one.text.endsWith('— report held (✉)')).map(one => one.text)
-  // Held: one line, not the report.
-  expect(notices()).toEqual(['[dispatch] CA-graphmail #5 NEEDS_INPUT — report held (✉)'])
+  // 0.1.58: held with no warning: no prompt at all; a toast, and the line kept to tell the manager with the person's next prompt.
+  expect(noticesOf(prompts)).toEqual([])
+  expect(toasts).toEqual(['CA-graphmail #5 NEEDS_INPUT: report held (✉)'])
+  expect(untoldOf(store)).toEqual(['STATUS: NEEDS_INPUT #5'])
   expect(reports()).toEqual([])
   // Read again: nothing new, nothing given twice.
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
-  expect(notices()).toHaveLength(1)
+  expect(toasts).toHaveLength(1)
+  expect(untoldOf(store)).toHaveLength(1)
   // The next report, and a restart: only the new one.
   files.set('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl', `${files.get('C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl') ?? ''}${row('STATUS: DONE #7\nSummary: done.')}\n`)
   await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
   await settled()
-  expect(noticesOf(prompts)).toEqual(['STATUS: NEEDS_INPUT #5', 'STATUS: DONE #7'])
+  expect(noticesOf(prompts)).toEqual([])
+  expect(untoldOf(store)).toEqual(['STATUS: NEEDS_INPUT #5', 'STATUS: DONE #7'])
   expect(reports()).toEqual([])
   expect(store.get('delivered-reports')).toEqual({ 'ca-graphmail': 2 })
   expect(store.get('held-reports')).toEqual({ 'ca-graphmail': [0, 1] })
@@ -2580,6 +2584,8 @@ test('the manager is given one line for each new report of an executor session o
   // The count is kept beside reports.jsonl too; nothing held.
   expect(JSON.parse(files.get('C:\\Mgr\\tasks\\CA-graphmail\\reports-given.json') ?? '{}')).toEqual({ count: 2 })
   expect(store.get('held-reports')).toEqual({})
+  // Given by ✉: nothing left to tell.
+  expect(untoldOf(store)).toEqual([])
   // Given once: a new look gives neither again; refs.md got no second line.
   await $.command.run({ command: 'dispatch', args: '', ...RUN })
   await settled()
@@ -2591,7 +2597,8 @@ test('a report a hook drops is not counted: the card says it waits and why, the 
   const files = sessionFiles()
   const reportsPath = 'C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl'
   const givenPath = 'C:\\Mgr\\tasks\\CA-graphmail\\reports-given.json'
-  const row = (n: number): string => JSON.stringify({ at: '2026-12-08T06:57:30Z', session: CA_SESSION, answer: `STATUS: NEEDS_INPUT #${n}\nSummary: ${n}.` })
+  // 0.1.58: on HOLD only a report with a WARNING still comes as a prompt (gathered for a few seconds first).
+  const row = (n: number): string => JSON.stringify({ at: '2026-12-08T06:57:30Z', session: CA_SESSION, answer: `STATUS: NEEDS_INPUT #${n}\nWARNING: look first\nSummary: ${n}.` })
   files.set(reportsPath, `${row(480)}\n`)
   files.set(givenPath, '{"count":1}')
   const store = new Map<string, unknown>([['delivered-reports', { 'ca-graphmail': 1 }]])
@@ -2609,8 +2616,11 @@ test('a report a hook drops is not counted: the card says it waits and why, the 
   {
     await look()
 
-    // #481 is written while a hook drops prompts: not given, not counted.
+    // #481 is written while a hook drops prompts: seen, its warnings gathering (no prompt yet); then tried, dropped: not given, not counted.
     files.set(reportsPath, `${row(480)}\n${row(481)}\n`)
+    await look()
+    expect(drops).toHaveLength(1)
+    now += 5_000
     await look()
     expect(given()).toEqual([])
     expect(drops).toEqual([])
@@ -2679,8 +2689,10 @@ test('the count of given reports is kept in the store and in the task folder; th
   const row = (n: number): string => JSON.stringify({ at: '2026-12-08T01:00:00Z', session: CA_SESSION, answer: `STATUS: DONE #${n}\nSummary: ${n}.` })
   const lines = (...numbers: number[]): string => numbers.map(n => `${row(n)}\n`).join('')
   const store = new Map<string, unknown>()
-  const { prompts } = sessionEngine(on, 'C:\\Mgr', files, { store })
-  const given = (): string[] => noticesOf(prompts)
+  // 0.1.58: a held report with no warning is shown by a toast, not a prompt.
+  const toasts: string[] = []
+  sessionEngine(on, 'C:\\Mgr', files, { store, toasts })
+  const given = (): string[] => heldToastsOf(toasts)
   // A look as at a start (the reports are passed in as prompts of their own, outside a command).
   const look = async (): Promise<void> => {
     await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
@@ -2740,10 +2752,19 @@ test('a warning does not hide behind ✉: a held report with WARNING lines makes
   const files = sessionFiles()
   const reportsPath = 'C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl'
   const row = (answer: string): string => `${JSON.stringify({ at: '2026-12-14T01:00:00Z', session: CA_SESSION, answer })}\n`
-  const { prompts } = sessionEngine(on, 'C:\\Mgr', files, { listed: [{ id: '1a2b3c4d', name: 'dispatch-CA-graphmail', sessionId: CA_SESSION, pid: 9, status: 'idle' }] })
+  const { prompts, store } = sessionEngine(on, 'C:\\Mgr', files, { listed: [{ id: '1a2b3c4d', name: 'dispatch-CA-graphmail', sessionId: CA_SESSION, pid: 9, status: 'idle' }] })
+  // The engine's clock, moved by the test: warnings gather a few seconds before their prompt (0.1.58).
+  let now = 1_000_000
+  on('clock.now', () => ({ value: now }))
   const look = async (): Promise<void> => {
     await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
     await settled()
+  }
+  // A look, then the next one 5 s later (the gathered warnings are given there).
+  const looks = async (): Promise<void> => {
+    await look()
+    now += 5_000
+    await look()
   }
   const mail = async (): Promise<{ text: string; color: unknown }[]> => {
     const pane = await $.ui.mount(PANE)
@@ -2758,11 +2779,18 @@ test('a warning does not hide behind ✉: a held report with WARNING lines makes
   // No warning: amber, the line as before.
   files.set(reportsPath, row('STATUS: DONE #30\nSummary: built.'))
   await look()
-  expect(notices()).toEqual(['[dispatch] CA-graphmail #30 DONE — report held (✉)'])
+  // 0.1.58: no prompt for it; its line waits for the person's next prompt.
+  expect(notices()).toEqual([])
+  expect(untoldOf(store)).toEqual(['STATUS: DONE #30'])
   expect(await mail()).toEqual([{ text: '●1 ', color: '#e0af4f' }])
 
   // A report with two warnings (the case that started it: IUW-2012 #1366): red "!✉", both warnings in the line.
   files.set(reportsPath, `${files.get(reportsPath) ?? ''}${row('STATUS: NEEDS_INPUT #31\nWARNING: confirm the live bin is at master before copying the DLLs\n  WARNING: the deploy step was denied\nSummary: built.')}`)
+  await look()
+  // Seen: red at once, while its warnings gather (no prompt yet); the next look gives them.
+  expect(notices()).toEqual([])
+  expect(await mail()).toEqual([{ text: '!1 ', color: '#e5534b' }])
+  now += 5_000
   await look()
   expect(notices().at(-1)).toBe('[dispatch] CA-graphmail #31 NEEDS_INPUT — report held (✉) — WARNING: confirm the live bin is at master before copying the DLLs | the deploy step was denied')
   expect(await mail()).toEqual([{ text: '!2 ', color: '#e5534b' }])
@@ -2778,14 +2806,14 @@ test('a warning does not hide behind ✉: a held report with WARNING lines makes
 
   // A very long warning is cut in the line.
   files.set(reportsPath, `${files.get(reportsPath) ?? ''}${row(`STATUS: DONE #32\nWARNING: ${'x'.repeat(400)}`)}`)
-  await look()
+  await looks()
   expect(notices().at(-1)?.endsWith(`WARNING: ${'x'.repeat(299)}…`)).toBe(true)
 
   // The rules: the executor writes WARNING lines under STATUS by its own judgement; the manager tells the person at once.
   const executor = files.get('C:\\Mgr\\.dispatch\\executor.md') ?? ''
   expect(executor).toContain('WARNING: <one line>: right under the STATUS line, one line per warning, only where you judge one is needed')
   const manager = files.get('C:\\Mgr\\.dispatch\\manager.md') ?? ''
-  expect(manager).toContain('A line that ends "— WARNING: <text>" (the card\'s ✉ is then red, "!✉"): tell the person that warning at once, word for word, before anything else')
+  expect(manager).toContain('Each line that ends "— WARNING: <text>" (the card\'s ✉ is then red, "!✉"): tell the person that warning at once, word for word, under its task\'s tag line, before anything else')
 })
 
 test('0.1.42: the marks app-look\'s task tabs read: a task\'s reports held behind ✉ (held, the count) and a WARNING among them (warning); a press on ✉ takes both away', async ($, on) => {
@@ -2794,6 +2822,8 @@ test('0.1.42: the marks app-look\'s task tabs read: a task\'s reports held behin
   const row = (answer: string): string => `${JSON.stringify({ at: '2026-12-14T01:00:00Z', session: CA_SESSION, answer })}\n`
   const writes: TaskMarks[] = []
   sessionEngine(on, 'C:\\Mgr', files, { listed: [{ id: '1a2b3c4d', name: 'dispatch-CA-graphmail', sessionId: CA_SESSION, pid: 9, status: 'idle' }], marks: writes })
+  let now = 1_000_000
+  on('clock.now', () => ({ value: now }))
   const look = async (): Promise<void> => {
     await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
     await settled()
@@ -2810,6 +2840,10 @@ test('0.1.42: the marks app-look\'s task tabs read: a task\'s reports held behin
   expect(markOf()?.warning).toBeUndefined()
 
   files.set(reportsPath, `${files.get(reportsPath) ?? ''}${row('STATUS: NEEDS_INPUT #31\nWARNING: the deploy step was denied')}`)
+  await look()
+  // 0.1.58: the warning marks the tab at once, while its prompt gathers; held counts it once given.
+  expect(markOf()?.warning).toBe(true)
+  now += 5_000
   await look()
   expect(markOf()?.held).toBe(2)
   expect(markOf()?.warning).toBe(true)
@@ -2829,12 +2863,13 @@ test('reports: a short head names its full detail in a file (Details: <path>); t
   const files = sessionFiles()
   const reportsPath = 'C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl'
   const row = (answer: string): string => `${JSON.stringify({ at: '2026-12-14T02:00:00Z', session: CA_SESSION, answer })}\n`
-  const { prompts } = sessionEngine(on, 'C:\\Mgr', files, { listed: [{ id: '1a2b3c4d', name: 'dispatch-CA-graphmail', sessionId: CA_SESSION, pid: 9, status: 'idle' }] })
+  const { prompts, store } = sessionEngine(on, 'C:\\Mgr', files, { listed: [{ id: '1a2b3c4d', name: 'dispatch-CA-graphmail', sessionId: CA_SESSION, pid: 9, status: 'idle' }] })
   const look = async (): Promise<void> => {
     await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
     await settled()
   }
-  const notices = (): string[] => prompts.filter(one => one.text.includes('— report held (✉)')).map(one => one.text)
+  // 0.1.58: no prompt for a held report with no warning: its line waits for the person's next prompt.
+  const notices = (): string[] => ((store.get('untold-held-reports') as { text: string }[] | undefined) ?? []).map(one => one.text)
   await look()
 
   // The file is there (full path): the line as before.
@@ -2891,7 +2926,8 @@ test('held reports lock the card: only ✉ works (its slot kept blank on every r
   // Hand-off on (its mod is there): 🤝 on the row while unlocked.
   const store = new Map<string, unknown>([['handoff', 'on']])
   on('command.list', () => ({ value: [{ name: 'handoff', description: 'Compact by hand-off', source: 'plugin' as const }] }))
-  const { prompts, sends } = sessionEngine(on, 'C:\\Mgr', files, { store, listed: [{ id: '1a2b3c4d', name: 'dispatch-CA-graphmail', sessionId: CA_SESSION, pid: 9, status: 'idle' }] })
+  const toasts: string[] = []
+  const { prompts, sends } = sessionEngine(on, 'C:\\Mgr', files, { store, toasts, listed: [{ id: '1a2b3c4d', name: 'dispatch-CA-graphmail', sessionId: CA_SESSION, pid: 9, status: 'idle' }] })
   const call = async (tool: string, input: Record<string, unknown>): Promise<string> => String((await $.tool.call({ tool: `mcp__dispatch__${tool}`, ...input } as never)).result ?? '')
   const look = async (): Promise<void> => {
     await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
@@ -2949,7 +2985,9 @@ test('held reports lock the card: only ✉ works (its slot kept blank on every r
   // Five reports; then a HANDED_OFF behind them: all held (one line each), the newest 3 kept.
   files.set(reportsPath, `${files.get(reportsPath) ?? ''}${[21, 22, 23, 24, 25].map(n => row(`STATUS: DONE #${n}\nSummary: ${n}.`)).join('')}${row('STATUS: HANDED_OFF #26\nNote: x.md')}`)
   await look()
-  expect(noticesOf(prompts)).toEqual(['STATUS: DONE #21', 'STATUS: DONE #22', 'STATUS: DONE #23', 'STATUS: DONE #24', 'STATUS: DONE #25', 'STATUS: HANDED_OFF #26'])
+  // 0.1.58: the plain ones a toast each, no prompt; the HANDED_OFF behind them its line as before (a module's STATUS word).
+  expect(heldToastsOf(toasts)).toEqual(['STATUS: DONE #21', 'STATUS: DONE #22', 'STATUS: DONE #23', 'STATUS: DONE #24', 'STATUS: DONE #25'])
+  expect(noticesOf(prompts)).toEqual(['STATUS: HANDED_OFF #26'])
   expect(reports()).toHaveLength(1)
   expect(JSON.parse(files.get('C:\\Mgr\\tasks\\CA-graphmail\\reports-given.json') ?? '{}')).toEqual({ count: 7, held: [4, 5, 6] })
 
@@ -3835,7 +3873,13 @@ test('the mod writes running and needs you itself: a delivered start_executor or
   const reportsPath = 'C:\\Mgr\\tasks\\CA-graphmail\\reports.jsonl'
   const report = (answer: string): string => `${JSON.stringify({ at: '2026-12-15T01:00:00Z', session: CA_SESSION, answer })}\n`
   sessionEngine(on, 'C:\\Mgr', files)
+  // 0.1.58: a held report's warnings gather a few seconds before their prompt: each look is two, 5 s apart on the engine's clock.
+  let tick = Date.now()
+  on('clock.now', () => ({ value: tick }))
   const look = async (): Promise<void> => {
+    await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+    await settled()
+    tick += 5_000
     await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
     await settled()
   }
@@ -4050,7 +4094,13 @@ test('the mod writes the row from a report\'s NEXT line when the person presses 
     files.set(reportsPath, `${files.get(reportsPath) ?? ''}${JSON.stringify({ at: '2026-12-15T01:00:00Z', session: CA_SESSION, answer })}\n`)
   }
   const { prompts } = sessionEngine(on, 'C:\\Mgr', files)
+  // 0.1.58: a held report's warnings gather a few seconds before their prompt: each look is two, 5 s apart on the engine's clock.
+  let tick = Date.now()
+  on('clock.now', () => ({ value: tick }))
   const look = async (): Promise<void> => {
+    await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
+    await settled()
+    tick += 5_000
     await $.session.start({ cwd: 'C:\\Mgr', surface: 'terminal', isInteractive: true })
     await settled()
   }

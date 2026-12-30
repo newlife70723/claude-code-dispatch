@@ -1,7 +1,7 @@
 import type { EngineInterface, RenderChildren, RenderElement, RenderInput } from 'claude-code'
 import type { Look, Note } from '../core/types'
 import { commitText, isDone, isGitReady, lookOf, needsPerson, pushText, rankOf, readBoard, taskPrefix } from '../core/board'
-import { AMBER, DELIVERED, DISMISSED, GREEN, HELD, MAIL_GLYPH, MODEL_CHOICE, MODE_CHOICE, MUTED, PIN_GLYPH, PROXY_KEPT, REF_AGENTS, REF_COUNTER, REF_SENT, REPO_MD_CHOICE, RETRY_MS, here } from '../core/constants'
+import { AMBER, DELIVERED, DISMISSED, GREEN, HELD, UNTOLD, MAIL_GLYPH, MODEL_CHOICE, MODE_CHOICE, MUTED, PIN_GLYPH, PROXY_KEPT, REF_AGENTS, REF_COUNTER, REF_SENT, REPO_MD_CHOICE, RETRY_MS, here } from '../core/constants'
 import { archiveRefusalOf, archiveTask, deleteRefusalOf, deleteTask } from '../core/delete'
 import { keyRowsOf } from '../core/draw'
 import { readGit } from '../core/git'
@@ -1185,7 +1185,7 @@ export const MANAGER_RAISED: PixelIcon = {
 
 /** The Manager's tab in the tab strip (its view: managerViewOf, drawn by the shell). */
 /** The $.store keys the Manager keeps (its manifest's `state`). */
-const MANAGER_STORE_KEYS: readonly string[] = [MODEL_CHOICE, MODE_CHOICE, DISMISSED, REF_SENT, REF_COUNTER, PROXY_KEPT, REF_AGENTS, DELIVERED, HELD, PENDING, REPO_MD_CHOICE, ROLES_KEPT]
+const MANAGER_STORE_KEYS: readonly string[] = [UNTOLD, MODEL_CHOICE, MODE_CHOICE, DISMISSED, REF_SENT, REF_COUNTER, PROXY_KEPT, REF_AGENTS, DELIVERED, HELD, PENDING, REPO_MD_CHOICE, ROLES_KEPT]
 
 /**
  * The Manager's own card key (step B3), drawn by its view: ✉, the report

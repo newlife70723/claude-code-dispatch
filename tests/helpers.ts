@@ -601,7 +601,7 @@ export function sessionEngine(on: Parameters<TestBody>[1], root: string, files: 
   })
   on('prompt.submit', (_, e) => {
     // A hook beneath that drops the next reports (the hand-off setup holding the keys), one per entry.
-    const drop = e.text.startsWith('[dispatch] Report from') || e.text.endsWith('— report held (✉)') ? options.drops?.shift() : undefined
+    const drop = e.text.startsWith('[dispatch] Report from') || e.text.includes('— report held (✉)') ? options.drops?.shift() : undefined
     if (drop !== undefined) return { drop }
     prompts.push({ text: e.text, context: e.context ?? [] })
 
@@ -642,11 +642,30 @@ export function sessionFiles(brief = '# CA-graphmail\n\n- Repo / worktree: E:\\w
 
 /** The manager's one-line notices for held reports, each as "STATUS: <STATUS> #<n>", in order. */
 export function noticesOf(prompts: { text: string }[]): string[] {
-  return prompts.flatMap(one => {
-    const notice = /^\[dispatch\] \S+ #(\d+) (\w+) — report held \(✉\)$/.exec(one.text)
+  // 0.1.58: only a warned held report comes as a prompt, warnings gathered one line each.
+  return prompts.flatMap(one =>
+    one.text.split('\n').flatMap(line => {
+      const notice = /^\[dispatch\] \S+ #(\d+) (\w+) — report held \(✉\)(?: — .*)?$/.exec(line)
 
-    return notice === null ? [] : [`STATUS: ${notice[2] ?? ''} #${notice[1] ?? ''}`]
+      return notice === null ? [] : [`STATUS: ${notice[2] ?? ''} #${notice[1] ?? ''}`]
+    }),
+  )
+}
+
+/** 0.1.58: the held reports a toast showed (a plain held report brings no prompt), as noticesOf gives them. */
+export function heldToastsOf(toasts: readonly string[]): string[] {
+  return toasts.flatMap(one => {
+    const toast = /^\S+ #(\d+) (\w+): report held \(✉\)$/.exec(one)
+
+    return toast === null ? [] : [`STATUS: ${toast[2] ?? ''} #${toast[1] ?? ''}`]
   })
+}
+
+/** 0.1.58: the held lines kept to tell the manager with the person's next prompt (the store's), as noticesOf gives them. */
+export function untoldOf(store: Map<string, unknown>): string[] {
+  const kept = store.get('untold-held-reports')
+
+  return Array.isArray(kept) ? noticesOf(kept as { text: string }[]) : []
 }
 
 /**
